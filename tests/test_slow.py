@@ -425,9 +425,9 @@ def test_slow_workbench_root_blocker_previous_sql_and_lock_states(last_sql: list
     assert fields["锁对象（库 / 表 / 索引）"] == fields["锁模式"] == "未采集"
     assert fields["锁对象解析"] == "本次未采集锁 DMV。"
     assert root.summary_link == "#current-request-001"
-    previous = "上一条 SQL（最近批处理，sys.dm_exec_connections.most_recent_sql_handle）"
+    previous = "最近批处理 SQL（上下文参考）"
     if last_sql is None:
-        assert fields[previous if previous in fields else "上一条 SQL"] == "未采集" and not root.code_blocks
+        assert fields[previous] == "未采集" and not root.code_blocks
     else:
         assert root.code_blocks and root.code_blocks[0].content == last_sql[0]
     victims = next(section for section in model.sections if section.section_id == "wb-blocked-sessions").tables[0]
@@ -467,7 +467,10 @@ def test_workbench_long_transaction_rule_matches_json_and_verified_root_evidence
     assert "LONG_RUNNING_TRANSACTION" not in assessments[55]["classification_evidence"]
     assert assessments[51]["root_cause_status"] == "NOT_ESTABLISHED"
     model = build_report_model(value, build_incident_summary(value))
-    transaction_rows = next(section for section in model.sections if section.section_id == "transaction-analysis").tables[0]
+    transaction_section = next(section for section in model.sections if section.section_id == "transaction-analysis")
+    assert transaction_section.title == "未结束事务"
+    transaction_rows = transaction_section.tables[0]
+    assert {row[0] for row in transaction_rows.rows} == {"51", "55"}
     victim = next(row for row in transaction_rows.rows if row[0] == "55")
     assert victim[-2] == "部分确认（已观测，关联身份未核验）"
     page = HtmlReportRenderer().render(model)
@@ -759,6 +762,50 @@ def test_sqlserver_slow_exact_text_limit_and_one_unit_over_preserve_json_html_pa
     assert unescape(body[1]) == unescape(copy[1]) == exported["statement_sql_text"]
     assert ("当前语句文本已截断" in activity) == bool(extra_units)
     assert "SELECT 98765" not in activity
+    assert asdict(snapshot) == original
+
+
+@pytest.mark.parametrize(("start", "end", "reason", "label"), [
+    (16, -1, "Current statement contains no text at the sampled offsets",
+     "采样偏移位置没有可用 SQL 文本"),
+    (0, -1, "SQL text unavailable from sys.dm_exec_sql_text",
+     "采集器未从 sys.dm_exec_sql_text 取得 SQL 文本"),
+    (-1, -1, "Current statement offsets are unavailable or invalid",
+     "当前语句偏移不可用或无效，无法确认正在执行的语句"),
+    (0, -1, "Statement text withheld by provider at the sampled offsets",
+     "采集器未返回当前语句文本"),
+    (0, -1, "UNKNOWN_FUTURE_REASON", "采集器未返回当前语句文本"),
+], ids=["empty-at-valid-offset", "source-text-missing", "invalid-offsets",
+        "unrecognized-offset-message", "unknown-reason"])
+def test_sqlserver_slow_unavailable_statement_reason_stays_with_request(
+    start: int, end: int, reason: str, label: str,
+) -> None:
+    batch = None if reason == "SQL text unavailable from sys.dm_exec_sql_text" else "SELECT 1"
+    statement = "SELECT 2"
+    snapshot = report([
+        edge(51, 0, request_id=0, elapsed_ms=20, statement_start_offset=start,
+             statement_end_offset=end, statement_sql_text=None, sql_text=batch,
+             statement_sql_text_unavailable_reason=reason),
+        edge(51, 0, request_id=1, elapsed_ms=10, statement_start_offset=0,
+             statement_end_offset=-1, statement_sql_text=statement, sql_text=statement),
+    ])
+    original = asdict(snapshot)
+    exported = json.loads(render_json(snapshot))["details"]["all_requests"]
+    assert [(row["session_id"], row["request_id"], row["statement_sql_text"]) for row in exported] == [
+        (51, 0, None), (51, 1, statement),
+    ]
+    assert exported[0]["sql_text"] == batch
+    assert exported[0]["statement_sql_text_unavailable_reason"] == reason
+
+    page = HtmlReportRenderer().render(build_report_model(snapshot, build_incident_summary(snapshot)))
+    missing = page.split('id="current-request-001"', 1)[1].split("</section>", 1)[0]
+    available = page.split('id="current-request-002"', 1)[1].split("</section>", 1)[0]
+    assert "会话 51 / 请求 0" in missing and "会话 51 / 请求 1" in available
+    assert f"未采集（原因：{label}）" in missing
+    assert "<code>" not in missing and 'data-copy=' not in missing
+    assert "SELECT 1" not in missing and statement not in missing
+    assert f"<code>{statement}</code>" in available
+    assert f'data-copy="{statement}"' in available
     assert asdict(snapshot) == original
 
 

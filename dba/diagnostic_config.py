@@ -4,9 +4,13 @@ from dataclasses import fields, replace
 from pathlib import Path
 from typing import Any
 
+SQL_TEXT_LIMIT = "max_sql_text_chars"
+MAX_SQL_TEXT_CHARS = 16384
+
 # path -> engine field, default, minimum, maximum
-PARAMETERS: dict[str, tuple[str, int | bool, int, int]] = {
+PARAMETERS: dict[str, tuple[str, int | bool | None, int, int]] = {
     "diagnostic_sql_timeout_seconds": ("diagnostic_sql_timeout_seconds", 30, 1, 60),
+    SQL_TEXT_LIMIT: (SQL_TEXT_LIMIT, None, 1, MAX_SQL_TEXT_CHARS),
     "slow.threshold_seconds": ("long_running_seconds", 10, 1, 86400),
     "limits.top_n": ("slow_top_n", 10, 1, 100),
     "concurrency.active_requests_threshold": ("high_concurrency_threshold", 50, 1, 86400),
@@ -20,7 +24,19 @@ PARAMETERS: dict[str, tuple[str, int | bool, int, int]] = {
 }
 
 
-def flatten_diagnostics(value: object, prefix: str = "") -> dict[str, int | bool]:
+def validate_sql_text_limit_placement(data: dict[str, Any]) -> None:
+    from dba.inventory import ValidationError
+
+    if SQL_TEXT_LIMIT in data or any(
+        isinstance(data.get(engine), dict) and SQL_TEXT_LIMIT in data[engine]
+        for engine in ("sqlserver", "postgresql", "mysql", "oracle")
+    ):
+        raise ValidationError(f"{SQL_TEXT_LIMIT} is allowed only in global settings diagnostics")
+
+
+def flatten_diagnostics(
+    value: object, prefix: str = "", *, allow_sql_text_limit: bool = True,
+) -> dict[str, int | bool]:
     from dba.inventory import ValidationError
 
     if not isinstance(value, dict):
@@ -30,6 +46,8 @@ def flatten_diagnostics(value: object, prefix: str = "") -> dict[str, int | bool
         if not isinstance(key, str):
             raise ValidationError("diagnostics may contain only supported policy fields")
         path = f"{prefix}.{key}" if prefix else key
+        if path == SQL_TEXT_LIMIT and not allow_sql_text_limit:
+            raise ValidationError(f"{SQL_TEXT_LIMIT} is allowed only in global settings diagnostics")
         if path in PARAMETERS:
             _, default, minimum, maximum = PARAMETERS[path]
             if type(default) is bool:
@@ -41,7 +59,7 @@ def flatten_diagnostics(value: object, prefix: str = "") -> dict[str, int | bool
                 raise ValidationError(f"diagnostics.{path} must be an integer in {minimum}..{maximum}")
             result[path] = item
         elif any(name.startswith(path + ".") for name in PARAMETERS):
-            result.update(flatten_diagnostics(item, path))
+            result.update(flatten_diagnostics(item, path, allow_sql_text_limit=allow_sql_text_limit))
         else:
             raise ValidationError("diagnostics may contain only supported policy fields")
     return result
@@ -61,8 +79,9 @@ def resolve_diagnostics(
     from dba.inventory import ValidationError, load_yaml
 
     data = load_yaml(path) if path else {}
+    validate_sql_text_limit_placement(data)
     shared = flatten_diagnostics(data.get("diagnostics", {}))
-    local = flatten_diagnostics(instance.diagnostics)
+    local = flatten_diagnostics(instance.diagnostics, allow_sql_text_limit=False)
     legacy = data.get(instance.db_type.value, {})
     supported = {item.name for item in fields(settings)}
     updates: dict[str, int | bool] = {}
@@ -73,6 +92,15 @@ def resolve_diagnostics(
         if field not in supported and not name.startswith("plans."):
             continue
         if name.startswith("plans.sqlserver.") and instance.db_type.value != "sqlserver":
+            continue
+        if name == SQL_TEXT_LIMIT:
+            if name in shared:
+                value = shared[name]
+                updates[field] = value
+                evidence[name] = {
+                    "value": value, "source": "SETTINGS_GLOBAL",
+                    "overridden": [], "at_hard_limit": value == maximum,
+                }
             continue
         history: list[dict[str, Any]] = [{"source": "DEFAULT", "value": default}]
         if field in legacy:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable, Mapping
 from typing import Any
 
@@ -37,7 +38,8 @@ def _resolve(row: Mapping[str, Any]) -> tuple[str, str | None, dict[str, Any]]:
     resource_type = (_text(row.get("resource_type")) or "").upper()
     database_id = _int(row.get("resource_database_id"))
     entity = _int(row.get("resource_associated_entity_id"))
-    in_scope = database_id is not None and database_id == _int(row.get("connection_database_id"))
+    verified_scope = database_id is not None and database_id == _int(row.get("metadata_database_id"))
+    in_scope = verified_scope or (database_id is not None and database_id == _int(row.get("connection_database_id")))
     database = _text(row.get("resource_database_name"))
     obj: dict[str, Any] = {
         "database_name": database,
@@ -50,7 +52,8 @@ def _resolve(row: Mapping[str, Any]) -> tuple[str, str | None, dict[str, Any]]:
         "index_name": _text(row.get("index_name")),
         "index_type": _text(row.get("index_type_desc")),
         "partition_number": _int(row.get("partition_number")),
-        "metadata_scope": "CONNECTION_DATABASE" if in_scope else "OTHER_DATABASE",
+        "metadata_scope": ("RESOURCE_DATABASE" if verified_scope else
+                           "CONNECTION_DATABASE" if in_scope else "OTHER_DATABASE"),
     }
     if resource_type == "DATABASE":
         return "NOT_APPLICABLE", "数据库级锁，不对应表或索引。", obj
@@ -58,6 +61,10 @@ def _resolve(row: Mapping[str, Any]) -> tuple[str, str | None, dict[str, Any]]:
         return "NOT_APPLICABLE", f"{resource_type} 资源不对应表或索引，保留原始资源。", obj
     if resource_type not in HOBT_RESOURCE_TYPES | {"OBJECT", "ALLOCATION_UNIT"}:
         return "UNRESOLVED", f"资源类型 {resource_type or '缺失'} 没有已知的对象映射，保留原始资源。", obj
+    metadata_status = row.get("metadata_status")
+    if metadata_status not in (None, "SAMPLED"):
+        error = row.get("metadata_error") or {}
+        return "UNRESOLVED", f"资源数据库元数据解析受限：{metadata_status}；{error.get('message') or '未取得唯一元数据匹配'}。", obj
     if resource_type == "OBJECT":
         if obj["object_name"] is None:
             return "UNRESOLVED", "对象元数据不可见或对象已不存在（OBJECT_NAME 未返回名称）。", obj
@@ -99,12 +106,14 @@ def build_lock_evidence(
               else "TRUNCATED" if truncated else "COMPLETE")
     blockers: dict[int, set[int]] = {}
     lock_waiting: set[int] = set()
+    wait_requests: dict[int, list[Mapping[str, Any]]] = {}
     for request in requests:
         sid, blocker = _int(request.get("session_id")), _int(request.get("blocking_session_id"))
         if sid is not None and blocker:
             blockers.setdefault(sid, set()).add(blocker)
-            if str(request.get("wait_type") or "").upper().startswith("LCK_M_"):
-                lock_waiting.add(sid)
+        if sid is not None and str(request.get("wait_type") or "").upper().startswith("LCK_M_"):
+            lock_waiting.add(sid)
+            wait_requests.setdefault(sid, []).append(request)
     groups: dict[tuple[Any, ...], list[Mapping[str, Any]]] = {}
     for row in rows or ():
         groups.setdefault(_identity(row), []).append(row)
@@ -123,6 +132,9 @@ def build_lock_evidence(
                 "owner_type": _text(row.get("request_owner_type")),
                 "mode": _text(row.get("request_mode")), "status": _text(row.get("request_status")),
                 "role": role,
+                "waiting_task_session_id": _int(row.get("waiting_task_session_id")),
+                "lock_owner_address": _text(row.get("lock_owner_address")),
+                "waiting_task_resource_address": _text(row.get("waiting_task_resource_address")),
             })
         holders = {entry["session_id"] for entry in entries if entry["role"] in {"HOLDER", "CONVERTING"}}
         for entry in entries:
@@ -144,11 +156,36 @@ def build_lock_evidence(
             "object": obj,
             "resolution": resolution,
             "resolution_reason": reason,
+            "metadata_status": first.get("metadata_status"),
+            "metadata_error": first.get("metadata_error"),
             "requests": entries,
         })
     unmatched = sorted(lock_waiting - waiting_sessions) if status == "COMPLETE" else []
+    for sid in lock_waiting & waiting_sessions:
+        for request in wait_requests[sid]:
+            key = re.match(r"^KEY:\s*(\d+):(\d+)\s*(\([^)]*\))?", str(request.get("wait_resource") or ""))
+            if key and not any(
+                item["resource"]["type"] == "KEY" and item["resource"]["database_id"] == int(key[1])
+                and item["resource"]["associated_entity_id"] == int(key[2])
+                and (not key[3] or item["resource"]["description"] == key[3])
+                and any(entry["session_id"] == sid and entry["role"] in {"WAITER", "CONVERTING"}
+                        for entry in item["requests"]) for item in resources):
+                unmatched.append(sid)
+    unmatched = sorted(set(unmatched))
+    raw_status = status
+    unresolved = sum(item["resolution"] in {"UNRESOLVED", "PARTIAL"} for item in resources)
+    if status == "COMPLETE" and (unmatched or unresolved):
+        status = "PARTIAL"
     return {
         "status": status,
+        "dmv_status": raw_status,
+        "raw_row_count": sum(len(group) for group in groups.values()),
+        "association_status": ("UNKNOWN" if raw_status != "COMPLETE" else
+                               "PARTIAL" if unmatched else "COMPLETE" if lock_waiting else "NOT_APPLICABLE"),
+        "object_resolution_status": ("PARTIAL" if unresolved or raw_status == "TRUNCATED" else
+                                     "COMPLETE" if raw_status == "COMPLETE" else "UNKNOWN"),
+        "waiting_task_matches": sum(entry.get("waiting_task_session_id") is not None
+                                    for item in resources for entry in item["requests"]),
         "complete": status == "COMPLETE" and not unmatched,
         "connection_database_id": next((_int(row.get("connection_database_id")) for group in groups.values()
                                         for row in group), None),

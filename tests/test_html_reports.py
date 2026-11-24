@@ -76,15 +76,15 @@ def test_slow_resource_cards_preserve_native_units_and_scopes(
     (DatabaseType.SQLSERVER, {"session_id": 61, "elapsed_ms": 10, "query_hash": "0xAB",
                               "statement_sql_text": "SELECT 1"},
      "query_hash 0xAB", "dba diagnose fixture plan --session 61",
-     "未采集（原因：当前 Slow 采集未读取客户端源端口）"),
+     "未采集"),
     (DatabaseType.ORACLE, {"sid": 61, "sql_id": "synthetic", "child_number": 2, "duration_seconds": 1,
                            "sql_text": "SELECT 1 FROM dual"},
      "SQL_ID synthetic / CHILD_NUMBER 2", "dba diagnose fixture plan --sql-id synthetic --child-number 2",
      "未采集（原因：当前 Slow 采集未读取客户端源端口）"),
     (DatabaseType.POSTGRESQL, {"pid": 61, "duration_ms": 10, "client_port": 50432, "query": "SELECT 1"},
-     "数据库未提供可用于计划关联的 SQL 标识", "不支持", "50432"),
+     "数据库未提供可用于计划关联的 SQL 标识", "DBA 使用右侧", "50432"),
     (DatabaseType.MYSQL, {"processlist_id": 61, "duration_ms": 10, "sql_text": "SELECT 1"},
-     "数据库未提供可用于计划关联的 SQL 标识", "不支持",
+     "数据库未提供可用于计划关联的 SQL 标识", "DBA 使用右侧",
      "未单独采集（原因：客户端主机为 PROCESSLIST_HOST 原值，TCP 连接通常包含端口）"),
 ])
 def test_slow_workbench_states_plan_port_and_resource_scope_without_fabricating(
@@ -100,8 +100,8 @@ def test_slow_workbench_states_plan_port_and_resource_scope_without_fabricating(
     assert dict(request.detail_fields)["客户端源端口"] == port
     plan = next(section for section in model.sections if section.section_id == "plan-status")
     plan_row = plan.tables[0].rows[0]
-    plan_state = "待开发" if access != "不支持" else "不支持"
-    assert plan_row[0] == "1" and plan_row[3] == (identity if access != "不支持" else "不支持")
+    plan_state = "未采集"
+    assert plan_row[0] == "1" and plan_row[3] == ("执行身份未采集" if access == "DBA 使用右侧" else identity)
     assert plan_row[5] == plan_row[6] == plan_state and plan_row[7].startswith(access)
     assert plan.tables[0].cell_links == ((0, 1, "#current-request-001"),)
     resources = next(section for section in model.sections if section.section_id == "wb-resources")
@@ -114,7 +114,7 @@ def test_slow_workbench_states_plan_port_and_resource_scope_without_fabricating(
         "page-overview", "page-sessions", "page-blocking", "page-sql", "page-plans", "page-resources"))
     plans = page.split('id="plans"', 1)[1].split('id="page-resources"', 1)[0]
     assert plan_state in plans and 'href="#current-request-001"' in plans and "执行计划树" in plans
-    assert "plan-node-meta\"><span>Slow 报告不内嵌计划" in plans
+    assert "plan-node-meta\"><span>慢 SQL 诊断报告不内嵌计划" in plans
     chips = page.split('aria-label="当前诊断目标实例">', 1)[1].split("</div>", 1)[0]
     assert "192.0.2.1:1521" in chips and "（版本未知）" in chips and "不可用" not in chips
     assert asdict(report) == original
@@ -300,7 +300,7 @@ def test_html_slow_report_formats_incident_evidence_and_escapes_database_text() 
     assert page.index('id="root-assessment"') < page.index('id="blocking-chain"')
     assert page.index('id="blocking-chain"') < page.index('id="manual-action"')
     assert "锁与阻塞链" in page and "会话身份与来源" in page
-    assert "长期未提交事务" in page and "请求运行信息" in page
+    assert "未结束事务" in page and "请求运行信息" in page
     assert "59" in page and "67" in page
     workload = next(section for section in build_report_model(report, summary).sections
                     if section.section_id == "workload-summary")

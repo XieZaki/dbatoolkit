@@ -760,10 +760,17 @@ def render_emergency_triage(report: DiagnosticReport, candidates: tuple[dict[str
                     lines.append(f"   时间来源：{item['transaction_start_time_source']}")
             lines.append(f"   用户：{item.get('username') or 'N/A'}；主机：{item.get('host') or 'N/A'}；IP：{item.get('client_ip') or 'N/A'}；应用：{item.get('application') or 'N/A'}；状态：{item.get('state') or 'N/A'}")
             if item.get("mysql_connection_id") is not None:
-                lines.append(f"   MySQL 连接 ID：{item['mysql_connection_id']}；Performance Schema THREAD_ID：{item.get('performance_schema_thread_id') or 'N/A'}；InnoDB 事务 ID：{item.get('transaction_id') or 'N/A'}")
+                candidate_identity = (
+                    f"MySQL 连接 ID：{item['mysql_connection_id']}；"
+                    f"Performance Schema THREAD_ID：{item.get('performance_schema_thread_id') or 'N/A'}；"
+                    f"InnoDB 事务 ID：{item.get('transaction_id') or 'N/A'}"
+                )
             else:
                 sql_label = "SQL 标识" + (f"（{item.get('sql_id_type')}）" if item.get("sql_id_type") else "")
-                lines.append(f"   {sql_label}：{item.get('sql_id') or 'N/A'}；事务标识：{item.get('transaction_id') or 'N/A'}；运行秒数：{item.get('running_seconds') if item.get('running_seconds') is not None else 'N/A'}")
+                candidate_identity = (f"{sql_label}：{item.get('sql_id') or 'N/A'}；"
+                                      f"事务标识：{item.get('transaction_id') or 'N/A'}")
+            running_seconds = item.get("running_seconds")
+            lines.append(f"   {candidate_identity}；运行秒数：{running_seconds if running_seconds is not None else 'N/A'}")
             lines.append(f"   登录时间：{item.get('login_time') or 'N/A'}；事务时长：{item.get('transaction_age_seconds') if item.get('transaction_age_seconds') is not None else 'N/A'} 秒；影响会话：{item.get('blocked_session_count', 0)}")
             sqlserver_root = next((root for root in details.get("roots", [])
                                    if isinstance(root, dict) and str(root.get("session_id"))

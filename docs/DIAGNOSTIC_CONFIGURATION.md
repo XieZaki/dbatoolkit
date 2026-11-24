@@ -47,6 +47,40 @@ Top SQL and Active SQL count contract. Reduce such values before migration.
   to the existing plan_cardinality_ratio_warning and plan_cardinality_ratio_critical.
   Defaults are 10 and 100, range 1..86400, with critical strictly above warning.
 
+## Global SQL text limit
+
+Set `max_sql_text_chars` only in the global `diagnostics` section of settings YAML.
+
+```yaml
+diagnostics:
+  max_sql_text_chars: 512
+```
+
+The optional value is an integer from 1 to 16384. Omit it to keep each source's
+existing default. Inventory and engine settings cannot override it. Null, boolean,
+string and floating-point values are invalid. `SETTINGS_GLOBAL` evidence reports
+the configured ceiling. Each SQL text projection applies its own stricter bound.
+
+- SQL Server applies a conservative UTF-16 budget of two bytes per configured
+  character, dropping a boundary high surrogate when its pair cannot fit. A
+  prefix containing supplementary characters can therefore be shorter than the
+  configured character count. Slow and Blocking separately cap current statement
+  and batch text at 32768 bytes. Connections and the standalone Plan SQL-text
+  projections retain their 16384-character bound. Active SQL retains 2000 characters.
+- PostgreSQL caps query text at 16384 characters in active, long-running and
+  transaction queries. MySQL uses the same ceiling for active and transaction
+  text across its supported Registry variants.
+- Oracle caps current, long-running and previous SQL at 1000 characters. When
+  configured, it uses complete Unicode characters within that bound.
+- MySQL recent statement history retains its existing SQL-side ceiling of 1001
+  characters and sanitized output ceiling of 1000. When configured, the query
+  returns at most the configured ceiling and the sanitized output is also capped.
+
+The Registry binds the configured bound before each reviewed query executes.
+The option controls SQL text projections, including SQL text returned by the
+SQL Server Plan command. Plan XML, identifiers, row limits and timeouts retain
+their separate limits.
+
 ## Execution plan scope
 
 The main diagnostic HTML provides engine-specific plan guidance and commands.
@@ -111,3 +145,46 @@ CONFIG-003 was formally accepted on 2026-11-18. Acceptance sections 118–121
 record scoped Windows-local four-engine configuration and nonempty threshold
 evidence; section 122 records human closure. These lab results do not certify
 other versions or complete the separate P5 workbench acceptance.
+
+
+### P5 plan guidance baseline (2026-11-19)
+
+The main Slow report generates reference text only. It has no plan-execution
+path and does not fetch, parse or embed full plans. DBA-supplied plan files and
+future analysis produce separate artifacts; they never mutate the realtime
+report. No uniform four-engine plan visualization is required for V0.9.1.
+Existing SQL Server Plan Registry/Profile/Showplan parsing and explicit manual
+plan diagnosis remain intact, including XML/operator safety limits.
+
+- SQL Server: a native SELECT against dm_exec_requests and dm_exec_query_plan,
+  scoped to the captured positive session ID. This reads a cached compiled plan;
+  the DBA must recheck request ID, plan handle and SQL identity because the
+  session may have changed since capture. The existing explicit dba plan command
+  is retained independently.
+- Oracle: DBMS_XPLAN.DISPLAY_CURSOR with exact validated SQL_ID and child number,
+  TYPICAL format, for the existing cached cursor. Missing identity stays UNKNOWN.
+  This is not an ALLSTATS LAST execution-statistics claim.
+- MySQL: EXPLAIN FORMAT=JSON for a complete, redacted, single readonly SELECT/WITH.
+- PostgreSQL: EXPLAIN (FORMAT JSON) for a complete, redacted, single readonly
+  SELECT/WITH. These last two are estimated plans, not the captured execution's
+  actual plan. Never add ANALYZE. Missing/truncated/unsafe SQL produces UNKNOWN
+  instead of a copyable EXPLAIN command. DBA review of functions, placeholders,
+  original database context, version and object SELECT privileges is mandatory.
+
+Commands are report content only; Toolkit executes none of them and performs no
+permission changes. Oracle DISPLAY_CURSOR may require read visibility of V$SQL,
+V$SQL_PLAN, V$SESSION and V$SQL_PLAN_STATISTICS_ALL; DBA evaluates those outside
+this workflow. No new monitoring-account grant is requested by this change.
+The displayed top-five SQL guidance limit is a presentation budget, not a plan
+collection setting. auto_collect_plans/max_plans_per_report and equivalent
+collection knobs remain absent/rejected. CONFIG-003 stays DONE.
+
+SQL Server high concurrency counts sampled native active requests, including
+suspended/blocked requests, at >= the effective threshold. Connected sessions
+are a separate count. Blocking participation does not suppress HIGH_CONCURRENCY
+and neither finding establishes CPU, memory or OS saturation.
+
+Native semantics references: [SQL Server connection DMV](https://learn.microsoft.com/en-us/sql/relational-databases/system-dynamic-management-objects/sys-dm-exec-connections-transact-sql),
+[PostgreSQL EXPLAIN](https://www.postgresql.org/docs/16/sql-explain.html),
+[MySQL EXPLAIN](https://dev.mysql.com/doc/refman/8.0/en/explain.html),
+[Oracle DBMS_XPLAN](https://docs.oracle.com/en/database/oracle/oracle-database/26/arpls/DBMS_XPLAN.html).

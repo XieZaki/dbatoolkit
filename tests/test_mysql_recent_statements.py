@@ -20,7 +20,9 @@ ROOT = Path(__file__).resolve().parents[1]
 
 class RecentFakeAdapter:
     def __init__(self, rows: tuple[dict[str, Any], ...], *, consumer: bool | None = True,
-                 success: bool = True, error_type: str | None = None) -> None:
+                 success: bool = True, error_type: str | None = None,
+                 text_limit: int | None = None) -> None:
+        self.settings = MySQLSettings(max_sql_text_chars=text_limit)
         self.instance = SimpleNamespace(id="mysql-test", db_type=DatabaseType.MYSQL)
         self.registry = SqlScriptRegistry(ROOT / "sql")
         self.slow_profile = None
@@ -177,6 +179,20 @@ def test_exact_recent_sql_limit_is_not_reported_as_truncated() -> None:
             assert target_row["limit_reached"] is (count == 5)
             assert target_row["more_rows_known"] is False
             assert target_row["truncated"] is False
+
+
+def test_configured_recent_history_limit_keeps_redaction_and_native_truncation() -> None:
+    clipped = row(105, "SELECT 'literal-prefix")
+    clipped["sql_text_truncated"] = 1
+    target = RecentFakeAdapter((clipped, row(104, "SELECT 42")), text_limit=22)
+    result = collect_recent_statements(target, report())  # type: ignore[arg-type]
+    first, second = result.rows[0]["statements"]
+    assert (first["session_id"], first["thread_id"], first["event_id"]) == (36, 78, 105)
+    assert first["sql_text_redacted"] is None
+    assert first["truncated"] is True
+    assert first["evidence_status"] == "REDACTION_UNCERTAIN"
+    assert second["sql_text_redacted"] == "SELECT ?"
+    assert second["truncated"] is False
 
 
 def test_terminal_recent_sql_is_bounded_normalized_and_uses_redacted_text_only() -> None:

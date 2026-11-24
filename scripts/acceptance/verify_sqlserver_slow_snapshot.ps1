@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)][string]$Inventory,
+    [string]$Inventory,
     [Parameter(Mandatory)][ValidateSet('Baseline', 'A', 'B', 'C', 'D')][string]$Scenario,
     [string]$Settings,
     [switch]$PreflightOnly,
@@ -8,13 +8,21 @@ param(
     [int]$WaitforSessionId,
     [int]$RootSessionId,
     [int]$VictimSessionId,
-    [string]$BaselineJson
+    [string]$BaselineJson,
+    [string]$ReplayDirectory
 )
 
 $ErrorActionPreference = 'Stop'
 $hostPowerShell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
 if ($PSVersionTable.PSEdition -ne 'Desktop' -or (Get-Process -Id $PID).Path -ne $hostPowerShell) {
     throw 'Run from the authorized Windows host PowerShell.'
+}
+if ($ReplayDirectory) {
+    if ($Inventory -or $Settings -or $PreflightOnly) {
+        throw 'ReplayDirectory cannot be combined with Inventory, Settings or PreflightOnly.'
+    }
+} elseif (-not $Inventory) {
+    throw 'Inventory is required for live collection.'
 }
 if (-not $PreflightOnly -and $Scenario -eq 'B' -and $WorkloadSessionId -le 0) {
     throw 'B requires the test workload SPID.'
@@ -27,7 +35,7 @@ if (-not $PreflightOnly -and $Scenario -eq 'D' -and -not $BaselineJson) {
     throw 'D requires the paired A or C baseline JSON.'
 }
 
-$approvedInventory = (Resolve-Path -LiteralPath $Inventory).Path
+$approvedInventory = if ($Inventory) { (Resolve-Path -LiteralPath $Inventory).Path }
 $baseline = if ($BaselineJson) { Get-Content -Raw -Encoding UTF8 -LiteralPath $BaselineJson | ConvertFrom-Json }
 if (-not $PreflightOnly -and $Scenario -eq 'D' -and $baseline.report.instance.id -ne 'sqlserver2022') {
     throw 'The baseline must be from the same test asset.'
@@ -41,44 +49,54 @@ try {
     $pythonPath = & $python -E -c 'import sys; assert sys.platform == ''win32''; print(sys.executable)'
     if ($LASTEXITCODE -ne 0 -or $pythonPath -ne $python) { throw 'Project Windows Python could not be confirmed.' }
 
-    $dbaOptions = @('--inventory', $approvedInventory, '--sql-root', (Resolve-Path -LiteralPath '.\sql').Path)
-    if ($approvedSettings) { $dbaOptions += @('--settings', $approvedSettings) }
-    $asset = & $dba @dbaOptions show sqlserver2022 --json | ConvertFrom-Json
-    if ($LASTEXITCODE -ne 0 -or -not $asset.enabled -or $asset.environment -ne 'test' -or
-        $asset.db_type -ne 'sqlserver' -or $asset.host -ne '127.0.0.1' -or $asset.port -ne 1433 -or
-        $asset.effective_connection.target -ne 'master' -or -not $asset.credential_alias) {
-        throw 'The approved local SQL Server 2022 test asset could not be confirmed.'
-    }
-    $session = & $dba credentials status --json | ConvertFrom-Json
-    if ($LASTEXITCODE -ne 0 -or $session.status -ne 'UNLOCKED') { throw 'Confirm the existing monitor credential session.' }
-    $monitor = & $dba credentials show $asset.credential_alias --json | ConvertFrom-Json
-    if ($LASTEXITCODE -ne 0 -or $monitor.status -ne 'STORED' -or $monitor.username -cne 'dba_monitor') {
-        throw 'The selected alias must resolve to the approved dba_monitor account.'
-    }
-    $connection = & $dba @dbaOptions test-connection sqlserver2022 --json | ConvertFrom-Json
-    if ($LASTEXITCODE -ne 0 -or -not $connection.success -or $connection.version -ne '16.0.4305.5' -or
-        $connection.connection.database -ne 'master' -or $connection.account_security.classification -ne 'NON_PRIVILEGED') {
-        throw 'The connection or expected SQL Server build could not be confirmed.'
-    }
-    $check = & $dba @dbaOptions check sqlserver2022 --json | ConvertFrom-Json
-    if ($LASTEXITCODE -ne 0 -or $check.status -ne 'READY') { throw 'The approved test asset is not READY.' }
-    if ($PreflightOnly) {
-        [pscustomobject]@{
-            Asset = 'sqlserver2022'
-            Version = $connection.version
-            Database = $connection.connection.database
-            MonitorAccount = $monitor.username
-            Status = 'READY'
+    if ($ReplayDirectory) {
+        $output = (Resolve-Path -LiteralPath $ReplayDirectory).Path
+        $jsonPath = Join-Path $output "$Scenario.json"
+        $htmlPath = Join-Path $output "$Scenario.html"
+        if (-not (Test-Path -LiteralPath $jsonPath -PathType Leaf) -or
+            -not (Test-Path -LiteralPath $htmlPath -PathType Leaf)) {
+            throw 'Replay requires the existing same-scenario JSON and HTML pair.'
         }
-        return
-    }
+    } else {
+        $dbaOptions = @('--inventory', $approvedInventory, '--sql-root', (Resolve-Path -LiteralPath '.\sql').Path)
+        if ($approvedSettings) { $dbaOptions += @('--settings', $approvedSettings) }
+        $asset = & $dba @dbaOptions show sqlserver2022 --json | ConvertFrom-Json
+        if ($LASTEXITCODE -ne 0 -or -not $asset.enabled -or $asset.environment -ne 'test' -or
+            $asset.db_type -ne 'sqlserver' -or $asset.host -ne '127.0.0.1' -or $asset.port -ne 1433 -or
+            $asset.effective_connection.target -ne 'master' -or -not $asset.credential_alias) {
+            throw 'The approved local SQL Server 2022 test asset could not be confirmed.'
+        }
+        $session = & $dba credentials status --json | ConvertFrom-Json
+        if ($LASTEXITCODE -ne 0 -or $session.status -ne 'UNLOCKED') { throw 'Confirm the existing monitor credential session.' }
+        $monitor = & $dba credentials show $asset.credential_alias --json | ConvertFrom-Json
+        if ($LASTEXITCODE -ne 0 -or $monitor.status -ne 'STORED' -or $monitor.username -cne 'dba_monitor') {
+            throw 'The selected alias must resolve to the approved dba_monitor account.'
+        }
+        $connection = & $dba @dbaOptions test-connection sqlserver2022 --json | ConvertFrom-Json
+        if ($LASTEXITCODE -ne 0 -or -not $connection.success -or $connection.version -ne '16.0.4305.5' -or
+            $connection.connection.database -ne 'master' -or $connection.account_security.classification -ne 'NON_PRIVILEGED') {
+            throw 'The connection or expected SQL Server build could not be confirmed.'
+        }
+        $check = & $dba @dbaOptions check sqlserver2022 --json | ConvertFrom-Json
+        if ($LASTEXITCODE -ne 0 -or $check.status -ne 'READY') { throw 'The approved test asset is not READY.' }
+        if ($PreflightOnly) {
+            [pscustomobject]@{
+                Asset = 'sqlserver2022'
+                Version = $connection.version
+                Database = $connection.connection.database
+                MonitorAccount = $monitor.username
+                Status = 'READY'
+            }
+            return
+        }
 
-    $output = Join-Path (Resolve-Path -LiteralPath '.\reports').Path ('slow-sqlserver-e2e-' + [guid]::NewGuid().ToString('N'))
-    New-Item -ItemType Directory -Path $output | Out-Null
-    $htmlPath = Join-Path $output "$Scenario.html"
-    $jsonPath = Join-Path $output "$Scenario.json"
-    & $dba @dbaOptions diagnose sqlserver2022 slow --quiet --report $htmlPath --json-report $jsonPath | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw "Collection or JSON report verification failed. Preserve outputs at $output." }
+        $output = Join-Path (Resolve-Path -LiteralPath '.\reports').Path ('slow-sqlserver-e2e-' + [guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Path $output | Out-Null
+        $htmlPath = Join-Path $output "$Scenario.html"
+        $jsonPath = Join-Path $output "$Scenario.json"
+        & $dba @dbaOptions diagnose sqlserver2022 slow --quiet --report $htmlPath --json-report $jsonPath | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "Collection or JSON report verification failed. Preserve outputs at $output." }
+    }
     $snapshot = Get-Content -Raw -Encoding UTF8 -LiteralPath $jsonPath | ConvertFrom-Json
     $page = Get-Content -Raw -Encoding UTF8 -LiteralPath $htmlPath
     $details = $snapshot.report.details
@@ -113,7 +131,8 @@ import re
 import sys
 
 from dba.reporting import DEFAULT_HUMAN_REPORT_POLICY
-from dba.reporting.normalizers import display_label, display_slow_label, display_slow_value
+from dba.reporting.normalizers import display_label, display_request_status, display_slow_label, display_slow_value
+from dba.slow import sqlserver_request_counts
 
 snapshot = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8-sig"))
 page = Path(sys.argv[2]).read_text(encoding="utf-8")
@@ -123,8 +142,21 @@ consistency = snapshot["snapshot_consistency"]
 assert consistency == "BEST_EFFORT", "Missing sequential snapshot evidence"
 assert summary["impact"]["active_requests"] == len(requests), "Incident request count disagrees with JSON"
 status = re.search(r'class="status-pill [^"]+">.*?</i>(.*?)</span>', page, re.S)
-assert status and unescape(status[1]) == " \u00b7 ".join(
-    display_label(summary[key]) for key in ("status", "severity")), "HTML status or severity differs"
+clear_snapshot = (summary["status"] == "HEALTHY" and summary["data_completeness"] == "COMPLETE"
+                  and summary["severity"] in {"INFO", "OK"})
+expected_status = ("\u672a\u53d1\u73b0\u5f53\u524d\u6d3b\u52a8\u5f02\u5e38" if clear_snapshot
+                   else display_label(summary["status"]))
+expected_severity = display_label(summary["severity"])
+legacy_status = " \u00b7 ".join((expected_status, expected_severity))
+expected_header = expected_status if expected_status == expected_severity else legacy_status
+accepted_headers = {expected_header}
+if "--archive-replay" in sys.argv[4:]:
+    accepted_headers.add(legacy_status)
+assert status and unescape(status[1]) in accepted_headers, "HTML status or severity differs"
+if clear_snapshot:
+    snapshot_scope_note = ("\u4ec5\u8868\u793a\u672c\u6b21\u91c7\u6837\u672a\u89c2\u5bdf\u5230\u660e\u663e\u6d3b\u52a8\u5f02\u5e38\uff0c"
+                           "\u4e0d\u4ee3\u8868\u6570\u636e\u5e93\u6574\u4f53\u5065\u5eb7\u72b6\u51b5\u5df2\u7ecf\u8bc4\u4f30\u3002")
+    assert snapshot_scope_note in page, "Missing complete snapshot scope explanation"
 description = re.search(r'class="hero-description">(.*?)</p>', page)
 expected = [
     display_label(summary["primary_problem"]), display_label(summary["observed_now"]),
@@ -177,8 +209,54 @@ for position, (key, offset) in enumerate(cards):
     assert (unescape(copy[1]) if copy else "") == statement, f"SQL copy differs for request {key}"
     assert ("<dd>\u5f53\u524d\u8bed\u53e5\u6587\u672c\u5df2\u622a\u65ad\u3002</dd>" in card) == bool(
         row.get("statement_sql_text_truncated")), f"SQL truncation flag differs for request {key}"
+
+if len(sys.argv) > 3 and sys.argv[3] == "A":
+    class ConcurrencyMarkup(HTMLParser):
+        def __init__(self):
+            super().__init__()
+            self.depth = 0
+            self.matches = 0
+            self.text = []
+
+        def handle_starttag(self, tag, attrs):
+            if tag == "section":
+                if dict(attrs).get("id") == "diagnosis-sql-concurrency":
+                    self.matches += 1
+                    assert not self.depth, "Nested concurrency region"
+                    self.depth = 1
+                elif self.depth:
+                    self.depth += 1
+
+        def handle_endtag(self, tag):
+            if tag == "section" and self.depth:
+                self.depth -= 1
+
+        def handle_data(self, data):
+            if self.depth:
+                self.text.append(data)
+
+    concurrency = ConcurrencyMarkup()
+    concurrency.feed(page)
+    concurrency.close()
+    assert concurrency.matches == 1 and not concurrency.depth, "Missing, duplicate or unclosed concurrency section"
+    counts = sqlserver_request_counts(requests)["request_status_counts"]
+    stored = snapshot["report"]["details"].get("concurrency", {}).get("request_status_counts")
+    if stored is not None:
+        assert stored == counts, "Stored JSON status counts disagree with requests"
+    text = "".join(concurrency.text)
+    status_text = re.findall(r"\u8bf7\u6c42\u72b6\u6001\uff1a(.*?)\u3002", text)
+    assert len(status_text) == 1, "Missing or duplicate request status summary"
+    expected_names = ["RUNNABLE", "RUNNING", "SUSPENDED",
+                      *(name for name in ("SLEEPING", "BACKGROUND") if counts[name]), "UNKNOWN"]
+    expected = {("\u72b6\u6001\u672a\u77e5" if name == "UNKNOWN" else display_request_status(name)): counts[name]
+                for name in expected_names}
+    entries = re.findall(r"([^\uff0c]+?)\s+(\d+)\s+\u6761", status_text[0])
+    assert len(entries) == len(expected), "HTML status count entries differ"
+    assert {label: int(value) for label, value in entries} == expected, "HTML status counts disagree with JSON"
 '@
-    $pairVerifier | & $python -E - $jsonPath $htmlPath
+    $replayArgs = @()
+    if ($ReplayDirectory) { $replayArgs += '--archive-replay' }
+    $pairVerifier | & $python -E - $jsonPath $htmlPath $Scenario @replayArgs
     if ($LASTEXITCODE -ne 0) { throw "Same-capture JSON/HTML comparison failed. See $output." }
 
     $classifiedWaits = @($requests | Where-Object request_kind -eq 'ACTIVE_WAIT')
@@ -196,12 +274,7 @@ for position, (key, offset) in enumerate(cards):
             }
         }
         'A' {
-            $runnable = @($requests | Where-Object status -eq 'runnable').Count
-            $running = @($requests | Where-Object status -eq 'running').Count
-            if (-not $page.Contains('id="diagnosis-sql-concurrency"') -or
-                -not $page.Contains("RUNNABLE $runnable ") -or -not $page.Contains("RUNNING $running ")) {
-                throw "Concurrency section or status counts did not match. See $output."
-            }
+            # Chinese status labels and exact counts are checked by the shared pair verifier.
             foreach ($template in @('Q2_ORDER_JOIN', 'Q3_DETAIL_SELF_JOIN', 'Q4_CUSTOMER_AGG')) {
                 $matching = @($requests | Where-Object { $_.statement_sql_text -match "\b$template\b" })
                 if (-not $matching.Count -or @($matching | Where-Object {
@@ -309,13 +382,14 @@ for position, (key, offset) in enumerate(cards):
         }
     }
     $verification = [pscustomobject]@{
-        Evidence = 'WINDOWS_LOCAL_REAL_E2E'
+        Evidence = if ($ReplayDirectory) { 'ISOLATED_OFFLINE_TEST' } else { 'WINDOWS_LOCAL_REAL_E2E' }
+        ReplaySource = if ($ReplayDirectory) { $output } else { $null }
         Status = 'PASSED'
         Scenario = $Scenario
-        Target = "$($asset.host):$($asset.port)"
-        Version = $connection.version
-        Database = $connection.connection.database
-        MonitorAccount = $monitor.username
+        Target = if (-not $ReplayDirectory) { "$($asset.host):$($asset.port)" } else { $null }
+        Version = if ($ReplayDirectory) { $details.version } else { $connection.version }
+        Database = if (-not $ReplayDirectory) { $connection.connection.database } else { $null }
+        MonitorAccount = if (-not $ReplayDirectory) { $monitor.username } else { $null }
         ActiveRequests = $requests.Count
         Running = @($requests | Where-Object status -eq 'running').Count
         Runnable = @($requests | Where-Object status -eq 'runnable').Count
@@ -326,7 +400,9 @@ for position, (key, offset) in enumerate(cards):
         Json = $jsonPath
         Html = $htmlPath
     }
-    $verification | ConvertTo-Json -Depth 4 | Set-Content -Encoding UTF8 -LiteralPath (Join-Path $output 'verification.json')
+    if (-not $ReplayDirectory) {
+        $verification | ConvertTo-Json -Depth 4 | Set-Content -Encoding UTF8 -LiteralPath (Join-Path $output 'verification.json')
+    }
     $verification
 }
 finally {

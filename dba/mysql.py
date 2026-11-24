@@ -28,7 +28,13 @@ from dba.errors import (
 from dba.inventory import ValidationError
 from dba.logging import SENSITIVE, configure_logging, redact
 from dba.mysql_privileges import classify_mysql_grants
-from dba.registry import MAX_SQL_TIMEOUT_SECONDS, SqlScript, SqlScriptRegistry, fetch_bounded_rows
+from dba.registry import (
+    MAX_SQL_TIMEOUT_SECONDS,
+    SqlScript,
+    SqlScriptRegistry,
+    bind_sql_text_limit,
+    fetch_bounded_rows,
+)
 from dba.settings import MySQLSettings
 from dba.sql_timeout import SqlDeadline, SqlDeadlineExpired
 from dba.top_sql import TOP_LIMIT
@@ -666,11 +672,14 @@ class MySQLAdapter(Adapter):
                     )
             else:
                 deadline.require_remaining("Execute")
+            execution_text, execution_parameters = bind_sql_text_limit(
+                script.text, self.settings.max_sql_text_chars, "%s", parameters,
+            )
             statement_started = True
-            if parameters is None:
-                cursor.execute(script.text)
+            if execution_parameters is None:
+                cursor.execute(execution_text)
             else:
-                cursor.execute(script.text, parameters)
+                cursor.execute(execution_text, execution_parameters)
             deadline.require_remaining("Execute")
             if cursor.description is None:
                 raise ToolkitError("InvalidResult", "Read-only script returned no rowset.")

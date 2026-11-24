@@ -30,7 +30,13 @@ from dba.errors import (
 )
 from dba.inventory import ValidationError
 from dba.logging import SENSITIVE, configure_logging, redact
-from dba.registry import MAX_SQL_TIMEOUT_SECONDS, SqlScript, SqlScriptRegistry, fetch_bounded_rows
+from dba.registry import (
+    MAX_SQL_TIMEOUT_SECONDS,
+    SqlScript,
+    SqlScriptRegistry,
+    bind_sql_text_limit,
+    fetch_bounded_rows,
+)
 from dba.settings import PostgreSQLSettings
 from dba.sql_timeout import SqlDeadline, SqlDeadlineExpired
 
@@ -248,7 +254,9 @@ class PostgreSQLAdapter(Adapter):
             self._statement_timeout_cap = min(
                 self.settings.effective_sql_timeout(script.metadata.timeout_seconds) for script in scripts
             )
-            startup_timeout_ms = self._statement_timeout_cap * 1000
+            startup_timeout_ms = (
+                self._statement_timeout_cap * 1000 - _SESSION_SETUP_RESERVE_MS - _SERVER_RESPONSE_MARGIN_MS
+            )
             phase = "Connection"
             driver = self._driver or load_driver()
             try:
@@ -390,6 +398,8 @@ class PostgreSQLAdapter(Adapter):
         execution_phase = "Execute"
         deadline: SqlDeadline | None = None
         server_timeout_ms: int | None = None
+        pre_execute_remaining_ms: int | None = None
+        timeout_reconfigured = False
         try:
             self.registry.authorize(script, DatabaseType.POSTGRESQL)
             authorized = True
@@ -403,34 +413,43 @@ class PostgreSQLAdapter(Adapter):
             deadline = SqlDeadline.start(effective_timeout)
             setattr(self._connection, "_dba_sql_deadline", deadline)
             execution_phase = "SessionSetup"
-            # The server starts timing after dispatch. Reserve setup and response
-            # time inside the existing client Deadline, rounding the server cap down.
-            remaining_ms = math.floor(deadline.require_remaining(execution_phase) * 1000)
-            candidate_ms = remaining_ms - _SESSION_SETUP_RESERVE_MS - _SERVER_RESPONSE_MARGIN_MS
-            if candidate_ms <= 0:
-                raise _server_timeout_budget_error(script, deadline, execution_phase)
-            if self._server_statement_timeout_ms != candidate_ms:
-                timeout_cursor = self._connection.execute(
-                    "SELECT pg_catalog.set_config('statement_timeout', %s, false)",
-                    (f"{candidate_ms}ms",),
-                )
-                timeout_cursor.close()
-                self._server_statement_timeout_ms = candidate_ms
-            server_timeout_ms = candidate_ms
-            deadline.require_remaining(execution_phase)
-            execution_phase = "Execute"
+            if parameters is not None and (script.metadata.name != "top_sql"
+                    or script.metadata.feature != "top-sql" or len(parameters) != 2):
+                raise ToolkitError("InvalidParameters", "Only the reviewed Top SQL query accepts bindings.")
+            execution_text, execution_parameters = bind_sql_text_limit(
+                script.text, self.settings.max_sql_text_chars, "%s", parameters,
+            )
             cursor = self._connection.cursor()
             remaining_ms = math.floor(deadline.require_remaining(execution_phase) * 1000)
-            # SET and cursor creation may consume the setup reserve.
-            if remaining_ms <= server_timeout_ms + _SERVER_RESPONSE_MARGIN_MS:
-                raise _server_timeout_budget_error(script, deadline, execution_phase)
-            if parameters is None:
-                cursor.execute(script.text)
+            nominal_ms = effective_timeout * 1000 - _SESSION_SETUP_RESERVE_MS - _SERVER_RESPONSE_MARGIN_MS
+            # Startup already installs the normal cap. Reuse it when it fits;
+            # otherwise budget one SET using the time left after local preparation.
+            if self._server_statement_timeout_ms == nominal_ms and remaining_ms > (
+                nominal_ms + _SERVER_RESPONSE_MARGIN_MS
+            ):
+                server_timeout_ms = nominal_ms
             else:
-                if (script.metadata.name != "top_sql" or script.metadata.feature != "top-sql"
-                        or len(parameters) != 2):
-                    raise ToolkitError("InvalidParameters", "Only the reviewed Top SQL query accepts bindings.")
-                cursor.execute(script.text, parameters)
+                candidate_ms = remaining_ms - _SESSION_SETUP_RESERVE_MS - _SERVER_RESPONSE_MARGIN_MS
+                if candidate_ms <= 0:
+                    raise _server_timeout_budget_error(script, deadline, execution_phase)
+                if self._server_statement_timeout_ms != candidate_ms:
+                    timeout_cursor = self._connection.execute(
+                        "SELECT pg_catalog.set_config('statement_timeout', %s, false)",
+                        (f"{candidate_ms}ms",),
+                    )
+                    timeout_cursor.close()
+                    self._server_statement_timeout_ms = candidate_ms
+                    timeout_reconfigured = True
+                server_timeout_ms = candidate_ms
+            deadline.require_remaining(execution_phase)
+            execution_phase = "Execute"
+            pre_execute_remaining_ms = math.floor(deadline.require_remaining(execution_phase) * 1000)
+            if pre_execute_remaining_ms <= server_timeout_ms + _SERVER_RESPONSE_MARGIN_MS:
+                raise _server_timeout_budget_error(script, deadline, execution_phase)
+            if execution_parameters is None:
+                cursor.execute(execution_text)
+            else:
+                cursor.execute(execution_text, execution_parameters)
             deadline.require_remaining("Execute")
             if cursor.description is None:
                 raise ToolkitError("InvalidResult", "Read-only script returned no rowset.")
@@ -498,6 +517,8 @@ class PostgreSQLAdapter(Adapter):
                 details.update({"sql_sha256": hashlib.sha256(script.text.encode()).hexdigest(),
                                 "timeout_seconds": deadline.timeout_seconds if deadline else self._statement_timeout_cap,
                                 "server_statement_timeout_ms": server_timeout_ms,
+                                "postgresql_pre_execute_remaining_ms": pre_execute_remaining_ms,
+                                "postgresql_statement_timeout_reconfigured": timeout_reconfigured,
                                 "effective_timeout_seconds": (deadline.timeout_seconds if deadline else
                                                                self.settings.effective_sql_timeout(
                                                                    script.metadata.timeout_seconds)),

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from copy import deepcopy
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -89,6 +91,69 @@ def test_console_candidate_categories_are_chinese() -> None:
     assert "根阻塞" in text
     assert "被阻塞会话" not in text
     assert "ROOT_BLOCKER" not in text
+
+
+def test_mysql_console_binds_request_duration_to_each_candidate() -> None:
+    # Minimal sanitized fixture from the §121 MySQL final Slow archive.
+    report = replace(_slow_report(), instance=replace(INSTANCE, db_type=DatabaseType.MYSQL),
+                     details={
+                         "version": "8.4.11",
+                         "diagnostic_phase": "FINAL",
+                         "emergency_evidence_complete": True,
+                         "full_profile_evidence_status": "PARTIAL",
+                         "data_visibility": "PARTIAL",
+                         "wait_detail_status": "UNAVAILABLE",
+                         "performance_triage": {
+                             "status": "UNKNOWN",
+                             "root_cause_status": "NOT_ESTABLISHED",
+                             "unknown_reasons": ["Wait evidence is unavailable."],
+                         },
+                     })
+    candidate = {
+        "rank": 1, "session_id": 18, "mysql_connection_id": 18,
+        "performance_schema_thread_id": 59, "transaction_id": None,
+        "category": "LONG_RUNNING_SQL", "reason": "已达到请求时长阈值。",
+    }
+    candidates = (
+        {**candidate, "running_seconds": 4.9},
+        {**candidate, "rank": 2, "session_id": 19, "mysql_connection_id": 19,
+         "performance_schema_thread_id": 60, "transaction_id": "tx19", "running_seconds": 0},
+        {**candidate, "rank": 3, "session_id": 20, "mysql_connection_id": 20,
+         "performance_schema_thread_id": 61, "running_seconds": None},
+        {**candidate, "rank": 4, "session_id": 21, "mysql_connection_id": 21,
+         "performance_schema_thread_id": 62},
+    )
+    before = deepcopy((report, candidates))
+
+    text = render_emergency_triage(report, candidates, capture_started_at=NOW.isoformat())
+
+    assert [line.strip() for line in text.splitlines() if "运行秒数：" in line] == [
+        "MySQL 连接 ID：18；Performance Schema THREAD_ID：59；InnoDB 事务 ID：N/A；运行秒数：4.9",
+        "MySQL 连接 ID：19；Performance Schema THREAD_ID：60；InnoDB 事务 ID：tx19；运行秒数：0",
+        "MySQL 连接 ID：20；Performance Schema THREAD_ID：61；InnoDB 事务 ID：N/A；运行秒数：N/A",
+        "MySQL 连接 ID：21；Performance Schema THREAD_ID：62；InnoDB 事务 ID：N/A；运行秒数：N/A",
+    ]
+    assert "总体状态：UNKNOWN；数据可见性：PARTIAL；根因状态：NOT_ESTABLISHED" in text
+    assert "证据限制：Wait evidence is unavailable." in text
+    assert (report, candidates) == before
+
+
+@pytest.mark.parametrize(("engine", "sql_id_type"), [
+    (DatabaseType.SQLSERVER, "sql_handle"),
+    (DatabaseType.ORACLE, "sql_id"),
+    (DatabaseType.POSTGRESQL, None),
+])
+def test_other_engines_keep_console_candidate_duration_format(
+    engine: DatabaseType, sql_id_type: str | None,
+) -> None:
+    report = replace(_slow_report(), instance=replace(INSTANCE, db_type=engine))
+    candidate = {"rank": 1, "session_id": 40, "category": "LONG_RUNNING_SQL",
+                 "reason": "Review", "sql_id": "fixture-sql" if sql_id_type else None,
+                 "sql_id_type": sql_id_type, "running_seconds": 4.9}
+    text = render_emergency_triage(report, (candidate,), capture_started_at=NOW.isoformat())
+    label = f"SQL 标识（{sql_id_type}）" if sql_id_type else "SQL 标识"
+    sql_id = "fixture-sql" if sql_id_type else "N/A"
+    assert f"   {label}：{sql_id}；事务标识：N/A；运行秒数：4.9" in text.splitlines()
 
 
 def test_emergency_summary_reports_supplemental_stage_accurately() -> None:

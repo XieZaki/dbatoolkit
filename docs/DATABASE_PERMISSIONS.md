@@ -26,7 +26,394 @@ SQL Server 2022 and later:
 GRANT VIEW SERVER PERFORMANCE STATE TO [dba_monitor];
 ```
 
-Slow diagnosis also reads `sys.dm_tran_locks` for lock resources that have a waiting or converting request. It is covered by the server-state permission above; no additional grant is required. Table, index and partition names come from catalog metadata (`sys.partitions`, `sys.allocation_units`, `sys.objects`, `sys.indexes`, `OBJECT_NAME`/`OBJECT_SCHEMA_NAME`), and SQL Server metadata visibility applies. When the monitoring account cannot see an object, the report shows the lock object as unresolvable and keeps the raw lock resource. HoBT and allocation-unit resources are resolved only for the database named in the connection. DBA Toolkit does not switch databases. Do not grant `VIEW ANY DEFINITION`, `db_owner` or other broad permissions only to obtain object names.
+Slow diagnosis also reads `sys.dm_tran_locks` for lock resources that have a waiting or converting request. Reading that DMV is covered by the version-specific server-state permission above. That permission and `VIEW ANY DATABASE` do not by themselves grant access to a user database or visibility of all its object metadata. Table, index and partition names come from catalog metadata (`sys.partitions`, `sys.allocation_units`, `sys.objects`, `sys.indexes`, `OBJECT_NAME`/`OBJECT_SCHEMA_NAME`). The database-level prerequisites below apply separately.
+
+### Target database access and lock-object metadata
+
+SQL Server diagnosis remains instance-scoped with Inventory connected to `master`.
+For each resource database actually encountered on that selected instance, distinguish:
+
+- **Instance DMV access:** retain the version blocks above: `VIEW SERVER STATE` for SQL Server 2008 R2 through 2019, and `VIEW SERVER PERFORMANCE STATE` for SQL Server 2022 and later. Permission syntax for later versions is not a claim that an undeclared Toolkit version route is supported.
+- **Database access:** the existing monitoring login needs an appropriate database user mapping and effective database `CONNECT`. `CONNECT` can already be inherited through `public` or another approved role; check effective access rather than requiring a redundant direct grant. Missing access can produce error 916 even when instance DMV queries succeed.
+- **Database metadata:** grant database-scoped `VIEW DEFINITION` when the account lacks the metadata visibility needed to resolve lock resources to tables, indexes and partitions. Apply only to each approved target database, not automatically to every database on the instance. This scope can expose object definitions and must be reviewed accordingly.
+
+`VIEW DEFINITION` does not grant business-table `SELECT`. This lock-resolution
+prerequisite needs neither `db_owner` nor `VIEW ANY DEFINITION`, and does not
+require business-table `INSERT`, `UPDATE` or `DELETE`. Do not enable guest access,
+`TRUSTWORTHY`, or cross-database ownership chaining as a workaround for error 916.
+
+Metadata invisibility must preserve the raw lock resource and an explicit
+unresolvable/limited result; it must not invalidate the entire blocking diagnosis.
+Lack of access to the selected connection database can instead prevent the
+connection or collection itself, and must be reported as that access failure.
+The 2026-11-19 instance-diagnosis revision resolves HoBT and allocation-unit
+metadata in each encountered resource database through fixed three-part catalog
+identifiers, without changing the master connection context. Database names
+come from the native lock database ID mapping, are quoted, and are checked
+against that ID when the bounded catalog query runs. No USE, arbitrary dynamic
+SQL or automatic permission change is introduced. Database errors remain local
+to their enrichment batch; already collected raw locks and other databases
+survive. A failed driver connection is discarded; continuing requires a fresh
+connection with full Preflight. Historical connection-only limitations in the
+earlier acceptance remain historical, not the current product contract.
+
+#### Inspect mapping and effective permissions
+
+The examples below use the lab database `AdventureWorks2022`. Before running
+any block, a database administrator must confirm that it is the exact
+approved resource database on the Inventory-selected instance, replace names
+as needed, and review existing grants, roles and DENYs. The USE below is for
+manual DBA administration/verification only; keep Toolkit Inventory on master.
+Never run these single-database blocks across all databases. Production user
+creation and permission changes require the normal change approval; none is a
+Toolkit startup action.
+
+As an authorized DBA, inspect the existing login/user SID mapping in that target:
+
+```sql
+USE [AdventureWorks2022];
+SELECT DB_NAME() AS database_name,
+       sp.name AS login_name,
+       dp.name AS database_user,
+       dp.type_desc AS database_user_type,
+       CASE WHEN dp.sid = sp.sid THEN 1 ELSE 0 END AS sid_matches
+FROM sys.server_principals AS sp
+LEFT JOIN sys.database_principals AS dp
+  ON dp.sid = sp.sid OR dp.name = N'dba_monitor'
+WHERE sp.name = N'dba_monitor';
+```
+
+No login row means the assumed login has not been established; do not create a
+new login or guess credentials from this example. A differently named mapped
+user or a same-name user with a different SID needs DBA review before granting.
+Do not overwrite an existing mapping automatically.
+
+Using the **actual monitoring login**, first check access from an already
+accessible database such as `master`:
+
+```sql
+SELECT HAS_DBACCESS(N'AdventureWorks2022') AS has_database_access;
+```
+
+`1` means accessible; `0` may also indicate an offline/suspect or unavailable
+single-user database, not just missing permissions. `NULL` needs investigation,
+not an automatic grant. If accessible, connect to the target as the monitoring
+login and inspect its effective permissions (not those of a DBA/sysadmin):
+
+```sql
+USE [AdventureWorks2022];
+SELECT DB_NAME() AS database_name,
+       USER_NAME() AS database_user,
+       HAS_PERMS_BY_NAME(DB_NAME(), 'DATABASE', 'CONNECT') AS has_connect,
+       HAS_PERMS_BY_NAME(DB_NAME(), 'DATABASE', 'VIEW DEFINITION') AS has_view_definition;
+```
+
+These effective checks include inherited permissions; an absent direct grant
+alone is not proof of missing access. If `USE` returns 916, have the DBA inspect
+the mapping and database state before retrying this target-level check.
+
+#### Minimal DBA-only changes, only if missing and approved
+
+If the existing login is confirmed and no database user is mapped to it, a DBA
+may create the target database user. This example refuses conflicting mappings:
+
+```sql
+USE [AdventureWorks2022];
+IF SUSER_ID(N'dba_monitor') IS NULL
+    RAISERROR('Expected monitoring login is missing; stop for DBA review.', 16, 1);
+ELSE IF EXISTS (
+    SELECT 1 FROM sys.database_principals
+    WHERE (name = N'dba_monitor' AND (sid IS NULL OR sid <> SUSER_SID(N'dba_monitor')))
+       OR (sid = SUSER_SID(N'dba_monitor') AND name <> N'dba_monitor')
+)
+    RAISERROR('Existing database user mapping differs; stop for DBA review.', 16, 1);
+ELSE IF DATABASE_PRINCIPAL_ID(N'dba_monitor') IS NULL
+    CREATE USER [dba_monitor] FOR LOGIN [dba_monitor];
+```
+
+After mapping, recheck effective access as the monitor. Run the following
+**separate change only if `CONNECT` is actually missing**; skip it when access is
+already inherited. An explicit DENY can override a GRANT: investigate it through
+the approved change process rather than automatically removing it or escalating
+the account. Do not continue to later grant blocks after a mapping error.
+
+```sql
+USE [AdventureWorks2022];
+GRANT CONNECT TO [dba_monitor];
+```
+
+If the approved lock-object diagnosis requires database metadata and effective
+`VIEW DEFINITION` is missing, the DBA can grant only that database permission:
+
+```sql
+USE [AdventureWorks2022];
+GRANT VIEW DEFINITION TO [dba_monitor];
+```
+
+Reconnect as the monitoring login and repeat the effective-permission query.
+Keep the pre-change results and exact grants applied. Revocation examples for a
+DBA withdrawing **only direct grants added by this change** are:
+
+```sql
+USE [AdventureWorks2022];
+REVOKE VIEW DEFINITION FROM [dba_monitor];
+-- Run only if this change added a direct CONNECT grant and withdrawal is approved:
+REVOKE CONNECT FROM [dba_monitor];
+```
+
+`REVOKE` removes the direct grant; inherited access may remain. Do not use DENY
+as rollback, revoke pre-existing grants, drop a pre-existing user, or modify
+`public`. Removing metadata visibility can degrade lock-name resolution;
+removing effective access can prevent diagnosis of this database. Record any
+newly created user separately; these examples do not automatically drop users.
+
+#### SQL Server 2022 lab evidence supplied by the user — recorded 2026-11-19
+
+`WINDOWS_LOCAL_REAL_E2E` (user-provided evidence, not rerun in this documentation
+turn): instance `sqlserver2022`, target `AdventureWorks2022`, monitor
+`dba_monitor`. Before the lab change, database access failed with SQL Server
+error **916**, reporting that the server principal could not access the target
+under its current security context. After the user-applied lab authorization,
+the verification returned `database_name=AdventureWorks2022`,
+`database_user=dba_monitor`, and `has_view_definition=1`; database access succeeded.
+
+This verifies target access and effective metadata permission for that lab
+account/database. The supplied result does not separately record `has_connect`,
+the exact direct grant versus inherited CONNECT path, the SID-mapping output,
+administrator commands/times, or a tested revocation. Do not infer those details.
+It also does not verify every lock-resource type, other databases/versions,
+cross-database resolution, or complete P5 acceptance. P5 remains IN_PROGRESS.
+All SQL examples above are `NOT_EXECUTED` in this turn: no database connection,
+user creation, GRANT or REVOKE was performed, and no project task state changed.
+
+References: Microsoft documents the [DMV version-specific permission](https://learn.microsoft.com/en-us/sql/relational-databases/system-dynamic-management-views/sys-dm-tran-locks-transact-sql?view=sql-server-ver16), [metadata visibility](https://learn.microsoft.com/en-us/sql/relational-databases/security/metadata-visibility-configuration?view=sql-server-ver16), [error 916](https://learn.microsoft.com/en-us/sql/relational-databases/errors-events/mssqlserver-916-database-engine-error?view=sql-server-ver16), and [HAS_DBACCESS return values](https://learn.microsoft.com/en-us/sql/t-sql/functions/has-dbaccess-transact-sql?view=sql-server-ver16).
+
+The two 2026-11-19 lock-acceptance runs additionally rechecked the actual monitor
+against the existing approved AdventureWorks2022 database: database_user
+dba_monitor, effective CONNECT=1 and VIEW DEFINITION=1. These were independent
+readonly permission probes; the product diagnosis retained the unchanged master
+Inventory. No grants were added. See Acceptance section 124 for exact scope.
+
+### SQL Server 全库批量生成授权脚本
+
+This is a **manual DBA planning aid**, separate from Toolkit runtime and the
+single-database change blocks above. It generates candidate statements for all
+eligible user databases; eligibility is not authorization to grant access.
+The DBA must review the output, retain only databases approved for diagnosis
+on the selected instance, and then execute approved statements
+manually. Production changes still require normal approval. Toolkit does not
+enumerate or connect to these databases as part of diagnosis.
+
+#### Generate candidate grants without executing them
+
+```sql
+-- Only generates text; CREATE USER and GRANT below remain inside string literals.
+IF SUSER_ID(N'dba_monitor') IS NULL
+BEGIN
+    RAISERROR('Expected server login dba_monitor is missing; no scripts generated.', 16, 1);
+    RETURN;
+END;
+
+SELECT
+    CAST(N'USE ' + QUOTENAME(name) + N';' AS nvarchar(max))
+    + NCHAR(13) + NCHAR(10)
+    + N'DECLARE @login_sid varbinary(85) = SUSER_SID(N''dba_monitor'');'
+    + NCHAR(13) + NCHAR(10)
+    + N'IF @login_sid IS NULL'
+    + NCHAR(13) + NCHAR(10)
+    + N'BEGIN'
+    + NCHAR(13) + NCHAR(10)
+    + N'    RAISERROR(''Expected server login dba_monitor is missing; stop.'', 16, 1);'
+    + NCHAR(13) + NCHAR(10)
+    + N'    RETURN;'
+    + NCHAR(13) + NCHAR(10)
+    + N'END;'
+    + NCHAR(13) + NCHAR(10)
+    + N'IF EXISTS (SELECT 1 FROM sys.database_principals'
+    + NCHAR(13) + NCHAR(10)
+    + N'    WHERE name = N''dba_monitor'' AND (sid IS NULL OR sid <> @login_sid))'
+    + NCHAR(13) + NCHAR(10)
+    + N'BEGIN'
+    + NCHAR(13) + NCHAR(10)
+    + N'    RAISERROR(''Database user SID differs from server login; no grants applied.'', 16, 1);'
+    + NCHAR(13) + NCHAR(10)
+    + N'    RETURN;'
+    + NCHAR(13) + NCHAR(10)
+    + N'END;'
+    + NCHAR(13) + NCHAR(10)
+    + N'BEGIN TRY'
+    + NCHAR(13) + NCHAR(10)
+    + N'    IF DATABASE_PRINCIPAL_ID(N''dba_monitor'') IS NULL'
+    + NCHAR(13) + NCHAR(10)
+    + N'        CREATE USER [dba_monitor] FOR LOGIN [dba_monitor];'
+    + NCHAR(13) + NCHAR(10)
+    + N'    GRANT CONNECT TO [dba_monitor];'
+    + NCHAR(13) + NCHAR(10)
+    + N'    GRANT VIEW DEFINITION TO [dba_monitor];'
+    + NCHAR(13) + NCHAR(10)
+    + N'END TRY'
+    + NCHAR(13) + NCHAR(10)
+    + N'BEGIN CATCH'
+    + NCHAR(13) + NCHAR(10)
+    + N'    DECLARE @error_message nvarchar(4000) = ERROR_MESSAGE();'
+    + NCHAR(13) + NCHAR(10)
+    + N'    RAISERROR(N''Database initialization failed: %s'', 16, 1, @error_message);'
+    + NCHAR(13) + NCHAR(10)
+    + N'    RETURN;'
+    + NCHAR(13) + NCHAR(10)
+    + N'END CATCH;'
+    + NCHAR(13) + NCHAR(10)
+    + N'GO'
+    + NCHAR(13) + NCHAR(10) AS grant_script
+FROM sys.databases
+WHERE database_id > 4
+  AND state_desc = N'ONLINE'
+  AND is_read_only = 0
+  AND source_database_id IS NULL
+ORDER BY name;
+```
+
+The `N` strings retain Unicode; `NCHAR(13) + NCHAR(10)` produces CRLF.
+`QUOTENAME(name)` handles spaces, Unicode, reserved words and embedded closing
+brackets: a database named `Lab]DB` becomes `[Lab]]DB]`. Do not replace this
+with manual bracket concatenation or concatenate an unquoted database name.
+Review the complete output; do not pipe it to an execution command or use an
+automatic execute loop for these generated grants.
+
+- The generator checks that the server login exists; it does not create a
+  server login. Each generated batch rechecks that login, creates the same-name
+  database user only if absent, and rejects an existing NULL or mismatched SID
+  with RAISERROR and RETURN before either GRANT. It never repairs or overwrites
+  a mapping. Creating a database user maps an existing login, not a new login.
+  DBA approval must cover any generated CREATE USER as well as the grants.
+  If user creation fails (including an existing differently named mapping),
+  TRY/CATCH reports the error and skips the grants; it does not retry or repair.
+- Execute reviewed output only in a client supporting `GO` (for example SSMS
+  or sqlcmd). GO separates each database batch; RETURN stops that batch, not
+  every later database batch. Keep all guards and grants for one database in
+  the same batch. Review each failure and do not claim an all-database success.
+  This is not an all-or-nothing transaction: earlier successful changes remain
+  if a later statement fails. Retain the change log and single-database rollback
+  instructions. Do not execute the generated text automatically.
+- Skip generated `GRANT CONNECT` when effective CONNECT already comes from
+  `public`, an approved role or another existing permission. Similarly, avoid
+  needless metadata grants when effective VIEW DEFINITION already suffices.
+  The generator intentionally emits candidates, not a permission assessment.
+- VIEW DEFINITION is database-scoped metadata visibility; it grants neither
+  business-data SELECT nor INSERT/UPDATE/DELETE. It does not require `db_owner`
+  or server-wide `VIEW ANY DEFINITION`. Review exposure of object definitions.
+- System databases, offline databases, read-only databases and database
+  snapshots are excluded. Read-only databases needing access require separate
+  DBA evaluation; do not change database state or enable writes merely to run
+  this bulk procedure. Restricted access, availability-replica conditions or a
+  state change after enumeration can still prevent access to an eligible row.
+- A DBA sees only database names visible to that DBA. Enumeration does not
+  prove every instance database was visible. The server DMV version matrix,
+  resource-database resolution boundary and single-database rollback
+  instructions remain unchanged.
+
+#### DBA-only read-only audit across the same eligible databases
+
+The following **separate audit block executes read-only queries** when manually
+run by an authorized DBA; it does not execute the generated grants. It checks
+the same database filter, database-user presence, SID equality and effective
+CONNECT / VIEW DEFINITION. It requires the DBA's existing catalog visibility
+and ability to impersonate the existing monitoring login. Do not grant
+IMPERSONATE or administrative rights to the monitoring account for this audit.
+For a subset approval, narrow the cursor's SELECT to that approved database
+list before running it.
+
+Mapping is read under the DBA context; effective permissions are read under
+`dba_monitor` using the scoped `EXECUTE (...) AS LOGIN` clause. That clause
+restores the caller context when its dynamic batch ends, including an error;
+it is not a persistent `EXECUTE AS LOGIN` session switch. No password is needed.
+
+```sql
+USE [master];
+DECLARE @login_sid varbinary(85) = SUSER_SID(N'dba_monitor');
+IF @login_sid IS NULL
+BEGIN
+    RAISERROR('Expected monitoring login is missing; stop for DBA review.', 16, 1);
+    RETURN;
+END;
+
+DECLARE @database sysname, @sql nvarchar(max);
+DECLARE @user_exists bit, @sid_matches bit;
+DECLARE databases_to_check CURSOR LOCAL FAST_FORWARD FOR
+    SELECT name
+    FROM sys.databases
+    WHERE database_id > 4
+      AND state_desc = N'ONLINE'
+      AND is_read_only = 0
+      AND source_database_id IS NULL
+    ORDER BY name;
+
+OPEN databases_to_check;
+FETCH NEXT FROM databases_to_check INTO @database;
+WHILE @@FETCH_STATUS = 0
+BEGIN
+    SET @user_exists = NULL;
+    SET @sid_matches = NULL;
+    BEGIN TRY
+        SET @sql = N'USE ' + QUOTENAME(@database) + N';
+            SELECT @exists = CASE WHEN EXISTS (
+                SELECT 1 FROM sys.database_principals WHERE name = N''dba_monitor''
+            ) THEN 1 ELSE 0 END;
+            SELECT @matches = CASE WHEN sid = @sid THEN 1 ELSE 0 END
+            FROM sys.database_principals WHERE name = N''dba_monitor'';';
+        EXEC sys.sp_executesql @sql,
+            N'@sid varbinary(85), @exists bit OUTPUT, @matches bit OUTPUT',
+            @sid = @login_sid, @exists = @user_exists OUTPUT,
+            @matches = @sid_matches OUTPUT;
+
+        SET @sql = N'USE ' + QUOTENAME(@database) + N';
+            SELECT DB_NAME() AS database_name,
+                SUSER_SNAME() AS effective_login,
+                USER_NAME() AS effective_database_user,
+                ' + CONVERT(nvarchar(1), @user_exists) + N' AS user_exists,
+                ' + COALESCE(CONVERT(nvarchar(1), @sid_matches), N'NULL') + N' AS sid_matches,
+                HAS_PERMS_BY_NAME(DB_NAME(), ''DATABASE'', ''CONNECT'') AS has_connect,
+                HAS_PERMS_BY_NAME(DB_NAME(), ''DATABASE'', ''VIEW DEFINITION'') AS has_view_definition,
+                CAST(NULL AS int) AS error_number,
+                CAST(NULL AS nvarchar(4000)) AS error_message;';
+        EXECUTE (@sql) AS LOGIN = N'dba_monitor';
+    END TRY
+    BEGIN CATCH
+        SELECT @database AS database_name,
+            N'dba_monitor' AS attempted_login,
+            CAST(NULL AS nvarchar(128)) AS effective_database_user,
+            @user_exists AS user_exists, @sid_matches AS sid_matches,
+            CAST(NULL AS int) AS has_connect,
+            CAST(NULL AS int) AS has_view_definition,
+            ERROR_NUMBER() AS error_number, ERROR_MESSAGE() AS error_message;
+    END CATCH;
+    FETCH NEXT FROM databases_to_check INTO @database;
+END;
+CLOSE databases_to_check;
+DEALLOCATE databases_to_check;
+```
+
+The block returns one result set per database. `user_exists=0` means the named
+database user is missing; `sid_matches=0` means it does not map to the expected
+login. A NULL SID result is not a successful match. Effective login/user fields
+help detect access through another mapping (for example, a differently named
+user); do not infer a correct named-user mapping from successful access alone.
+
+For effective permissions, `1` means present, `0` means absent, and `NULL` means
+unverified/error and needs investigation. `HAS_PERMS_BY_NAME` accounts for
+direct, inherited and implied permissions and applicable DENYs. It does not
+identify which grant supplied the permission. To investigate the source, the
+DBA can inspect database grants, role membership and `public`, but must not use
+those records alone as a substitute for the effective checks. Error 916 or an
+impersonation/read failure keeps the real error and NULL permission fields;
+it is not reported as zero permissions or a successful check.
+
+These new bulk-generation and audit examples are **NOT_EXECUTED** in this
+documentation turn. No database was contacted, no authorization applied and
+no additional real-E2E or P5 completion claim is made. The preceding single-
+database grant/revoke examples and lab evidence remain intact.
+
+References: [QUOTENAME identifier escaping](https://learn.microsoft.com/en-us/sql/t-sql/functions/quotename-transact-sql), [effective permission checks](https://learn.microsoft.com/en-us/sql/t-sql/functions/has-perms-by-name-transact-sql), and [scoped EXECUTE AS LOGIN](https://learn.microsoft.com/en-us/sql/t-sql/language-elements/execute-transact-sql?view=sql-server-ver16). These are DBA-run SQL Server examples, not new Toolkit Registry scripts or Azure SQL Database support.
 
 Optional disk-growth backup-history evidence can be enabled by granting read access to `msdb.dbo.backupset`. The principal must already be mapped to a database user in `msdb`:
 

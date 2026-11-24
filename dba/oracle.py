@@ -27,7 +27,13 @@ from dba.errors import (
 from dba.inventory import ValidationError
 from dba.logging import SENSITIVE, configure_logging, redact
 from dba.oracle_identity import OraclePrincipal
-from dba.registry import MAX_SQL_TIMEOUT_SECONDS, SqlScript, SqlScriptRegistry, fetch_bounded_rows
+from dba.registry import (
+    MAX_SQL_TIMEOUT_SECONDS,
+    SqlScript,
+    SqlScriptRegistry,
+    bind_oracle_sql_text_limit,
+    fetch_bounded_rows,
+)
 from dba.settings import OracleSettings
 from dba.sql_timeout import SqlDeadline, SqlDeadlineExpired
 from dba.top_sql import TOP_LIMIT
@@ -521,10 +527,13 @@ class OracleAdapter(Adapter):
             # The driver applies this value per round trip inside the call.
             set_call_timeout(deadline.require_remaining("Execute"))
             deadline.require_remaining("Execute")
-            if bind_parameters is None:
-                cursor.execute(script.text)
+            execution_text, execution_parameters = bind_oracle_sql_text_limit(
+                script.text, self.settings.max_sql_text_chars, bind_parameters,
+            )
+            if execution_parameters is None:
+                cursor.execute(execution_text)
             else:
-                cursor.execute(script.text, dict(bind_parameters))
+                cursor.execute(execution_text, dict(execution_parameters))
             deadline.require_remaining("Execute")
             if cursor.description is None:
                 raise ToolkitError("InvalidResult", "Read-only script returned no rowset.")

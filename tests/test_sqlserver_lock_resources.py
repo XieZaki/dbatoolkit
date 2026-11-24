@@ -143,16 +143,18 @@ def test_t9_other_database_never_reuses_connection_metadata() -> None:
     assert obj["object"]["object_type"] is None
 
 
-def test_t9_sql_guards_every_catalog_join_by_resource_database() -> None:
+def test_t9_raw_locks_and_catalog_template_are_separate_and_readonly() -> None:
     registry = SqlScriptRegistry(ROOT / "sql")
     script = registry.get("lock_resources")
     registry.authorize(script, DatabaseType.SQLSERVER)
-    text = " ".join(script.text.split())
-    for alias in ("hp", "au", "o", "i"):
-        join = re.search(rf"LEFT JOIN sys\.\w+ AS {alias} ON (.+?)(?: LEFT JOIN| CROSS APPLY| WHERE)", text)
-        assert join is not None and "l.resource_database_id = DB_ID()" in join[1], alias
-    assert "OBJECT_NAME(target.object_id, l.resource_database_id)" in text
-    assert "OBJECT_SCHEMA_NAME(target.object_id, l.resource_database_id)" in text
+    assert "sys.partitions" not in script.text
+    assert "wt.resource_address = l.lock_owner_address" in script.text
+    assert "pending.request_status" not in script.text
+    assert "r.blocking_session_id = l.request_session_id" in script.text
+    metadata = registry.get("lock_metadata")
+    registry.authorize(metadata, DatabaseType.SQLSERVER)
+    assert "[__LOCK_DATABASE__].sys.partitions" in metadata.text
+    assert "WHERE DB_ID(?) = ?" in metadata.text
     assert not re.search(r"\b(USE|EXEC|EXECUTE|sp_executesql)\b", script.text, re.I)
 
 

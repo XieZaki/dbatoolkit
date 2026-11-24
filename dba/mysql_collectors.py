@@ -21,7 +21,9 @@ _NUMBER = re.compile(r"(?<![A-Za-z0-9_$])(?:\d+(?:\.\d+)?)(?![A-Za-z0-9_$])")
 _HEX = re.compile(r"\b0x[0-9A-F]+\b", re.I)
 
 
-def redact_statement(value: object) -> tuple[str | None, bool, str]:
+def redact_statement(
+    value: object, *, max_chars: int = MAX_RECENT_SQL_CHARS,
+) -> tuple[str | None, bool, str]:
     """Conservatively remove literals/comments before any SQL reaches output."""
     if not isinstance(value, str):
         return None, False, "SQL_TEXT_UNAVAILABLE"
@@ -95,10 +97,11 @@ def redact_statement(value: object) -> tuple[str | None, bool, str]:
     from dba.logging import redact
 
     text = str(redact(text))
-    truncated = len(text) > MAX_RECENT_SQL_CHARS
+    truncated = len(text) > max_chars
     if truncated:
         marker = " …[TRUNCATED]"
-        text = text[: MAX_RECENT_SQL_CHARS - len(marker)] + marker
+        text = (text[: max_chars - len(marker)] + marker if max_chars > len(marker)
+                else text[:max_chars])
     return text, truncated, "AVAILABLE"
 
 
@@ -295,7 +298,11 @@ def collect_recent_statements(adapter: MySQLAdapter, report: Any) -> CollectorRe
             ordered_rows = sorted(result.rows, key=lambda item: item["event_id"], reverse=True)
             for item in ordered_rows[:MAX_RECENT_SQL_ROWS]:
                 event_id = item.get("event_id")
-                safe_sql, safe_truncated, sql_status = redact_statement(item.get("sql_text"))
+                safe_sql, safe_truncated, sql_status = redact_statement(
+                    item.get("sql_text"),
+                    max_chars=min(MAX_RECENT_SQL_CHARS,
+                                  adapter.settings.max_sql_text_chars or MAX_RECENT_SQL_CHARS),
+                )
                 statements.append({
                     "session_id": pid, "thread_id": tid, "event_id": event_id,
                     "sql_text_redacted": safe_sql, "duration_ms": item.get("duration_ms"),

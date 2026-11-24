@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import weakref
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -13,6 +14,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 import yaml
 
 from dba.core import DatabaseType
+from dba.diagnostic_config import MAX_SQL_TEXT_CHARS
 from dba.inventory import UniqueKeyLoader, ValidationError
 from dba.security import check_sql
 
@@ -46,6 +48,77 @@ class SqlMetadata:
 class SqlScript:
     metadata: SqlMetadata
     text: str
+
+
+# Directives annotate numeric defaults in reviewed SQL. Rendering changes only
+# placeholders and their bindings, never identifiers or SQL supplied in settings.
+_TEXT_LIMIT_BIND = re.compile(
+    r"(?P<limit>[0-9]+)\s*/\*dba_text_(?P<kind>chars|bytes|before_pair)\*/"
+    r"|/\*.*?\*/|--[^\r\n]*|'(?:''|[^'])*'|\"(?:\"\"|[^\"])*\"|\[[^\]]*\]|`[^`]*`"
+    r"|(?P<positional>\?|%s)", re.DOTALL,
+)
+
+
+def _text_limit_value(limit: str, kind: str, chars: int) -> int:
+    ceiling = int(limit)
+    if kind == "chars":
+        return min(ceiling, chars) if ceiling else chars
+    # A UTF-16 unit budget is a conservative character ceiling on every
+    # SQL Server collation, including legacy routes without SC collations.
+    if kind == "before_pair":
+        return min(ceiling, chars * 2 - 2)
+    return min(ceiling, chars * 2) if ceiling else chars * 2
+
+
+def bind_sql_text_limit(
+    sql: str, chars: int | None, placeholder: str, parameters: tuple[Any, ...] | None,
+) -> tuple[str, tuple[Any, ...] | None]:
+    """Bind optional caps in the textual order of a reviewed positional query."""
+    if chars is None or "/*dba_text_" not in sql:
+        return sql, parameters
+    if type(chars) is not int or not 1 <= chars <= MAX_SQL_TEXT_CHARS:
+        raise ValidationError("Invalid diagnostic SQL text bound")
+    existing = iter(parameters or ())
+    bound: list[Any] = []
+
+    def replace_token(match: re.Match[str]) -> str:
+        if match["limit"] is not None:
+            bound.append(_text_limit_value(match["limit"], match["kind"], chars))
+            return placeholder
+        if match["positional"] == placeholder:
+            try:
+                bound.append(next(existing))
+            except StopIteration:
+                raise ValidationError("Reviewed SQL bindings do not match its placeholders") from None
+        return match[0]
+
+    rendered = _TEXT_LIMIT_BIND.sub(replace_token, sql)
+    if tuple(existing):
+        raise ValidationError("Reviewed SQL bindings do not match its placeholders")
+    return rendered, tuple(bound)
+
+
+def bind_oracle_sql_text_limit(
+    sql: str, chars: int | None, parameters: Mapping[str, Any] | None,
+) -> tuple[str, Mapping[str, Any] | None]:
+    if chars is None or "/*dba_text_" not in sql:
+        return sql, parameters
+    if type(chars) is not int or not 1 <= chars <= MAX_SQL_TEXT_CHARS:
+        raise ValidationError("Invalid diagnostic SQL text bound")
+    bound = dict(parameters or {})
+    added: dict[str, int] = {}
+
+    def replace_token(match: re.Match[str]) -> str:
+        if match["limit"] is None:
+            return match[0]
+        name = f"dba_text_{match['kind']}_{match['limit']}"
+        if name in bound:
+            raise ValidationError("Reserved diagnostic SQL bind name")
+        added[name] = _text_limit_value(match["limit"], match["kind"], chars)
+        return f":{name}"
+
+    rendered = _TEXT_LIMIT_BIND.sub(replace_token, sql)
+    return rendered, {**bound, **added}
 
 
 class FetchCursor(Protocol):

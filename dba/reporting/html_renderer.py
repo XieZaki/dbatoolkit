@@ -18,6 +18,7 @@ from dba.reporting.normalizers import (
     display_report_value,
     display_scenario,
     display_slow_label,
+    display_slow_ui_text,
     display_slow_value,
 )
 
@@ -33,11 +34,28 @@ def _severity_badge(severity: str) -> str:
 
 def _report_value(label: str, value: str, *, slow: bool = False) -> str:
     normalized = " ".join(label.replace("_", " ").split()).casefold()
+    if normalized in {"environment", "环境"}:
+        return display_slow_value(label, value)
     if normalized in {"database type", "database engine", "数据库类型"} or normalized == "type" and not slow:
         return display_database_type(value)
     if normalized in {"scenario", "diagnostic scenario", "诊断场景"}:
+        if slow and value.casefold() == "slow":
+            return display_slow_label("Slow")
         return display_scenario(value.casefold() if slow else value)
     return display_slow_value(label, value) if slow else display_report_value(label, value)
+
+
+def _human_metadata(model: ReportModel, *, slow: bool = False) -> Iterable[tuple[str, str]]:
+    configuration = {
+        row[1]: (row[0], row[2]) for section in model.sections
+        if section.section_id == "diagnostic-configuration-reference"
+        for table in section.tables for row in table.rows if len(row) == 3
+    }
+    for key, value in model.metadata:
+        if key in configuration:
+            yield configuration[key]
+        else:
+            yield (display_slow_label(key) if slow else _label(key)), _report_value(key, value, slow=slow)
 
 
 class HtmlReportRenderer:
@@ -220,9 +238,8 @@ class HtmlReportRenderer:
             BODY=f"<div class=\"summary-metrics\">{summary_metrics}</div>"
                  f"<dl class=\"fields\">{summary_body}</dl>")
 
-        metadata = "".join(self._fragment("field.html", LABEL=_escape(_label(label)),
-                                    VALUE=_escape(_report_value(label, value)))
-                            for label, value in model.metadata)
+        metadata = "".join(self._fragment("field.html", LABEL=_escape(label), VALUE=_escape(value))
+                            for label, value in _human_metadata(model))
         sections = [self._section(section) for section in model.sections]
         toc = "".join(f"<a href=\"#{_escape(section.section_id)}\">{_escape(_label(section.title))}</a>"
                       for section in (ReportSection("incident-summary", "故障概况"), *model.sections))
@@ -319,15 +336,20 @@ class HtmlReportRenderer:
 
         status = incident.status or "UNKNOWN"
         severity = incident.severity or "UNKNOWN"
+        clear_snapshot = (status == "HEALTHY" and incident.data_completeness == "COMPLETE"
+                          and severity in {"INFO", "OK"})
         status_class = ("danger" if severity in {"CRITICAL", "HIGH"} or status == "CRITICAL" else
-                        "clear" if status == "HEALTHY" and incident.data_completeness == "COMPLETE" else
+                        "clear" if clear_snapshot else
                         "caution" if status in {"DEGRADED", "PARTIAL"} or
                         incident.data_completeness != "COMPLETE" else "unknown")
         database_type = meta_value("Database Type", "数据库类型", default="UNKNOWN").lower()
         blocked_count = pick(incident.impact, "blocked_requests", "blocked_sessions", "blocked_statements")
-        postgresql_clear_snapshot = (database_type == "postgresql" and status == "HEALTHY"
+        postgresql_clear_snapshot = (database_type == "postgresql" and clear_snapshot
                                      and blocked_count in (0, "0"))
-        status_display = "本次采样未发现异常" if postgresql_clear_snapshot else _label(status)
+        status_display = ("未发现当前活动异常" if clear_snapshot else
+                          "证据不足" if status == "HEALTHY" else _label(status))
+        severity_display = _label(severity)
+        status_labels = (status_display,) if status_display == severity_display else (status_display, severity_display)
         primary_problem_display = ("本次采样未发现异常" if postgresql_clear_snapshot
                                    else _label(incident.primary_problem))
         observed_now_display = ("当前未观测到阻塞" if postgresql_clear_snapshot
@@ -378,7 +400,7 @@ class HtmlReportRenderer:
             f"{display_slow_label(meta_value('Capture Finished', '采集结束', default='N/A'))}",
             f"一致性：{display_slow_label(meta_value('Snapshot Consistency', '快照一致性', default='UNKNOWN'))}",
             f"采集完整性：{display_slow_value('采集完整性', incident.data_completeness)}",
-            f"状态：{status_display} / {_label(severity)}；问题：{primary_problem_display}；观测：{observed_now_display}",
+            f"状态：{' / '.join(status_labels)}；问题：{primary_problem_display}；观测：{observed_now_display}",
             *[f"{label if label.startswith('最长') else label + '数'}：{'未知' if value is None else value}"
               for label, value in metrics],
         ]
@@ -445,7 +467,7 @@ class HtmlReportRenderer:
             f'<span class="priority-name">会话 {_escape(row[1])}</span><span class="priority-meta">{_escape(row[2])}</span></span>'
             f'<span class="priority-impact"><strong>{_escape(row[3])}</strong></span></button>'
             for row in (top_table.rows if top_table else ()))
-        top_html = top_html or '<p class="empty">本次采样没有需要排序的会话。</p>'
+        top_html = top_html or '<p class="empty">本次采样未发现具有业务影响的会话。</p>'
 
         resources = sections.get("wb-resources")
         resource_notes = dict(resources.detail_fields) if resources else {}
@@ -455,9 +477,9 @@ class HtmlReportRenderer:
             f'<div class="resource-line"><span>{_escape(label)}</span><strong>{_state_value(value)}</strong></div>'
             for label, value in (resources.fields if resources else ())) + resource_judgement
         report_info = "".join(
-            f'<div class="detail-cell"><span class="detail-label">{_escape(_label(key))}</span>'
-            f'<strong>{_escape(_report_value(key, value, slow=True))}</strong></div>'
-            for key, value in model.metadata)
+            f'<div class="detail-cell"><span class="detail-label">{_escape(key)}</span>'
+            f'<strong>{_escape(value)}</strong></div>'
+            for key, value in _human_metadata(model, slow=True))
 
         # Current SQL: impact-ordered list plus one detail panel per current request.
         sql_table = table_of("wb-sql-list")
@@ -473,7 +495,7 @@ class HtmlReportRenderer:
                          f'<td class="mono">{_escape(row[2])}</td>']
                 cells.extend(f"<td>{_state_value(value)}</td>" for value in row[3:])
                 sql_rows.append(f'<tr data-sql-index="{_escape(index)}" tabindex="0">{"".join(cells)}</tr>')
-        sql_headers = "".join(f'<th scope="col">{_escape(header)}</th>' for header in (sql_table.headers if sql_table else ()))
+        sql_headers = "".join(f'<th scope="col">{_escape(display_slow_label(header))}</th>' for header in (sql_table.headers if sql_table else ()))
         sql_list = (f'<div class="table-wrap"><table data-sql-table><thead><tr>{sql_headers}</tr></thead>'
                     f'<tbody>{"".join(sql_rows)}</tbody></table></div>'
                     if sql_rows else '<p class="empty">本次采样没有当前活动 SQL。</p>')
@@ -536,7 +558,8 @@ class HtmlReportRenderer:
             grid = _detail_grid(
                 (label, _report_value("状态", value, slow=True) if label == "当前状态" else value)
                 for label, value in root.fields
-                if label in {"会话", "当前状态", "影响会话数", "事务", "用户", "客户端主机", "客户端 IP", "程序"})
+                if label in {"会话", "当前状态", "影响会话数", "事务", "用户", "客户端主机", "客户端 IP",
+                             "客户端源端口", "程序"})
             sql_parts = []
             if "当前 SQL" in fields:
                 link = root.summary_link or ""
@@ -548,7 +571,7 @@ class HtmlReportRenderer:
                                  f'<button class="button button-copy" type="button" data-copy="{_escape(block.content)}">复制 SQL</button>'
                                  f'</div><pre class="sql-box"><code>{_escape(block.content)}</code></pre>')
             for label, value in root.fields:
-                if label.startswith("上一条 SQL"):
+                if label.startswith(("上一条 SQL", "最近批处理 SQL")) or label == "最近批处理来源":
                     sql_parts.append(f'<div class="source-title">{_escape(label)} {_state_value(value)}</div>')
             lock_grid = _detail_grid((label, value) for label, value in root.fields
                                      if label in {"锁等待资源（原始值）", "锁对象（库 / 表 / 索引）", "锁模式",
@@ -560,7 +583,7 @@ class HtmlReportRenderer:
                 f'{_escape(root.title)}</div><div class="section-sub">当前状态、事务与 SQL 上下文</div></div>'
                 f'<span class="tag tag-red">根阻塞</span></div>{grid}'
                 f'<div class="source-block">{"".join(sql_parts)}</div>'
-                f'<p class="note">上一条 SQL 仅为会话上下文，不能证明其取得了当前锁。</p></div>'
+                f'<p class="note">最近批处理 / 前序 SQL 仅为会话上下文，不能证明其取得了当前锁。</p></div>'
                 f'<div class="card card-pad"><div class="section-head"><div><div class="section-title">锁对象与影响范围'
                 f'</div><div class="section-sub">{lock_sub}</div></div></div>{lock_grid}</div>')
         victims = render_section("wb-blocked-sessions")
@@ -579,8 +602,9 @@ class HtmlReportRenderer:
                 link = plan_links.get((row_index, 1), "")
                 items.append(f'<button class="plan-list-item" type="button" data-plan-select="{row_index}">'
                              f'<span class="plan-query">{_escape(values.get("SQL 摘要", ""))}</span>'
-                             f'<span class="plan-meta">#{_escape(values.get("排序", ""))} · Session '
+                             f'<span class="plan-meta">#{_escape(values.get("排序", ""))} · 会话 ID '
                              f'{_escape(values.get("Session / Request", ""))} · 计划 {_escape(values.get("计划状态", ""))}</span></button>')
+                native_guidance = values.get("原生命令（仅文本，人工审核执行）", "")
                 access = values.get("独立获取方式", "")
                 command = access.split("（", 1)[0] if access.startswith("dba ") else ""
                 meta = _detail_grid(((label, values.get(label, "")) for label in
@@ -588,7 +612,7 @@ class HtmlReportRenderer:
                                     cell_class="plan-meta-cell", grid_class="plan-meta-grid")
                 panels.append(
                     f'<div class="plan-panel" data-plan-panel="{row_index}"><div class="plan-summary"><div>'
-                    f'<div class="section-title">排序 {_escape(values.get("排序", ""))} · Session '
+                    f'<div class="section-title">排序 {_escape(values.get("排序", ""))} · 会话 ID '
                     f'{_escape(values.get("Session / Request", ""))}</div>'
                     f'<div class="section-sub">计划与该请求按数据库原生标识关联</div></div></div>'
                     f'<div class="plan-sql-panel"><div class="plan-sql-head"><strong>SQL 摘要</strong>'
@@ -596,11 +620,14 @@ class HtmlReportRenderer:
                     + f'</div><div class="sql-box">{_escape(values.get("SQL 摘要", ""))}</div></div>{meta}'
                     f'<div class="plan-flow"><div class="plan-node placeholder"><div class="plan-node-top">'
                     f'<span class="plan-op">执行计划树</span>{_state_value(values.get("计划状态", "待开发"))}</div>'
-                    f'<div class="plan-node-meta"><span>Slow 报告不内嵌计划，不展示模拟计划。</span></div></div></div>'
+                    f'<div class="plan-node-meta"><span>慢 SQL 诊断报告不内嵌计划，不展示模拟计划。</span></div></div></div>'
                     + (f'<div class="plan-runtime-note"><strong>独立获取方式</strong>'
                        f'<pre class="sql-box"><code>{_escape(command)}</code></pre>'
                        f'<button class="button button-copy" type="button" data-copy="{_escape(command)}">复制命令</button>'
                        f'<span>{_escape(access[len(command):].strip("（）"))}</span></div>' if command else "")
+                    + (f'<div class="plan-runtime-note"><strong>原生查看方式（仅生成文本）</strong>'
+                       f'<pre class="sql-box"><code>{_escape(native_guidance)}</code></pre></div>'
+                       if native_guidance else "")
                     + "</div>")
             plan_html = (f'<div class="plan-layout"><div class="card"><div class="card-pad plan-list-head">'
                          f'<div class="section-title">当前 SQL · TOP {len(items)}</div>'
@@ -616,13 +643,15 @@ class HtmlReportRenderer:
         signal_notes = dict(signals.detail_fields) if signals else {}
         signal_html = "".join(
             f'<div class="signal"><div class="signal-top"><span class="signal-name">{_escape(name)}</span>'
-            f'{_state_value(value)}</div><div class="signal-note">{_escape(signal_notes.get(name, ""))}</div></div>'
+            f'{_state_value(value)}</div><div class="signal-note">{_escape(display_slow_ui_text(signal_notes.get(name, "")))}</div></div>'
             for name, value in (signals.fields if signals else ())) or '<p class="empty">本报告未提供该数据库的专项信号。</p>'
 
         # Sessions: searchable list; the drawer reads the matching hidden detail block.
         session_table = table_of("wb-sessions")
         detail_table = table_of("wb-session-details")
         filters = {"根阻塞": ("blocking", "tag-red"), "被阻塞": ("blocked", "tag-amber"),
+                   "直接等待者": ("blocked", "tag-amber"), "下游等待者": ("blocked", "tag-amber"),
+                   "中间阻塞": ("blocked", "tag-amber"),
                    "执行中": ("active", "tag-blue"), "空闲": ("idle", "tag-gray")}
         state_labels = {"blocked": "已确认参与阻塞", "observed-blocking": "已观测阻塞，阻塞图不完整",
                         "clear": "完整采样确认未参与阻塞", "partial": "阻塞状态未能确认"}
@@ -631,7 +660,7 @@ class HtmlReportRenderer:
         if session_table is not None:
             for row_index, row in enumerate(session_table.rows):
                 category = row[-1]
-                filter_value, tag = filters.get(category, ("idle", "tag-gray"))
+                filter_value, tag = filters.get(category, ("unknown", "tag-gray"))
                 state = session_table.row_states[row_index] if row_index < len(session_table.row_states) else ""
                 cells = [f'<td><span class="strong">{_escape(row[0])}</span> <span class="tag {tag}">{_escape(category)}</span></td>']
                 for header, value in zip(session_table.headers[1:-1], row[1:-1], strict=False):
@@ -660,7 +689,7 @@ class HtmlReportRenderer:
                                  f'</div><pre class="sql-box"><code>{_escape(text)}</code></pre>'))
                 session_details.append(f'<div data-session-detail="{row_index}">{grid}'
                                        f'<div class="source-block">{sql_markup}</div></div>')
-        session_headers = "".join(f'<th scope="col">{_escape(header)}</th>'
+        session_headers = "".join(f'<th scope="col">{_escape(display_slow_label(header))}</th>'
                                   for header in (session_table.headers[:-1] if session_table else ()))
         session_list = (f'<div class="table-wrap"><table id="sessionTable" data-session-search="true"><thead><tr>'
                         f'{session_headers}</tr></thead><tbody>{"".join(session_rows)}</tbody></table></div>'
@@ -704,9 +733,14 @@ class HtmlReportRenderer:
         instance_chips = "".join(f'<span class="instance-chip {kind}">{_escape(text)}</span>'
                                  for kind, text in chips)
         values = {
+            "WORKBENCH_NAME": _escape(display_slow_label("INCIDENT WORKBENCH")),
+            "SQL_SEARCH_PLACEHOLDER": _escape(display_slow_label("Search Session / SQL Text / Source")),
+            "SESSION_SEARCH_PLACEHOLDER": _escape(display_slow_label("Search Session / User / Host / Program")),
             "PAGE_TITLE": _escape(model.title), "TITLE": _escape(model.title),
-            "STATUS": _escape(status_display), "SEVERITY": _escape(_label(severity)),
+            "STATUS": _escape(" · ".join(status_labels)),
             "STATUS_CLASS": status_class,
+            "STATUS_NOTE": ('<p class="note">仅表示本次采样未观察到明显活动异常，'
+                            '不代表数据库整体健康状况已经评估。</p>' if clear_snapshot else ""),
             "PRIMARY_PROBLEM": _escape(primary_problem_display),
             "OBSERVED_NOW": _escape(observed_now_display),
             "COMPLETENESS": _escape(display_slow_value("采集完整性", incident.data_completeness)),
@@ -747,7 +781,7 @@ def _state_value(value: str) -> str:
 
 def _detail_grid(pairs: Iterable[tuple[str, str]], *, cell_class: str = "detail-cell",
                  grid_class: str = "detail-grid") -> str:
-    cells = "".join(f'<div class="{cell_class}"><span class="detail-label">{_escape(label)}</span>'
+    cells = "".join(f'<div class="{cell_class}"><span class="detail-label">{_escape(display_slow_label(label))}</span>'
                     f'<strong>{_state_value(value)}</strong></div>' for label, value in pairs)
     return f'<div class="{grid_class}">{cells}</div>' if cells else ""
 

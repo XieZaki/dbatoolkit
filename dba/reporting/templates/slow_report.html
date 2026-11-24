@@ -273,7 +273,7 @@
 <body>
   <div class="app">
     <aside class="sidebar">
-      <div class="brand"><span class="brand-mark">D</span><div><span class="brand-name">DBA Toolkit</span><span class="brand-sub">INCIDENT WORKBENCH</span></div></div>
+      <div class="brand"><span class="brand-mark">D</span><div><span class="brand-name">DBA Toolkit</span><span class="brand-sub">{{WORKBENCH_NAME}}</span></div></div>
       <div class="nav-heading">诊断工作区</div>
       <nav class="nav-links" aria-label="诊断工作区">{{TOC}}</nav>
       <div class="sidebar-bottom">离线诊断报告 · 单次有界采集<br>报告不连接数据库、不自动刷新<br>处置命令仅供 DBA 人工复核</div>
@@ -293,12 +293,13 @@
           <header class="page-head" id="summary">
             <div><span class="eyebrow">慢 SQL 诊断 · 只读现场快照</span><h1 class="page-title">{{TITLE}}</h1>
               <p class="hero-description">主要问题：{{PRIMARY_PROBLEM}} · 当前观测：{{OBSERVED_NOW}} · 采集完整性：{{COMPLETENESS}} · 快照一致性：{{SNAPSHOT_CONSISTENCY}}</p></div>
-            <div class="head-right"><span class="status-pill {{STATUS_CLASS}}"><i class="status-dot" aria-hidden="true"></i>{{STATUS}} · {{SEVERITY}}</span><span class="last-refresh">采集结束 {{CAPTURE_TIME}}</span></div>
+            <div class="head-right"><span class="status-pill {{STATUS_CLASS}}"><i class="status-dot" aria-hidden="true"></i>{{STATUS}}</span><span class="last-refresh">采集结束 {{CAPTURE_TIME}}</span></div>
           </header>
+          {{STATUS_NOTE}}
           <div class="grid kpi-grid">{{KPIS}}</div>
           <div class="grid overview-grid">
             <section class="{{DIAGNOSIS_CLASS}}" id="root-assessment" aria-label="当前首要诊断结论">{{DIAGNOSIS}}</section>
-            <div class="card card-pad"><div class="section-head"><div><div class="section-title">业务影响 TOP 3</div><div class="section-sub">按阻塞会话数与运行时间排序 · 点击查看会话详情</div></div></div><div class="priority-list">{{TOP_IMPACT}}</div></div>
+            <div class="card card-pad"><div class="section-head"><div><div class="section-title">业务影响 TOP 3</div><div class="section-sub">按诊断分诊优先级排序 · 点击查看会话详情</div></div></div><div class="priority-list">{{TOP_IMPACT}}</div></div>
           </div>
           <div class="grid lower-grid">
             <div class="card card-pad"><div class="section-head"><div><div class="section-title">数据库内部资源</div><div class="section-sub">来自数据库会话与等待；主机 CPU、MEM、IO 请参考 Zabbix 等主机监控</div></div><a class="button" href="#evidence">资源与引擎诊断</a></div>{{OVERVIEW_RESOURCES}}</div>
@@ -309,7 +310,7 @@
         <section class="page" id="page-sql" data-page-title="当前执行 SQL" aria-label="当前执行 SQL">
           <div class="page-head"><div><h1 class="page-title">当前执行 SQL</h1><p class="page-desc">本次采集中仍在执行或等待的请求，按影响排序。点击行查看完整 SQL、来源与性能证据。</p></div><div class="head-right"><span class="tag tag-blue">当前活动请求</span><span class="tag tag-gray">单次采集</span></div></div>
           {{SQL_CONCURRENCY}}
-          <div class="card table-card"><div class="card-pad"><div class="section-head"><div><div class="section-title">当前执行 SQL 列表</div><div class="section-sub">{{SQL_SUMMARY}}</div></div><div class="table-toolbar"><input class="input" id="sqlSearch" type="search" aria-label="搜索当前执行 SQL" placeholder="搜索 Session / SQL 文本 / 来源"></div></div></div>{{SQL_LIST}}</div>
+          <div class="card table-card"><div class="card-pad"><div class="section-head"><div><div class="section-title">当前执行 SQL 列表</div><div class="section-sub">{{SQL_SUMMARY}}</div></div><div class="table-toolbar"><input class="input" id="sqlSearch" type="search" aria-label="搜索当前执行 SQL" placeholder="{{SQL_SEARCH_PLACEHOLDER}}"></div></div></div>{{SQL_LIST}}</div>
           <section class="panel-group" id="current-requests" aria-label="选中 SQL 详情">{{CURRENT_REQUESTS}}</section>
         </section>
         <section class="page" id="page-blocking" data-page-title="阻塞分析" aria-label="阻塞分析">
@@ -332,7 +333,7 @@
         <section class="page" id="page-sessions" data-page-title="活跃会话" aria-label="活跃会话">
           <div class="page-head"><div><h1 class="page-title">活跃会话</h1><p class="page-desc">会话状态、来源、资源与阻塞关系。点击行查看完整来源、事务和 SQL。</p></div><div class="head-right"><span class="tag tag-blue">会话快照</span></div></div>
           <div class="card table-card">
-            <div class="card-pad"><div class="section-head"><div><div class="section-title">会话列表</div><div class="section-sub">{{SESSION_SUMMARY}}</div></div><div class="table-toolbar"><span id="filteredCount" class="note"></span><input class="input" id="sessionSearch" type="search" aria-label="搜索会话" placeholder="搜索 Session / 用户 / 主机 / 程序"><select class="select" id="sessionFilter" aria-label="按分类筛选会话"><option value="all">全部会话</option><option value="blocking">根阻塞</option><option value="blocked">被阻塞</option><option value="active">执行中</option><option value="idle">空闲</option></select></div></div></div>
+            <div class="card-pad"><div class="section-head"><div><div class="section-title">会话列表</div><div class="section-sub">{{SESSION_SUMMARY}}</div></div><div class="table-toolbar"><span id="filteredCount" class="note"></span><input class="input" id="sessionSearch" type="search" aria-label="搜索会话" placeholder="{{SESSION_SEARCH_PLACEHOLDER}}"><select class="select" id="sessionFilter" aria-label="按分类筛选会话"><option value="all">全部会话</option><option value="blocking">根阻塞</option><option value="blocked">被阻塞</option><option value="active">执行中</option><option value="idle">空闲</option></select></div></div></div>
             {{SESSION_LIST}}
             <div id="noResults" class="empty-filter">没有匹配的会话；未采集或被省略的会话不在本地筛选范围内。</div>
           </div>

@@ -2,6 +2,11 @@ from dataclasses import dataclass, fields, replace
 from pathlib import Path
 from typing import Any, cast
 
+from dba.diagnostic_config import (
+    MAX_SQL_TEXT_CHARS,
+    SQL_TEXT_LIMIT,
+    validate_sql_text_limit_placement,
+)
 from dba.inventory import ValidationError, load_yaml
 from dba.sql_timeout import (
     DEFAULT_DIAGNOSTIC_SQL_TIMEOUT_SECONDS,
@@ -18,7 +23,10 @@ _DIAGNOSTIC_SQL_TIMEOUT = "diagnostic_sql_timeout_seconds"
 
 def _diagnostic_overrides(data: object) -> dict[str, int]:
     """Validate the shared diagnostics section and map it onto engine settings fields."""
-    if not isinstance(data, dict) or "diagnostics" not in data:
+    if not isinstance(data, dict):
+        return {}
+    validate_sql_text_limit_placement(data)
+    if "diagnostics" not in data:
         return {}
     from dba.diagnostic_config import PARAMETERS, flatten_diagnostics
 
@@ -50,6 +58,7 @@ def _engine_values(data: object, section: str, cls: type, missing: str, unknown:
         "sqlserver", "postgresql", "mysql", "oracle", "diagnostics"
     }:
         raise ValidationError(missing)
+    validate_sql_text_limit_placement(data)
     values = data.get(section, {})
     if not isinstance(values, dict) or not set(values) <= {f.name for f in fields(cls)}:
         raise ValidationError(unknown)
@@ -66,6 +75,11 @@ def _validate_sql_timeouts(settings: Any, cap_field: str, label: str) -> None:
     cap = getattr(settings, cap_field)
     if cap is not None and (type(cap) is not int or not 1 <= cap <= 86400):
         raise ValidationError(f"{label} {cap_field} must be null or an integer in 1..86400")
+
+
+def _validate_sql_text_limit(value: int | None) -> None:
+    if value is not None and (type(value) is not int or not 1 <= value <= MAX_SQL_TEXT_CHARS):
+        raise ValidationError(f"{SQL_TEXT_LIMIT} must be an integer in 1..{MAX_SQL_TEXT_CHARS}")
 
 
 @dataclass(frozen=True)
@@ -85,8 +99,10 @@ class SQLServerSettings:
     plan_top_operators: int = 10
     plan_max_xml_size: int = 1048576
     plan_large_scan_rows: int = 100000
+    max_sql_text_chars: int | None = None
 
     def __post_init__(self) -> None:
+        _validate_sql_text_limit(self.max_sql_text_chars)
         _validate_sql_timeouts(self, "query_timeout", "SQL Server")
         for key in (
             "connect_timeout",
@@ -131,8 +147,10 @@ class PostgreSQLSettings:
     slow_top_n: int = 10
     high_concurrency_threshold: int = 50
     idle_transaction_seconds: int = 60
+    max_sql_text_chars: int | None = None
 
     def __post_init__(self) -> None:
+        _validate_sql_text_limit(self.max_sql_text_chars)
         _validate_sql_timeouts(self, "query_timeout", "PostgreSQL")
         for key in ("connect_timeout", "long_running_seconds", "slow_top_n",
                     "high_concurrency_threshold", "idle_transaction_seconds"):
@@ -168,8 +186,10 @@ class MySQLSettings:
     slow_top_n: int = 10
     high_concurrency_threshold: int = 50
     idle_transaction_seconds: int = 60
+    max_sql_text_chars: int | None = None
 
     def __post_init__(self) -> None:
+        _validate_sql_text_limit(self.max_sql_text_chars)
         _validate_sql_timeouts(self, "query_timeout", "MySQL")
         for key in ("connect_timeout", "long_running_seconds",
                     "slow_top_n", "high_concurrency_threshold", "idle_transaction_seconds"):
@@ -204,11 +224,13 @@ class OracleSettings:
     slow_top_n: int = 10
     high_concurrency_threshold: int = 50
     idle_transaction_seconds: int = 60
+    max_sql_text_chars: int | None = None
 
     def __post_init__(self) -> None:
+        _validate_sql_text_limit(self.max_sql_text_chars)
         _validate_sql_timeouts(self, "call_timeout", "Oracle")
         for item in fields(self):
-            if item.name in {"call_timeout", "diagnostic_sql_timeout_seconds"}:
+            if item.name in {"call_timeout", "diagnostic_sql_timeout_seconds", SQL_TEXT_LIMIT}:
                 continue
             value = getattr(self, item.name)
             if type(value) is not int or not 1 <= value <= 86400:

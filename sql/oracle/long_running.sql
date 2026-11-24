@@ -1,7 +1,8 @@
 SELECT TO_NUMBER(SYS_CONTEXT('USERENV', 'INSTANCE')) AS inst_id,
  s.sid, s.serial# AS serial_number, s.sql_id, s.sql_child_number AS child_number,
  s.sql_exec_start,
- SUBSTR(q.sql_text, 1, 1000) AS sql_text,
+ CASE WHEN 0/*dba_text_chars*/ = 0 THEN SUBSTR(q.sql_text, 1, 1000)
+      ELSE SUBSTR4(q.sql_text, 1, 1000/*dba_text_chars*/) END AS sql_text,
  CASE WHEN s.sql_exec_start IS NOT NULL
   THEN ROUND((SYSDATE - s.sql_exec_start) * 86400)
   ELSE s.last_call_et END AS duration_seconds,

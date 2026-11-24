@@ -85,7 +85,7 @@ def test_scenario_a_pure_high_concurrency_keeps_finding_and_cpu_scheduling_evide
     assert "101 个活动请求" not in page and "85 个活动请求" in page
 
 
-def test_scenario_b_blocking_pile_up_is_primary_without_duplicate_high_concurrency() -> None:
+def test_scenario_b_blocking_and_high_concurrency_are_independent() -> None:
     value = _prepare(_scenario_b_blocking_pile_up())
     concurrency = value.details["concurrency"]
     assert concurrency["active_requests"] == 100 and concurrency["blocked_requests"] == 99
@@ -98,7 +98,7 @@ def test_scenario_b_blocking_pile_up_is_primary_without_duplicate_high_concurren
     assert [root["session_id"] for root in value.details["roots"]] == [55]
     assert value.details["roots"][0]["blocked_session_count"] == 99
     titles = _titles(value)
-    assert {"BLOCKING", "ROOT_BLOCKER"} <= titles and "HIGH_CONCURRENCY" not in titles
+    assert {"BLOCKING", "ROOT_BLOCKER", "HIGH_CONCURRENCY"} <= titles
     blocking = next(finding for finding in value.findings if finding.title == "BLOCKING")
     assert blocking.severity.value == "CRITICAL"
     assert blocking.evidence["blocked_requests"] == 99 and blocking.evidence["active_requests"] == 100
@@ -110,7 +110,7 @@ def test_scenario_b_blocking_pile_up_is_primary_without_duplicate_high_concurren
         == (100, 99, 1)
     model = build_report_model(value, summary)
     problems = [s.title for s in model.sections if s.section_id.startswith("diagnosis-problem-")]
-    assert "高并发" not in problems and "锁与阻塞" in problems
+    assert "高并发" in problems and "锁与阻塞" in problems
     page = HtmlReportRenderer().render(model)
     status = _status_text(page)
     assert "可运行 0 条，运行中 0 条，挂起 100 条，状态未知 0 条" in status

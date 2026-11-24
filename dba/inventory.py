@@ -123,7 +123,7 @@ class Inventory:
             elif key == "diagnostics":
                 from dba.diagnostic_config import flatten_diagnostics
 
-                flatten_diagnostics(value)
+                flatten_diagnostics(value, allow_sql_text_limit=False)
                 result[key] = dict(value)
             elif key == "connection":
                 if not isinstance(value, dict):

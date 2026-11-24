@@ -4,10 +4,7 @@ risk: READ_ONLY
 timeout_seconds: 10
 max_rows: 2000
 reviewed: true
-description: Reviewed lock DMV read limited to resources with a waiting or converting
-  request plus every request on those same resources; native request mode and status
-  are kept, and object, index and partition names are resolved only from the resource
-  database's own metadata or database-aware metadata functions.
+description: Instance lock records for lock-waiting sessions and their blockers, including held and converting locks and native waiting-task address evidence. Catalog resolution is a separate bounded database batch.
 feature: slow
 version_families:
 - 2008r2

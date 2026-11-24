@@ -3,7 +3,7 @@ SELECT a.pid, a.datname, a.usename, a.application_name,
     a.backend_start, a.xact_start, a.query_start, a.state_change,
     a.wait_event_type, a.wait_event, a.state,
     a.backend_xid::text AS backend_xid, a.backend_xmin::text AS backend_xmin,
-    LEFT(a.query, 16384) AS query, length(a.query) > 16384 AS query_truncated,
+    LEFT(a.query, 16384/*dba_text_chars*/) AS query, length(a.query) > 16384/*dba_text_chars*/ AS query_truncated,
     CASE WHEN a.state = 'active' AND a.query_start IS NOT NULL
          THEN (EXTRACT(EPOCH FROM (clock_timestamp() - a.query_start)) * 1000)::bigint
          ELSE NULL END AS duration_ms,

@@ -75,9 +75,11 @@ request_text AS (
         r.database_id,
         CASE WHEN st.text IS NOT NULL AND tx.statement_length_chars IS NOT NULL
              THEN 1 ELSE 0 END AS sql_text_available,
-        CASE WHEN tx.statement_length_chars > 2000 THEN 1 ELSE 0 END AS sql_text_truncated,
+        CASE WHEN tx.statement_length_chars > 2000
+               OR DATALENGTH(original_text.statement_text) > DATALENGTH(bounded_text.statement_text)
+             THEN 1 ELSE 0 END AS sql_text_truncated,
         CASE WHEN st.text IS NULL OR tx.statement_length_chars IS NULL THEN NULL
-             ELSE LEFT(stmt.statement_sample, 2000) END AS statement_text
+             ELSE bounded_text.statement_text END AS statement_text
     FROM request_metrics AS r
     INNER JOIN candidate_requests AS c
         ON c.session_id = r.session_id
@@ -109,6 +111,20 @@ request_text AS (
             bounded.sample_length
         ) AS statement_sample
     ) AS stmt
+    CROSS APPLY (SELECT CAST(0/*dba_text_bytes*/ AS int) AS max_bytes) AS text_policy
+    CROSS APPLY (SELECT LEFT(stmt.statement_sample, 2000) AS statement_text) AS original_text
+    CROSS APPLY (SELECT CONVERT(varbinary(max), original_text.statement_text) AS statement_text) AS text_bytes
+    CROSS APPLY (
+        SELECT CASE WHEN DATALENGTH(text_bytes.statement_text) < text_policy.max_bytes
+               THEN DATALENGTH(text_bytes.statement_text) ELSE text_policy.max_bytes END AS statement_text
+    ) AS text_ends
+    CROSS APPLY (
+        SELECT CASE WHEN text_policy.max_bytes = 0 THEN original_text.statement_text
+               ELSE CONVERT(nvarchar(max), SUBSTRING(text_bytes.statement_text, 1,
+                    CASE WHEN text_ends.statement_text > 0
+                         AND SUBSTRING(text_bytes.statement_text, text_ends.statement_text, 1) BETWEEN 0xD8 AND 0xDB
+                         THEN text_ends.statement_text - 2 ELSE text_ends.statement_text END)) END AS statement_text
+    ) AS bounded_text
 )
 SELECT
     request_text.session_id,

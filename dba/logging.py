@@ -123,6 +123,12 @@ class SafeFormatter(logging.Formatter):
         }
         if "server_statement_timeout_ms" in event:
             data["server_statement_timeout_ms"] = event["server_statement_timeout_ms"]
+        remaining_ms = event.get("postgresql_pre_execute_remaining_ms")
+        if type(remaining_ms) is int:
+            data["postgresql_pre_execute_remaining_ms"] = remaining_ms
+        reconfigured = event.get("postgresql_statement_timeout_reconfigured")
+        if type(reconfigured) is bool:
+            data["postgresql_statement_timeout_reconfigured"] = reconfigured
         data["time"] = self.formatTime(record, "%Y-%m-%dT%H:%M:%S")
         return json.dumps(redact(data), ensure_ascii=False)
 

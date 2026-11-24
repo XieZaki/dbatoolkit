@@ -867,6 +867,12 @@ DISPLAY_FINDINGS = {
 
 
 _SLOW_HTML_LABELS = {
+    "session": "会话 ID", "schema": "架构", "evidence limitation": "证据限制",
+    "session / request": "会话 ID / 请求 ID",
+    "top sql delta": "Top SQL 增量分析",
+    "incident workbench": "数据库故障诊断工作台",
+    "search session / sql text / source": "搜索会话 / SQL 文本 / 来源",
+    "search session / user / host / program": "搜索会话 / 用户 / 主机 / 程序",
     "n/a": "不适用", "unavailable": "不可用", "unknown": "未知", "—": "未知",
     "not_established": "尚未确定", "active": "活动中", "read/write": "读写事务",
     "not_triggered": "未触发",
@@ -875,7 +881,7 @@ _SLOW_HTML_LABELS = {
     "best_effort": "顺序采样，非原子快照", "incomplete": "不完整", "failed": "采集失败",
     "not_confirmed": "未确认", "unverified": "尚未核验", "yes": "是", "no": "否",
     "lock": "锁等待", "io": "I/O 等待", "memory": "内存等待", "cpu_parallelism": "并行执行等待",
-    "slow": "慢 SQL", "no evidence reference": "没有可用的证据引用",
+    "slow": "慢 SQL 诊断", "no evidence reference": "没有可用的证据引用",
     "snapshot": "快照", "session id": "会话 ID", "request id": "请求 ID",
     "independent_slow_sql": "独立慢 SQL", "blocking_victim": "被阻塞会话",
     "root_blocker": "根阻塞会话", "intermediate_blocker": "中间阻塞会话",
@@ -904,10 +910,48 @@ _SLOW_HTML_LABELS = {
 }
 
 _SLOW_COLLECTOR_LABELS = {
+    "lock_resources": "锁资源",
     "active_requests": "活动请求", "active_sessions": "活动会话", "transactions": "事务",
     "connections": "连接来源", "blocking": "阻塞关系", "long_running": "长运行请求",
     "current_wait_detail": "当前等待详情", "previous_sql": "上一条 SQL", "recent_statements": "近期语句",
 }
+
+
+DIAGNOSTIC_CONFIGURATION_LABELS = {
+    "diagnostic_sql_timeout_seconds": ("SQL 诊断超时时间", "秒"),
+    "max_sql_text_chars": ("SQL 文本字符上限", "字符"),
+    "slow.threshold_seconds": ("慢 SQL 判定阈值", "秒"),
+    "limits.top_n": ("TOP 榜单展示数量", "项"),
+    "concurrency.active_requests_threshold": ("高并发活动请求阈值", "个活动请求"),
+    "transactions.idle_threshold_seconds": ("空闲事务判定阈值", "秒"),
+    "transactions.sqlserver_long_transaction_seconds": ("SQL Server 长事务判定阈值", "秒"),
+    "plans.sqlserver.max_xml_bytes": ("执行计划 XML 最大字节数", "字节"),
+    "plans.sqlserver.top_operators": ("执行计划重点算子数量", "个算子"),
+    "plans.sqlserver.large_scan_rows": ("大规模扫描行数阈值", "行"),
+    "plans.sqlserver.cardinality_ratio_warning": ("估算行数偏差预警倍数", "倍"),
+    "plans.sqlserver.cardinality_ratio_critical": ("估算行数偏差严重倍数", "倍"),
+}
+_CONFIGURATION_SOURCE_LABELS = {
+    "DEFAULT": "默认值", "SETTINGS_ENGINE": "旧引擎配置", "SETTINGS_GLOBAL": "全局诊断配置",
+    "INVENTORY_DEFAULTS": "资产默认配置", "INVENTORY_INSTANCE": "实例配置", "CLI": "命令行显式参数",
+}
+
+
+def diagnostic_configuration_label(key: str) -> str:
+    return DIAGNOSTIC_CONFIGURATION_LABELS.get(key, ("未识别的诊断配置项", ""))[0]
+
+
+def diagnostic_configuration_value(key: str, value: Any, source: str) -> str:
+    unit = DIAGNOSTIC_CONFIGURATION_LABELS.get(key, ("", "单位未定义"))[1]
+    source_label = _CONFIGURATION_SOURCE_LABELS.get(source, "配置来源未知")
+    return f"{value} {unit}（{source_label}）"
+
+
+def display_slow_ui_text(value: str) -> str:
+    """Localize application-authored hints; never apply this to SQL or native identity fields."""
+    if value.startswith("Slow 不采集；"):
+        return "慢 SQL 诊断不采集；" + value[len("Slow 不采集；"):]
+    return value
 
 
 def display_slow_collector(value: str) -> str:
@@ -936,6 +980,12 @@ def display_slow_wait(value: str) -> str:
 
 def display_slow_value(field: str, value: str) -> str:
     normalized = " ".join(field.replace("_", " ").split()).casefold()
+    if normalized == "解析状态":
+        return {"RESOLVED": "已解析", "UNRESOLVED": "未解析", "PARTIAL": "部分解析",
+                "NOT_APPLICABLE": "不适用"}.get(value, display_slow_label(value))
+    if normalized in {"environment", "环境"}:
+        return {"test": "测试环境", "production": "生产环境", "dev": "开发环境",
+                "staging": "预发布环境"}.get(value, display_slow_label(value))
     if normalized in {"wait", "wait type", "wait event", "等待类型"}:
         return display_slow_wait(value)
     if normalized in {"data completeness", "采集完整性"} and value == "PARTIAL":

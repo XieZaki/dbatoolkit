@@ -61,7 +61,9 @@ class LockResourcesCollector(SQLServerCollector):
             )
         name = script_for_slow(self.adapter, self.script_name, self.script_name)
         result = self.adapter.execute_readonly(self.adapter.script_for(name))
-        return replace(result, collector_name=self.script_name)
+        from dba.sqlserver_lock_metadata import enrich_lock_rows
+
+        return replace(enrich_lock_rows(self.adapter, result), collector_name=self.script_name)
 
 
 class LongRunningRequestsCollector(ActiveRequestsCollector):

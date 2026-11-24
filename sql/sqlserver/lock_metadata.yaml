@@ -1,0 +1,18 @@
+name: lock_metadata
+database_type: sqlserver
+risk: READ_ONLY
+timeout_seconds: 5
+max_rows: 2000
+reviewed: true
+description: Fixed catalog-only template for one verified resource database and bounded native resource IDs; identifier quoting and ID/name binding are controlled by the SQL Server Adapter.
+feature: slow
+version_families:
+- 2008r2
+- '2012'
+- '2014'
+- '2016'
+- '2017'
+- '2019'
+- '2022'
+runtime_variants:
+- default

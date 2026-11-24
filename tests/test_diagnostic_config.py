@@ -8,7 +8,12 @@ import yaml
 
 from dba.cli import _effective_settings
 from dba.core import DatabaseInstance, DatabaseType
-from dba.diagnostic_config import PARAMETERS, flatten_diagnostics, resolve_diagnostics
+from dba.diagnostic_config import (
+    PARAMETERS,
+    SQL_TEXT_LIMIT,
+    flatten_diagnostics,
+    resolve_diagnostics,
+)
 from dba.incident import build_incident_summary
 from dba.inventory import Inventory, ValidationError
 from dba.presentation import render_json
@@ -30,6 +35,7 @@ def test_defaults_and_instance_policy(engine: DatabaseType, settings: object) ->
     assert effective.slow_top_n == 10
     assert effective.high_concurrency_threshold == 50
     assert effective.diagnostic_sql_timeout_seconds == 30
+    assert effective.max_sql_text_chars is None and SQL_TEXT_LIMIT not in evidence
     assert all(item["source"] == "DEFAULT" for item in evidence.values())
     instance = replace(instance, diagnostics={"slow": {"threshold_seconds": 12}, "limits": {"top_n": 7}})
     effective, evidence = resolve_diagnostics(settings, instance, None, top=3)
@@ -124,7 +130,8 @@ def test_report_policy_evidence_uses_resolved_values(engine: DatabaseType) -> No
     model = build_report_model(report, build_incident_summary(report))
     assert dict(model.metadata)["slow.threshold_seconds"] == "17 (INVENTORY_INSTANCE)"
     page = HtmlReportRenderer().render(model)
-    assert "17 (INVENTORY_INSTANCE)" in page
+    assert "17 秒（实例配置）" in page
+    assert "慢 SQL 判定阈值" in page
 
 
 def test_legacy_settings_and_shared_only_yaml(tmp_path: Path) -> None:
@@ -152,11 +159,13 @@ def test_sqlserver_transaction_threshold_is_independent(tmp_path: Path) -> None:
 @pytest.mark.parametrize("top,expected,source", [(None, 7, "INVENTORY_INSTANCE"), (3, 3, "CLI")])
 @pytest.mark.parametrize("scenario", ["top-sql", "active-sql"])
 @pytest.mark.parametrize("json_console", [True, False])
+@pytest.mark.parametrize("text_limit", [None, 3])
 def test_cli_uses_effective_top_and_same_report_evidence(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], top: int | None, expected: int, source: str,
-    scenario: str, json_console: bool,
+    scenario: str, json_console: bool, text_limit: int | None,
 ) -> None:
     from dba.cli import main
+    from dba.registry import bind_sql_text_limit
     from tests.test_active_sql_sqlserver import _row
     from tests.test_sqlserver import ROOT, FakeDriver, MemoryCredentialProvider
     from tests.test_top_sql_sqlserver import row
@@ -181,6 +190,18 @@ databases:
     json_path = tmp_path / "capture.json"
     args = ["--inventory", str(inventory), "--sql-root", str(ROOT / "sql"),
             "diagnose", "demo", scenario, "--report", str(html), "--json-report", str(json_path)]
+    parameters = ((expected, "cpu_time") if scenario == "top-sql" else (expected, expected, expected))
+    if text_limit is not None:
+        settings = tmp_path / "settings.yaml"
+        settings.write_text(f"diagnostics: {{{SQL_TEXT_LIMIT}: {text_limit}}}", encoding="utf-8")
+        args[:0] = ["--settings", str(settings)]
+        if scenario == "active-sql":
+            script = (ROOT / "sql/sqlserver/active_sql.sql").read_bytes().decode("utf-8")
+            rendered, parameters = bind_sql_text_limit(script, text_limit, "?", parameters)
+            driver.connection.scripts[rendered] = "active_sql"
+            driver.connection.results["active_sql"][0].update(
+                statement_text="查询中", sql_text_truncated=True,
+            )
     if json_console:
         args.append("--json")
     if top is not None:
@@ -192,9 +213,20 @@ databases:
         assert json.loads(console) == output
     else:
         assert f"limits.top_n = {expected} ({source})" in console
-    assert driver.connection.bound_parameters[-1] == (
-        (expected, "cpu_time") if scenario == "top-sql" else (expected, expected, expected))
-    evidence = output["diagnostic_configuration"]["limits.top_n"]
+    assert driver.connection.bound_parameters[-1] == parameters
+    policies = output["diagnostic_configuration"]
+    if text_limit is None:
+        assert SQL_TEXT_LIMIT not in policies
+    else:
+        assert policies[SQL_TEXT_LIMIT]["value"] == text_limit
+        assert policies[SQL_TEXT_LIMIT]["source"] == "SETTINGS_GLOBAL"
+        if not json_console:
+            assert f"{SQL_TEXT_LIMIT} = 3 (SETTINGS_GLOBAL)" in console
+        page = html.read_text(encoding="utf-8")
+        assert "3 (SETTINGS_GLOBAL)" in page
+        if scenario == "active-sql":
+            assert "查询中" in page
+    evidence = policies["limits.top_n"]
     assert (evidence["value"], evidence["source"]) == (expected, source)
     assert output["report"]["details"]["diagnostic_configuration"] == output["diagnostic_configuration"]
     assert f"{expected} ({source})" in html.read_text(encoding="utf-8")
@@ -292,12 +324,19 @@ def test_each_policy_priority_layer(
 
 
 @pytest.mark.parametrize("name", PARAMETERS)
-def test_hard_limit_evidence_and_rejection(name: str) -> None:
+def test_hard_limit_evidence_and_rejection(name: str, tmp_path: Path) -> None:
     _, _, _, maximum = PARAMETERS[name]
     instance = DatabaseInstance("demo", "Example", DatabaseType.SQLSERVER, "test.invalid", 1433, "example",
                                 diagnostics=nested_policy(name, maximum))
     # Ratio pairs are constrained together.
-    if name == "plans.sqlserver.cardinality_ratio_warning":
+    if name == SQL_TEXT_LIMIT:
+        settings = tmp_path / "settings.yaml"
+        settings.write_text(f"diagnostics: {{{SQL_TEXT_LIMIT}: {maximum}}}", encoding="utf-8")
+        _, evidence = resolve_diagnostics(SQLServerSettings(), replace(instance, diagnostics={}), settings)
+        assert evidence[name]["at_hard_limit"] is True
+        with pytest.raises(ValidationError, match="global settings"):
+            resolve_diagnostics(SQLServerSettings(), instance, settings)
+    elif name == "plans.sqlserver.cardinality_ratio_warning":
         instance.diagnostics["plans"]["sqlserver"]["cardinality_ratio_critical"] = maximum
         with pytest.raises(ValidationError):
             _effective_settings(instance, None)

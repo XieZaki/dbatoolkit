@@ -2,8 +2,8 @@ SELECT t.processlist_id, t.thread_id, t.processlist_user AS user_name,
     t.processlist_host AS host_raw, t.processlist_db AS database_name,
     t.processlist_command AS command_name, t.processlist_time AS time_seconds,
     t.processlist_state AS state_name,
-    LEFT(t.processlist_info, 16384) AS sql_text,
-    CHAR_LENGTH(t.processlist_info) > 16384 AS sql_text_truncated,
+    LEFT(t.processlist_info, 16384/*dba_text_chars*/) AS sql_text,
+    CHAR_LENGTH(t.processlist_info) > 16384/*dba_text_chars*/ AS sql_text_truncated,
     e.event_name AS current_event, x.trx_state AS transaction_state,
     x.trx_id AS transaction_id
 FROM performance_schema.threads AS t

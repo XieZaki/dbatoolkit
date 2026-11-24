@@ -148,28 +148,30 @@ def test_adapter_preflight_credentials_timeout_and_close() -> None:
         assert driver.options["sslmode"] == "disable"
         assert driver.options["application_name"] == "dba-toolkit"
         assert "default_transaction_read_only=on" in driver.options["options"]
-        assert "statement_timeout=5000" in driver.options["options"]
+        assert "statement_timeout=4500" in driver.options["options"]
         assert driver.options["password"] == PASSWORD
         assert PASSWORD not in repr(target)
     assert driver.connection.closed and all(cursor.closed for cursor in driver.connection.cursors)
 
 
-@pytest.mark.parametrize("settings,statement_ms", [
-    (PostgreSQLSettings(sslmode="disable"), 5000),
-    (PostgreSQLSettings(sslmode="disable", diagnostic_sql_timeout_seconds=3), 3000),
-    (PostgreSQLSettings(sslmode="disable", diagnostic_sql_timeout_seconds=20, query_timeout=4), 4000),
+@pytest.mark.parametrize("settings,timeout_seconds", [
+    (PostgreSQLSettings(sslmode="disable"), 5),
+    (PostgreSQLSettings(sslmode="disable", diagnostic_sql_timeout_seconds=3), 3),
+    (PostgreSQLSettings(sslmode="disable", diagnostic_sql_timeout_seconds=20, query_timeout=4), 4),
 ])
 def test_statement_timeout_uses_global_effective_timeout_and_audits_enforced_value(
-    monkeypatch: pytest.MonkeyPatch, settings: PostgreSQLSettings, statement_ms: int,
+    monkeypatch: pytest.MonkeyPatch, settings: PostgreSQLSettings, timeout_seconds: int,
 ) -> None:
     target, driver = adapter(settings=settings)
     audits: list[tuple[str, dict[str, Any]]] = []
     monkeypatch.setattr(target, "_audit", lambda script, started, error, details=None:
                         audits.append((script, details or {})))
+    statement_ms = timeout_seconds * 1000 - 500
     with target:
         assert f"statement_timeout={statement_ms}" in driver.options["options"]
     preflight = next(details for script, details in audits if script == "preflight")
-    assert preflight["timeout_seconds"] == statement_ms // 1000
+    assert preflight["timeout_seconds"] == timeout_seconds
+    assert preflight["server_statement_timeout_ms"] == statement_ms
     assert preflight["effective_timeout_seconds"] == settings.effective_sql_timeout(5)
 
 
@@ -232,6 +234,58 @@ def test_statement_timeout_reserves_budget_inside_original_deadline(
                 "CANCEL_STATUS_UNKNOWN" if error_type == "SessionSetupTimeout" else "NOT_APPLICABLE"
             )
             assert connection.closed and target._connection is None
+
+
+@pytest.mark.parametrize("cursor_setup_ms", [0, 375])
+def test_postgresql_preflight_does_not_depend_on_a_fast_timeout_set(
+    monkeypatch: pytest.MonkeyPatch, sql_deadline_clock: Any, cursor_setup_ms: int,
+) -> None:
+    target, driver = adapter()
+    connection = driver.connection
+    execute = FakeCursor.execute
+    open_cursor = connection.cursor
+    connect = driver.connect
+    attempts = []
+    audit: dict[str, Any] = {}
+
+    def tracked_connect(**options: Any) -> FakeConnection:
+        attempts.append(options["connect_timeout"])
+        return connect(**options)
+
+    def prepare_cursor() -> FakeCursor:
+        if not connection.cursors:
+            sql_deadline_clock.advance(cursor_setup_ms / 1000)
+        return open_cursor()
+
+    def execute_with_slow_setting(cursor: FakeCursor, sql: str, params: Any = None) -> None:
+        execute(cursor, sql, params)
+        if connection.executed[-1] == "set_config":
+            if cursor_setup_ms:
+                sql_deadline_clock.advance(0.125)
+            else:
+                sql_deadline_clock.advance(0.375)
+
+    def capture(script: str, started: float, error: Any, details: dict[str, Any] | None = None) -> None:
+        if script == "preflight":
+            audit.update(details or {})
+
+    monkeypatch.setattr(driver, "connect", tracked_connect)
+    monkeypatch.setattr(connection, "cursor", prepare_cursor)
+    monkeypatch.setattr(FakeCursor, "execute", execute_with_slow_setting)
+    monkeypatch.setattr(target, "_audit", capture)
+    with target:
+        assert target.get_server_version() == "160004"
+
+    expect_timeout = 4125 if cursor_setup_ms else 4500
+    assert attempts == [5]
+    assert connection.bound_parameters == (
+        ([("set_config", ("4125ms",))] if cursor_setup_ms else []) + [("preflight", None)]
+    )
+    assert audit["timeout_seconds"] == 5
+    assert audit["server_statement_timeout_ms"] == expect_timeout
+    assert audit["postgresql_pre_execute_remaining_ms"] > expect_timeout + 250
+    assert all(cursor.closed for cursor in connection.cursors)
+    assert connection.closed
 
 
 def test_postgresql_execute_wait_receives_current_absolute_budget(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -314,7 +368,7 @@ def test_postgresql_execute_and_fetch_deadline_closes_connection(
         result = target.execute_readonly(target.registry.get("active_sessions", DatabaseType.POSTGRESQL))
 
     assert not result.success and result.error_type == "FetchTimeout"
-    assert driver.options["options"].endswith("statement_timeout=3000")
+    assert driver.options["options"].endswith("statement_timeout=2500")
     assert result.database_error is not None
     timeout = result.database_error["timeout"]
     assert timeout["timeout_seconds"] == 3

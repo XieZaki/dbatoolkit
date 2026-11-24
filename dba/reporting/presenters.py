@@ -11,8 +11,9 @@ from math import isfinite
 from typing import Any, Callable
 
 from dba.active_sql_report import active_sql_sections
-from dba.core import DiagnosticReport, Finding
+from dba.core import DatabaseType, DiagnosticReport, Finding
 from dba.incident import IncidentSummary
+from dba.inventory import ValidationError
 from dba.logging import redact
 from dba.memory_grant_report import memory_grant_sections
 from dba.reporting.model import (
@@ -24,6 +25,8 @@ from dba.reporting.model import (
     ReportTable,
 )
 from dba.reporting.normalizers import (
+    diagnostic_configuration_label,
+    diagnostic_configuration_value,
     display_finding,
     display_label,
     display_message,
@@ -41,8 +44,9 @@ from dba.reporting.normalizers import (
     report_model_value,
     sqlserver_transaction_label,
 )
+from dba.security import check_sql
 from dba.slow import sqlserver_request_counts
-from dba.sqlserver_locks import root_lock_fields
+from dba.sqlserver_locks import describe_object, describe_raw, root_lock_fields
 
 
 def _local_time(value: Any) -> str:
@@ -246,6 +250,13 @@ def _sql_block(row: dict[str, Any], policy: HumanReportPolicy, label: str = "SQL
     return ReportCodeBlock(title, str(redact(clipped)), "sql", True)
 
 
+_SQLSERVER_STATEMENT_TEXT_UNAVAILABLE_LABELS = {
+    "Current statement offsets are unavailable or invalid": "当前语句偏移不可用或无效，无法确认正在执行的语句",
+    "Current statement contains no text at the sampled offsets": "采样偏移位置没有可用 SQL 文本",
+    "SQL text unavailable from sys.dm_exec_sql_text": "采集器未从 sys.dm_exec_sql_text 取得 SQL 文本",
+}
+
+
 def _current_request_sections(
     report: DiagnosticReport, details: dict[str, Any], requests: list[dict[str, Any]],
     sessions: list[dict[str, Any]], policy: HumanReportPolicy,
@@ -369,6 +380,8 @@ def _current_request_sections(
             port = field(request, session, sid, "客户端源端口", ("client_port",), required=True)
             if port is not None:
                 detail_fields.append(port)
+        elif database_type == "sqlserver":
+            detail_fields.append(("客户端源端口", _sqlserver_client_port(request)))
         elif database_type in _CLIENT_PORT_UNAVAILABLE:
             detail_fields.append(("客户端源端口", _CLIENT_PORT_UNAVAILABLE[database_type]))
 
@@ -390,16 +403,17 @@ def _current_request_sections(
                 "sql_text_truncated")) or len(sql_text) > policy.max_sql_chars
             if sql_truncated:
                 fields.append(("SQL 文本", "当前语句文本已截断。"))
+        elif sql_text == "" and request.get("statement_sql_text_truncated"):
+            # A strict UTF-16 budget can leave no complete character to show.
+            fields.append(("SQL 文本", "当前语句文本已截断。"))
         else:
-            offset_reason = request.get("statement_sql_text_unavailable_reason")
-            if isinstance(offset_reason, str) and "offset" in offset_reason.lower():
-                reason = "当前语句偏移不可用或无效，无法确认正在执行的语句"
-            elif isinstance(offset_reason, str) and "no text" in offset_reason.lower():
-                reason = "采样偏移位置没有可用 SQL 文本"
-            elif sqlserver_statement_missing:
+            if sqlserver_statement_missing:
                 reason = "采集器未返回按当前语句偏移提取的 SQL 文本"
             else:
                 reason = "采集器未返回当前语句文本"
+            raw_reason = request.get("statement_sql_text_unavailable_reason")
+            if database_type == "sqlserver" and isinstance(raw_reason, str):
+                reason = _SQLSERVER_STATEMENT_TEXT_UNAVAILABLE_LABELS.get(raw_reason, reason)
             fields.append(("SQL 文本", f"未采集（原因：{reason}）"))
 
         sql_row = dict(request)
@@ -922,7 +936,7 @@ def _transaction_sections(details: dict[str, Any], database_type: str,
             source_column = table.headers.index("Begin Time Source")
             links += tuple((index, source_column, "#transaction-start-source") for index in dmv_rows)
         table = replace(table, cell_links=links)
-    sections = [ReportSection("transaction-analysis", "Transaction Analysis",
+    sections = [ReportSection("transaction-analysis", "未结束事务",
                               summary=summary + _omitted(len(output), len(shown), "transactions"),
                               tables=(table,) if table else ())]
     if dmv_rows:
@@ -1244,10 +1258,27 @@ _RESOURCE_COUNTER_SCOPE = {
     "mysql": "当前语句截至采集时刻的计数，单次采集，不是采样区间增量。",
 }
 _CLIENT_PORT_UNAVAILABLE = {
-    "sqlserver": "未采集（原因：当前 Slow 采集未读取客户端源端口）",
     "oracle": "未采集（原因：当前 Slow 采集未读取客户端源端口）",
     "mysql": "未单独采集（原因：客户端主机为 PROCESSLIST_HOST 原值，TCP 连接通常包含端口）",
 }
+
+
+def _sqlserver_client_port(row: dict[str, Any]) -> str:
+    port, status = row.get("client_tcp_port"), row.get("client_tcp_port_status")
+    if status == "AVAILABLE" and type(port) is int:
+        return str(port)
+    return {
+        "NON_TCP": "不适用（非 TCP）",
+        "NOT_PROVIDED": "未提供",
+        "AMBIGUOUS": "无法唯一确认",
+        "NO_MATCH": "未找到对应连接",
+        "TRUNCATED": "连接采集已截断",
+        "PERMISSION_DENIED": "功能受限（权限不足）",
+        "TIMEOUT": "执行超时",
+        "VERSION_UNSUPPORTED": "版本不支持",
+        "FAILED": "采集失败",
+        "UNKNOWN": "未知",
+    }.get(str(status), "未采集")
 _REQUEST_WAIT_FIELDS = {"sqlserver": "wait_type", "mysql": "current_wait", "postgresql": "wait_event", "oracle": "event"}
 
 
@@ -1322,7 +1353,7 @@ def _sqlserver_status_text(details: dict[str, Any], requests: list[dict[str, Any
         text += "活动请求采样不完整，以上计数仅覆盖已采集的请求。"
     concurrency = details.get("concurrency")
     if isinstance(concurrency, dict) and concurrency.get("high_concurrency_explained_by_blocking") is True:
-        text += "全部活动请求均位于已确认的阻塞图中，请求堆积计入阻塞影响范围。"
+        text += "全部活动请求均位于已确认的阻塞图中；阻塞影响与高并发分别统计，不推断主机资源瓶颈。"
     return text
 
 
@@ -1548,8 +1579,8 @@ _SLOW_PLAN_UNAVAILABLE = {
     "oracle": ("本次 Slow 诊断不采集执行计划。",
                "dba diagnose {database_id} plan --sql-id {sql_id} --child-number {child_number}",
                "独立命令读取当前 V$SQL_PLAN 游标计划，不含 ALLSTATS LAST 行源运行统计。"),
-    "postgresql": ("不支持：Toolkit 不对捕获的 SQL 执行 EXPLAIN，也不启用 auto_explain。", "", ""),
-    "mysql": ("不支持：跨用户 EXPLAIN FOR CONNECTION 需要超出最小权限的授权，Toolkit 不执行 EXPLAIN。", "", ""),
+    "postgresql": ("本次 Slow 诊断不采集执行计划。", "", ""),
+    "mysql": ("本次 Slow 诊断不采集执行计划。", "", ""),
 }
 
 
@@ -1570,7 +1601,7 @@ _WB_COUNTER_SCOPE = {
     "oracle": "单次执行的 CPU 与读取计数待开发；V$SQL 子游标累计值不作为当前请求指标。",
 }
 _WB_PREVIOUS_SQL_SOURCE = {
-    "sqlserver": "上一条 SQL（最近批处理，sys.dm_exec_connections.most_recent_sql_handle）",
+    "sqlserver": "最近批处理 SQL（上下文参考）",
     "postgresql": "上一条 SQL（pg_stat_activity.query，会话非 active）",
     "oracle": "上一条 SQL（V$SESSION.PREV_SQL_ID）",
 }
@@ -1652,8 +1683,8 @@ def _wb_impact_order(visible: list[dict[str, Any]], root_ids: set[str],
     def key(index: int) -> tuple[int, float, int]:
         row = visible[index]
         sid = _session_id(row) or ""
-        if sid in root_ids:
-            return 0, -float(blocked_counts.get(sid, 0)), index
+        if blocked_counts.get(sid, 0):
+            return 0, -float(blocked_counts[sid]), index
         native = _first(row, "blocking_session_id", "blocking_pid", "blocking_sid")
         if sid in parents or native not in (None, "", 0, "0"):
             return 1, -(_wb_number(_first(row, "wait_ms", "wait_time_ms")) or 0.0), index
@@ -1675,7 +1706,7 @@ def _slow_workbench_sections(report: DiagnosticReport, details: dict[str, Any],
             session_rows.setdefault(sid, []).append(row)
     session_by_id = {sid: rows[0] for sid, rows in session_rows.items() if len(rows) == 1}
     requests_by_id: dict[str, list[dict[str, Any]]] = {}
-    for row in visible:
+    for row in requests:
         if (sid := _session_id(row)) is not None:
             requests_by_id.setdefault(sid, []).append(row)
     graph_value = details.get("blocking_graph")
@@ -1689,6 +1720,7 @@ def _slow_workbench_sections(report: DiagnosticReport, details: dict[str, Any],
     for parent, victims in children.items():
         for victim in victims:
             parents.setdefault(victim, []).append(parent)
+    unresolved = {str(sid) for sid in graph.get("unresolved", []) or []}
     complete, participants = _blocking_state(report, details)
     root_rows = {sid: row for row in _dict_rows(details.get("roots")) if (sid := _session_id(row)) is not None}
 
@@ -1702,7 +1734,7 @@ def _slow_workbench_sections(report: DiagnosticReport, details: dict[str, Any],
                 pending.extend(children.get(child, []))
         return seen
 
-    blocked_counts = {sid: len(descendants(sid)) for sid in root_ids}
+    blocked_counts = {sid: len(descendants(sid)) for sid in children}
     transactions = _dict_rows(details.get("transactions")) or _dict_rows(details.get("idle_transactions"))
     transactions_complete = _collector_complete(details, "transactions")
 
@@ -1723,6 +1755,41 @@ def _slow_workbench_sections(report: DiagnosticReport, details: dict[str, Any],
             return "、".join(parents[sid])
         native = _first(request or {}, "blocking_session_id", "blocking_pid", "blocking_sid")
         return str(native) if native not in (None, "", 0, "0") else "—"
+
+    def session_category(sid: str, status: Any) -> str:
+        if sid in parents:
+            if sid in unresolved:
+                return "被阻塞"
+            if sid in children:
+                return "中间阻塞"
+            return "直接等待者" if any(parent in root_ids for parent in parents[sid]) else "下游等待者"
+        current = requests_by_id.get(sid, [])
+        if engine == "sqlserver":
+            blockers = [row.get("blocking_session_id") for row in current]
+            if any(type(owner) is int and 0 < owner <= 32767 and str(owner) != sid for owner in blockers):
+                return "被阻塞"
+            if any(owner not in (None, "", 0, "0") for owner in blockers) or any(
+                str(row.get("wait_type") or "").upper().startswith("LCK_M_") for row in current
+            ):
+                return "未知"
+        if sid in unresolved:
+            return "未知"
+        if sid in root_ids:
+            return "根阻塞"
+        if current:
+            return "执行中"
+        if complete and sid in session_by_id and (engine != "sqlserver" or str(status).strip().casefold() == "sleeping"):
+            return "空闲"
+        return "未知"
+
+    def session_port(sid: str) -> str:
+        rows = session_rows.get(sid, [])
+        if len(rows) <= 1:
+            return _sqlserver_client_port(session_by_id.get(sid, {}))
+        statuses = {row.get("client_tcp_port_status") for row in rows}
+        if len(statuses) == 1 and not statuses & {None, "AVAILABLE"}:
+            return _sqlserver_client_port({"client_tcp_port_status": next(iter(statuses))})
+        return "无法唯一确认"
 
     def transaction_text(sid: str) -> str:
         rows = [row for row in transactions
@@ -1757,11 +1824,12 @@ def _slow_workbench_sections(report: DiagnosticReport, details: dict[str, Any],
             block = _sql_block({"sql_text": text, "session_id": sid}, policy)
             return _WB_PREVIOUS_SQL_SOURCE[engine], block.content if block else "未采集"
         if engine == "mysql" or (engine in {"sqlserver", "oracle"} and sid not in root_rows):
-            return "上一条 SQL", "待开发"
-        return "上一条 SQL", "未采集"
+            return ("最近批处理 SQL（上下文参考）" if engine == "sqlserver" else "上一条 SQL"), "待开发"
+        return ("最近批处理 SQL（上下文参考）" if engine == "sqlserver" else "上一条 SQL"), "未采集"
 
     ordered: list[str] = []
-    for sid in [*root_ids, *(child for root in root_ids for child in descendants(root)),
+    influential = sorted(children, key=lambda sid: (-blocked_counts[sid], sid))
+    for sid in [*influential, *root_ids, *(child for root in root_ids for child in descendants(root)),
                 *(sid for sid in parents if sid not in root_ids),
                 *(_session_id(row) for row in visible), *(_session_id(row) for row in sessions_list)]:
         if sid is not None and sid not in ordered:
@@ -1776,8 +1844,7 @@ def _slow_workbench_sections(report: DiagnosticReport, details: dict[str, Any],
         session = session_by_id.get(sid, {})
         status = (_first(request or {}, "status", "state", "session_status", "state_name") or
                   _first(session, "status", "state", "session_status", "state_name"))
-        category = ("根阻塞" if sid in root_ids else "被阻塞" if sid in parents else
-                    "执行中" if request is not None else "空闲")
+        category = session_category(sid, status)
         ip = pick(sid, request, "client_net_address", "client_addr", "client_ip")
         port = pick(sid, request, "client_port") if engine == "postgresql" else None
         client = (f"{_human(ip)}:{_human(port)}" if ip not in (None, "") and port not in (None, "") else
@@ -1798,17 +1865,18 @@ def _slow_workbench_sections(report: DiagnosticReport, details: dict[str, Any],
         values = {key: "未采集" if value == "—" and key in {"用户", "主机", "程序"} else value
                   for key, value in values.items()}
         list_rows.append((*values.values(), category))
-        states.append("blocked" if sid in participants and complete else
-                      "observed-blocking" if sid in participants else
-                      "clear" if complete else "partial")
+        states.append("blocked" if sid in participants and complete and category != "未知" else
+                      "observed-blocking" if sid in participants or category == "被阻塞" else
+                      "clear" if complete and category != "未知" else "partial")
         if request is not None:
             sql_source, sql_text = "当前 SQL", _wb_sql_excerpt(engine, request, policy, 240)
             if (anchor := anchors.get(id(request))) is not None:
                 detail_links.append((row_index, 14, anchor))
         else:
             sql_source, sql_text = previous_sql(sid)
-        port_text = (_human(port) if port not in (None, "") else "未采集") if engine == "postgresql" else \
-            "包含在客户端主机原值中" if engine == "mysql" else "待开发"
+        port_text = (session_port(sid) if engine == "sqlserver" else
+                     (_human(port) if port not in (None, "") else "未采集") if engine == "postgresql" else
+                     "包含在客户端主机原值中" if engine == "mysql" else "待开发")
         wait_resource = (request or {}).get("wait_resource")
         wait_ms = _wb_number(_first(request or {}, "wait_ms", "wait_time_ms")) if engine == "sqlserver" else None
         detail_rows.append((
@@ -1880,10 +1948,15 @@ def _slow_workbench_sections(report: DiagnosticReport, details: dict[str, Any],
         ]
         blocks: tuple[ReportCodeBlock, ...] = ()
         link = None
+        if engine == "sqlserver":
+            fields.append(("客户端源端口", session_port(sid)))
         if request is not None:
             fields.append(("当前 SQL", _wb_sql_excerpt(engine, request, policy, 160)))
             link = anchors.get(id(request))
         source, text = previous_sql(sid)
+        if engine == "sqlserver":
+            fields.append(("最近批处理来源", "sys.dm_exec_connections.most_recent_sql_handle；"
+                           "上下文参考，不等于获取锁的 SQL，不据此推断锁源头。"))
         if text in _WB_STATES:
             fields.append((source, text))
         else:
@@ -1893,8 +1966,13 @@ def _slow_workbench_sections(report: DiagnosticReport, details: dict[str, Any],
                                       summary="查看该会话的当前执行 SQL" if link else ""))
     victim_rows: list[tuple[str, ...]] = []
     victim_links: list[tuple[int, int, str]] = []
-    root_of = {victim: root for root, victims in victims_by_root.items() for victim in victims}
-    for sid in [victim for victims in victims_by_root.values() for victim in victims][:policy.max_blocked_requests]:
+    roots_by_victim: dict[str, set[str]] = {}
+    for candidate_root, victims in victims_by_root.items():
+        for victim in victims:
+            roots_by_victim.setdefault(victim, set()).add(candidate_root)
+    root_of = {victim: next(iter(roots)) if len(roots) == 1 else "UNKNOWN（多个候选根）"
+               for victim, roots in roots_by_victim.items()}
+    for sid in list(roots_by_victim)[:policy.max_blocked_requests]:
         request = request_for(sid)
         wait_ms = _wb_number(_first(request or {}, "wait_ms", "wait_time_ms")) if engine == "sqlserver" else None
         status = _first(request or {}, "status", "state") or _first(session_by_id.get(sid, {}), "status", "state")
@@ -1947,7 +2025,7 @@ def _slow_workbench_sections(report: DiagnosticReport, details: dict[str, Any],
         ("采样方式", "单次有界采集"), ("区间增量", "待开发"),
     ), detail_fields=(
         *resource_notes, ("并发", concurrency),
-        ("采样方式", "各采集器顺序执行，不是原子快照"), ("区间增量", "连续采样与资源增量见 Top SQL Delta 规划"),
+        ("采样方式", "各采集器顺序执行，不是原子快照"), ("区间增量", "连续采样与资源增量见 Top SQL 增量分析规划"),
     )))
     idle = _dict_rows(details.get("idle_transactions"))
     signals: dict[str, tuple[tuple[str, str, str], ...]] = {
@@ -1989,18 +2067,50 @@ def _slow_workbench_sections(report: DiagnosticReport, details: dict[str, Any],
         top_rows.append((str(rank), sid, display_slow_label(_human(first_category)),
                          f"阻塞 {blocked} 个会话" if type(blocked) is int and blocked > 0 else
                          f"已运行 {_duration_seconds(runtime)}" if runtime is not None else "—"))
-    if not top_rows:
-        for rank, sid in enumerate(shown[:3], 1):
-            request = request_for(sid)
-            elapsed = _wb_elapsed_ms(request) if request is not None else None
-            category = "根阻塞" if sid in root_ids else "被阻塞" if sid in parents else \
-                "执行中" if request is not None else "空闲"
-            top_rows.append((str(rank), sid, category,
-                             f"阻塞 {blocked_counts[sid]} 个会话" if blocked_counts.get(sid) else
-                             f"已运行 {_duration_ms(elapsed)}" if elapsed is not None else "—"))
+        # Enrich triage-selected candidates without adding or reordering sessions.
+        if sid in children:
+            top_rows[-1] = (str(rank), sid, "根阻塞" if sid in root_ids else "中间阻塞",
+                            f"直接阻塞 {len(set(children[sid]))} · 下游影响 {blocked_counts[sid]} 个会话"
+                            + ("（归因未知）" if graph.get("anomalies") else ""))
     sections.append(ReportSection("wb-top-impact", "业务影响 TOP 3", tables=(ReportTable(
         ("排序", "Session", "类型", "影响"), tuple(top_rows)),) if top_rows else ()))
     return sections
+
+
+def _native_plan_guidance(engine: str, row: dict[str, Any], sid: str,
+                          policy: HumanReportPolicy) -> str:
+    """Text only: no Adapter, connection or execution capability is accepted here."""
+    if engine == "sqlserver":
+        if not sid.isdigit() or not 0 < int(sid) <= 32767:
+            return "UNKNOWN：缺少可信会话身份，不能生成计划命令。"
+        return ("SELECT r.session_id, r.request_id, p.query_plan FROM sys.dm_exec_requests AS r "
+                "CROSS APPLY sys.dm_exec_query_plan(r.plan_handle) AS p "
+                f"WHERE r.session_id = {int(sid)}; "
+                "缓存编译计划；人工核对 request_id、plan_handle 和 query_hash，快照后会话可能变化。"
+                "权限：2022+ VIEW SERVER PERFORMANCE STATE；旧版 VIEW SERVER STATE。")
+    if engine == "oracle":
+        sql_id, child = row.get("sql_id"), row.get("child_number")
+        if not isinstance(sql_id, str) or not re.fullmatch(r"[0-9a-z]{13}", sql_id) or type(child) is not int or child < 0:
+            return "UNKNOWN：SQL_ID / CHILD_NUMBER 不完整，不能生成精确游标计划命令。"
+        return (f"SELECT * FROM TABLE(DBMS_XPLAN.DISPLAY_CURSOR('{sql_id}', {child}, 'TYPICAL')); "
+                "当前游标缓存计划，非实际执行统计；人工核对实例、容器及游标是否仍存在。"
+                "权限：DBMS_XPLAN 及所需 V$SQL_PLAN/V$SESSION/V$SQL/V$SQL_PLAN_STATISTICS_ALL 只读可见性，"
+                "缺少时由 DBA 评估，Toolkit 不授权。")
+    if engine not in {"mysql", "postgresql"}:
+        return "UNKNOWN：未支持的数据库类型。"
+    block = _sql_block(row, policy)
+    if block is None or "已截断" in block.title:
+        return "UNKNOWN：SQL 缺失或截断，不能生成完整计划命令。"
+    text = block.content.strip().rstrip(';').rstrip()
+    try:
+        check_sql(text, DatabaseType(engine))
+    except ValidationError:
+        return "UNKNOWN：SQL 未通过只读单语句检查，不能生成计划命令。"
+    if not re.match(r"(?is)^(SELECT|WITH)\b", text):
+        return "UNKNOWN：只为只读 SELECT/WITH 生成参考命令。"
+    prefix = "EXPLAIN FORMAT=JSON " if engine == "mysql" else "EXPLAIN (FORMAT JSON) "
+    return (prefix + text + "; 估算计划，非捕获执行的实际计划；不得添加 ANALYZE。"
+            "在原数据库人工核对版本、对象 SELECT 权限、参数和脱敏占位符；用户函数仍需人工审查。")
 
 
 def _slow_plan_status_section(report: DiagnosticReport, details: dict[str, Any],
@@ -2018,9 +2128,11 @@ def _slow_plan_status_section(report: DiagnosticReport, details: dict[str, Any],
             parents.setdefault(str(victim), []).append(str(parent))
     blocked_counts = {str(_session_id(row)): count for row in _dict_rows(details.get("roots"))
                       if type(count := _first(row, "blocked_session_count", "blocked_count")) is int}
+    for influence in _dict_rows(graph.get("influence")):
+        blocked_counts[str(influence["session_id"])] = influence["downstream_blocked_count"]
     top = _wb_impact_order(visible, root_ids, blocked_counts, parents)[:5]
     _, command, scope = _SLOW_PLAN_UNAVAILABLE.get(engine, ("", "", ""))
-    plan_state = "待开发" if command else "不支持"
+    plan_state = "未采集"
     rows: list[tuple[str, ...]] = []
     links: list[tuple[int, int, str]] = []
     for rank, request_index in enumerate(top, 1):
@@ -2043,18 +2155,20 @@ def _slow_plan_status_section(report: DiagnosticReport, details: dict[str, Any],
             access = (command.format(database_id=report.instance.id, session=sid)
                       if sid.isdigit() else "无法建立计划身份：会话 ID 未采集")
         else:
-            sql_identity = "不支持"
-            plan_identity = "不支持"
-            access = "不支持"
+            sql_identity = str(_first(row, "query_id", "digest", "sql_id") or "执行身份未采集")
+            plan_identity = "未采集"
+            access = "DBA 使用右侧原生命令人工获取估算计划"
         identity = f"{sid} / {_human(request_id)}" if request_id is not None else sid
         rows.append((str(rank), _wb_sql_excerpt(engine, row, policy), identity, sql_identity, plan_identity,
                      plan_state, plan_state,
-                     f"{access}（{scope}）" if scope and access.startswith("dba ") else access))
+                     f"{access}（{scope}）" if scope and access.startswith("dba ") else access,
+                     _native_plan_guidance(engine, row, sid, policy)))
         links.append((rank - 1, 1, f"#current-request-{index:03d}"))
     summary = (f"按影响排序的前 {len(rows)} 条当前 SQL（共 {len(requests)} 条）。"
-               "计划只按数据库原生标识与对应请求关联，不使用其他 SQL 的计划替代，不重新执行 SQL。")
+               "主报告不获取或解析计划，不执行以下命令；DBA 原生客户端人工核验版本、权限、SQL 身份和脱敏占位符。"
+               "计划文件独立分析，不修改本报告。SQL Server 独立计划解析能力保留。")
     table = ReportTable(("排序", "SQL 摘要", "Session / Request", "SQL 标识", "计划标识", "计划状态",
-                         "运行统计", "独立获取方式"), tuple(rows), cell_links=tuple(links))
+                         "运行统计", "独立获取方式", "原生命令（仅文本，人工审核执行）"), tuple(rows), cell_links=tuple(links))
     return ReportSection("plan-status", "当前 SQL 执行计划", summary=summary if rows else
                          "本次采样没有当前活动 SQL，不展示历史 SQL 的执行计划。",
                          tables=(table,) if rows else ())
@@ -2789,6 +2903,43 @@ def build_report_model(report: DiagnosticReport, incident: IncidentSummary,
     findings = _finding_section(report)
     if findings:
         sections.append(findings)
+    if report.scenario == "slow" and details.get("diagnostic_configuration"):
+        sections.append(ReportSection(
+            "diagnostic-configuration-reference", "诊断配置原始键（高级参考）",
+            summary="主要展示使用中文名称；原始键仅供高级诊断参考，不改变配置或数据。",
+            tables=(ReportTable(("配置名称", "原始配置键", "有效值及来源"), tuple(
+                (diagnostic_configuration_label(key), key,
+                 diagnostic_configuration_value(key, evidence["value"], str(evidence["source"])))
+                for key, evidence in details["diagnostic_configuration"].items())),),
+        ))
+    locks = details.get("lock_resources")
+    if report.scenario == "slow" and instance.db_type.value == "sqlserver" and isinstance(locks, dict):
+        resources = locks.get("resources", [])
+        shown = resources[:policy.max_wait_rows]
+        lock_rows = []
+        for resource in shown:
+            lock_native, lock_object = resource["resource"], resource["object"]
+            lock_entries = resource.get("requests", [])
+            lock_rows.append(tuple(_human(value) for value in (
+                resource["resource_id"], lock_native.get("database_name"), lock_object.get("schema_name"),
+                lock_object.get("object_name"), lock_object.get("index_name"), lock_object.get("partition_number"),
+                lock_native.get("type"),
+                "; ".join(f"{lock_entry.get('session_id')}:{lock_entry.get('mode')}:{lock_entry.get('status')}" for lock_entry in lock_entries),
+                ", ".join(str(lock_entry.get("session_id")) for lock_entry in lock_entries if lock_entry.get("role") in {"HOLDER", "CONVERTING"}),
+                ", ".join(str(lock_entry.get("session_id")) for lock_entry in lock_entries if lock_entry.get("role") in {"WAITER", "CONVERTING"}),
+                describe_raw(resource), resource.get("resolution"),
+                resource.get("resolution_reason") or describe_object(resource),
+            )))
+        sections.append(ReportSection(
+            "lock-resource-evidence", "锁资源与跨库对象解析",
+            summary=f"{display_label(str(locks.get('status')))}；共 {len(resources)} 个资源，显示 {len(shown)} 个，省略 {len(resources) - len(shown)} 个。",
+            fields=tuple((label, display_label(str(locks.get(key)))) for label, key in (
+                ("锁 DMV", "dmv_status"), ("原始行数", "raw_row_count"),
+                ("等待关联", "association_status"), ("对象解析", "object_resolution_status"))),
+            tables=(ReportTable(("资源", "数据库", "Schema", "对象", "索引", "分区", "类型",
+                                 "会话:模式:状态", "持锁会话", "等待会话", "原始资源", "解析状态", "说明"),
+                                tuple(lock_rows)),),
+        ))
     if report.scenario == "top-sql" and details.get("diagnostic_configuration"):
         sections.append(ReportSection(
             "diagnostic-configuration", "诊断配置",

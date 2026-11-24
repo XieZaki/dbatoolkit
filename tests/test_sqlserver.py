@@ -125,6 +125,7 @@ class FakeConnection:
             ],
             "server_info": [{"product_version": "16.0.1000.6", "edition": "Developer"}],
             "database_status": [{"database_name": "master", "state": "ONLINE"}],
+            "lock_resources": [],
             "active_sessions": [
                 {"session_id": 51, "status": "sleeping", "open_transaction_count": 1}
             ],
@@ -1154,14 +1155,19 @@ def test_interrupted_preflight_closes(adapter: SQLServerAdapter, driver: FakeDri
 
 
 def evaluate_active_request_text(batch: str | None, start: int | None,
-                                 end: int | None) -> tuple[Any, ...]:
+                                 end: int | None, *, max_chars: int | None = None) -> tuple[Any, ...]:
     """Exercise the Registry's byte expressions on SQLite blobs without a live DMV."""
     sql = (ROOT / "sql/sqlserver/active_requests.sql").read_text(encoding="utf-8")
     projection = sql[sql.index("CONVERT(nvarchar(max), SUBSTRING"):sql.index("FROM sys.dm_exec_requests")]
     stages = re.findall(r"CROSS APPLY \(\s*SELECT (.*?)\n\) AS (\w+)", sql, re.DOTALL)
     assert [alias for _, alias in stages] == ["source", "span", "limits"]
+    from dba.registry import bind_sql_text_limit
+
+    parameters: list[Any] = [batch, start, end]
 
     def sqlite_syntax(expression: str) -> str:
+        expression, bound = bind_sql_text_limit(expression, max_chars, "?", None)
+        parameters.extend(bound or ())
         for original, replacement in (
                 ("CONVERT(varbinary(max), ", "utf16("), ("CONVERT(nvarchar(max), ", "decode_utf16("),
                 ("CONVERT(bigint, ", "as_bigint(")):
@@ -1180,7 +1186,7 @@ def evaluate_active_request_text(batch: str | None, start: int | None,
             sources.append(alias)
         row = connection.execute(
             f"WITH {', '.join(ctes)} SELECT {sqlite_syntax(projection)} FROM {', '.join(sources)}",
-            (batch, start, end),
+            parameters,
         ).fetchone()
     assert isinstance(row, tuple)
     return row
@@ -1225,3 +1231,13 @@ def test_active_request_caps_batch_and_statement_without_splitting_surrogate() -
         None, "Current statement contains no text at the sampled offsets", 0)
     assert evaluate_active_request_text(None, 0, 40000) == (
         None, 0, None, "SQL text unavailable from sys.dm_exec_sql_text", 0)
+
+
+def test_configured_active_request_bound_keeps_utf16_and_native_offsets() -> None:
+    assert evaluate_active_request_text("前;中😀Z", 4, -1, max_chars=2) == (
+        "前;", 1, "中", None, 1)
+    assert evaluate_active_request_text("前;中😀Z", 4, -1, max_chars=3) == (
+        "前;中", 1, "中😀", None, 1)
+    assert evaluate_active_request_text("😀", 0, -1, max_chars=1) == ("", 1, "", None, 1)
+    assert evaluate_active_request_text(None, 0, -1, max_chars=1)[2:] == (
+        None, "SQL text unavailable from sys.dm_exec_sql_text", 0)

@@ -129,7 +129,30 @@ def blocking_graph(requests: list[dict[str, Any]]) -> dict[str, Any]:
                     "blockers": sorted(owners),
                 }
             )
+    normalized_children = {k: sorted(v) for k, v in children.items()}
+    root_descendants = {root: descendants(root, normalized_children) for root in roots}
+    influence: list[dict[str, Any]] = []
+    for node in sorted(nodes):
+        affected = descendants(node, normalized_children)
+        influence.append({
+            "session_id": node,
+            "direct_blocker_ids": sorted(parents.get(node, set())),
+            "root_blocker_ids": [root for root in roots if node in root_descendants[root]],
+            "waiter_relation": "UNKNOWN" if node in unresolved else
+                               "DIRECT" if any(root in parents.get(node, set()) for root in roots) else
+                               "DOWNSTREAM" if node in parents else "NONE",
+            "role": "UNKNOWN" if node in unresolved else
+                    "INTERMEDIATE_BLOCKER" if node in parents and node in children else
+                    "ROOT_BLOCKER" if node in children else "WAITER",
+            "direct_blocked_count": len(children.get(node, set())),
+            "downstream_blocked_count": len(affected),
+            "indirect_blocked_count": len(affected - children.get(node, set())),
+            "evidence_status": "UNKNOWN" if anomalies else "SAMPLED",
+        })
+    influence.sort(key=lambda row: (-row["downstream_blocked_count"], -row["direct_blocked_count"],
+                                    row["session_id"]))
     return {
+        "influence": influence,
         "roots": roots,
         "children": {k: sorted(v) for k, v in children.items()},
         "anomalies": anomalies,
@@ -199,6 +222,103 @@ def _attach_session_identity_to_normalized_requests(
             request["normalized"] = normalized
 
 
+def _attach_client_tcp_ports(
+    requests: list[dict[str, Any]],
+    sessions: list[dict[str, Any]],
+    connections_by_session: dict[int, list[dict[str, Any]]],
+    ambiguous_session_ids: set[int],
+    sample: CollectorResult | None,
+) -> None:
+    """Bind ports to the sampled physical connection behind each request or session."""
+    def attach(row: dict[str, Any], status: str, source: dict[str, Any] | None = None) -> None:
+        port = None
+        if source is not None:
+            transport = str(source.get("net_transport") or "").strip().casefold()
+            value = source.get("client_tcp_port")
+            if transport and transport != "tcp":
+                status = "NON_TCP"
+            elif "client_tcp_port" not in source:
+                status = "NOT_COLLECTED"
+            elif value is None:
+                status = "NOT_PROVIDED"
+            elif transport == "tcp" and type(value) is int and 0 < value <= 65535:
+                port, status = value, "AVAILABLE"
+            else:
+                status = "UNKNOWN"
+        row.update(client_tcp_port=port, client_tcp_port_status=status,
+                   client_tcp_port_connection_id=source.get("connection_id") if source else None)
+
+    if sample is None or not sample.success:
+        status = "NOT_COLLECTED"
+        if sample is not None:
+            category = (sample.database_error or {}).get("error_category")
+            status = {"QueryDenied": "PERMISSION_DENIED", "UnsupportedVersion": "VERSION_UNSUPPORTED"}.get(
+                sample.error_type or "", "TIMEOUT" if "Timeout" in (sample.error_type or "") else "FAILED")
+            if category in ("PERMISSION_DENIED", "TIMEOUT", "VERSION_UNSUPPORTED"):
+                status = str(category)
+        for row in (*requests, *sessions):
+            attach(row, status)
+        return
+
+    def key(value: Any) -> str:
+        return str(value).strip().casefold() if value is not None else ""
+
+    connections_by_id: dict[str, list[dict[str, Any]]] = {}
+    for rows in connections_by_session.values():
+        for connection in rows:
+            if identity := key(connection.get("connection_id")):
+                connections_by_id.setdefault(identity, []).append(connection)
+
+    missing = "TRUNCATED" if sample.truncated else "NO_MATCH"
+
+    def physical(connection_id: Any, sid: int) -> tuple[str, dict[str, Any] | None]:
+        matches = connections_by_id.get(key(connection_id), [])
+        if len(matches) > 1:
+            return "AMBIGUOUS", None
+        if not matches or matches[0].get("session_id") != sid:
+            return missing, None
+        connection = matches[0]
+        parent_id = key(connection.get("parent_connection_id"))
+        if not parent_id and key(connection.get("net_transport")) != "session":
+            return "UNKNOWN", connection
+        # MARS logical connections carry the request identity. Only the native
+        # parent link identifies the physical transport and its TCP port.
+        parents = connections_by_id.get(parent_id, [])
+        if len(parents) > 1:
+            return "AMBIGUOUS", None
+        if not parents or parents[0].get("parent_connection_id") or key(parents[0].get("net_transport")) == "session":
+            return missing, None
+        return "UNKNOWN", parents[0]
+
+    for request in requests:
+        sid = number(request.get("session_id"))
+        if "connection_id" in request and sid > 0:
+            attach(request, *physical(request["connection_id"], sid))
+        else:
+            attach(request, "NOT_COLLECTED" if "connection_id" not in request else "NO_MATCH")
+
+    for session in sessions:
+        sid = number(session.get("session_id"))
+        login_time = session.get("login_time")
+        matches = [
+            row for row in connections_by_session.get(sid, [])
+            if sid > 0 and (login_time is None or row.get("session_login_time") in (None, login_time))
+        ]
+        resolved = [physical(row.get("connection_id"), sid) for row in matches]
+        physical_sources = {key(source["connection_id"]): source for _, source in resolved if source is not None}
+        if (sid in ambiguous_session_ids or len(physical_sources) > 1 or
+                any(status == "AMBIGUOUS" for status, _ in resolved)):
+            attach(session, "AMBIGUOUS")
+        elif sample.truncated:
+            attach(session, "TRUNCATED")
+        elif resolved and all(source is not None for _, source in resolved):
+            attach(session, "UNKNOWN", next(iter(physical_sources.values())))
+        elif len(matches) > 1:
+            attach(session, "AMBIGUOUS")
+        else:
+            attach(session, "NO_MATCH")
+
+
 def build_slow_report(
     instance: DatabaseInstance,
     results: tuple[CollectorResult, ...],
@@ -227,8 +347,8 @@ def build_slow_report(
             )
         return [dict(row) for row in result.rows]
 
-    # Lock-object evidence is supplementary: it carries its own completeness and must not
-    # change the visibility of the existing blocking, transaction and root evidence.
+    # Keep the blocking graph independent; final quality also reports supplementary lock gaps.
+    lock_expected = LOCK_COLLECTOR in optional_collectors
     optional_collectors = tuple(name for name in optional_collectors if name != LOCK_COLLECTOR)
     requests, sessions = rows("active_requests"), rows("active_sessions")
     _attach_session_identity_to_normalized_requests(requests, sessions)
@@ -256,6 +376,8 @@ def build_slow_report(
     connection_map: dict[int, list[dict[str, Any]]] = {}
     for connection in connections:
         connection_map.setdefault(number(connection.get("session_id")), []).append(connection)
+    _attach_client_tcp_ports(requests, sessions, connection_map, ambiguous_session_ids, by_name.get("connections"))
+    session_port_status = {number(row.get("session_id")): row["client_tcp_port_status"] for row in sessions}
     for request in requests:
         session_id = number(request.get("session_id"))
         session = session_map.get(session_id, {})
@@ -340,7 +462,7 @@ def build_slow_report(
         "requests_in_blocking_graph": in_graph,
         "blocking_graph_complete": graph_complete,
     }
-    # Request pile-up fully explained by a complete blocking graph is blocking impact, not a separate finding.
+    # Blocking participation describes overlap, never suppresses the independent concurrency threshold.
     concurrency_from_blocking = (
         bool(blocked) and graph_complete and bool(requests) and in_graph == len(requests)
         and len(requests) >= settings.high_concurrency_threshold
@@ -422,6 +544,8 @@ def build_slow_report(
                     "host_name",
                     "program_name",
                     "client_net_address",
+                    "client_tcp_port",
+                    "client_tcp_port_connection_id",
                     "database_name",
                     "open_transaction_count",
                     "login_time",
@@ -429,6 +553,7 @@ def build_slow_report(
                     "last_request_end_time",
                 )
             },
+            "client_tcp_port_status": session_port_status.get(sid, "NOT_COLLECTED"),
             "current_sql": [r.get("sql_text") for r in active if r.get("sql_text")],
             "last_sql": last,
             "connections": sources,
@@ -549,7 +674,7 @@ def build_slow_report(
                 "核对业务预期耗时、当前等待及阻塞证据；耗时本身不证明 CPU/IO 根因。",
             )
         )
-    if len(requests) >= settings.high_concurrency_threshold and not concurrency_from_blocking:
+    if len(requests) >= settings.high_concurrency_threshold:
         concurrency_evidence: dict[str, Any] = {
             "active_requests": len(requests),
             "threshold": settings.high_concurrency_threshold,
@@ -578,6 +703,11 @@ def build_slow_report(
     incomplete, visibility = collection_completeness(results, required_collectors, optional_collectors)
     if visibility == "PARTIAL":
         quality.append("Optional evidence is unavailable or truncated; visibility is partial.")
+    if (lock_result is not None or lock_expected) and not lock_evidence["complete"]:
+        incomplete, visibility = True, "PARTIAL"
+        quality.append("锁资源证据不完整：DMV=" + str(lock_evidence["dmv_status"])
+                       + "，等待关联=" + str(lock_evidence["association_status"])
+                       + "，对象解析=" + str(lock_evidence["object_resolution_status"]))
     if unverified_waitfor:
         incomplete, visibility = True, "PARTIAL"
         quality.append("WAITFOR 已观测到，但阻塞或事务证据不足，无法确认该会话没有伴随异常。")

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import time
+import xml.etree.ElementTree as ET
 from collections.abc import Sequence
 from datetime import date, datetime, timezone
 from decimal import Decimal
@@ -23,7 +24,7 @@ from dba.errors import (
 )
 from dba.inventory import ValidationError
 from dba.logging import SENSITIVE, configure_logging, redact
-from dba.registry import SqlScript, SqlScriptRegistry, fetch_bounded_rows
+from dba.registry import SqlScript, SqlScriptRegistry, bind_sql_text_limit, fetch_bounded_rows
 from dba.settings import SQLServerSettings
 from dba.sql_timeout import SqlDeadline, SqlDeadlineExpired
 
@@ -320,6 +321,8 @@ class SQLServerAdapter(Adapter):
         is_plan = script.metadata.name in {"plan_request", "plan_cached"}
         is_top_sql = script.metadata.name == "top_sql"
         is_active_sql = script.metadata.name == "active_sql"
+        if script.metadata.name == "lock_metadata":
+            raise ToolkitError("InvalidParameters", "Lock metadata requires the controlled database/ID binding.")
         if (is_plan != (plan_parameters is not None)
                 or is_top_sql != (top_sql_parameters is not None)
                 or is_active_sql != (active_sql_top_n is not None)
@@ -350,8 +353,30 @@ class SQLServerAdapter(Adapter):
         )
         return self._run(script, parameters)
 
+    def execute_lock_metadata(
+        self, script: SqlScript, *, database_id: int, database_name: str,
+        resources: tuple[tuple[str, int], ...],
+    ) -> CollectorResult:
+        """Only the fixed reviewed catalog template may receive a quoted identifier."""
+        if not self._ready:
+            raise ToolkitError("PreflightRequired", "Connection preflight required.")
+        if (not isinstance(script, SqlScript) or script.metadata.name != "lock_metadata"
+                or type(database_id) is not int or not 1 <= database_id <= 32767
+                or not isinstance(database_name, str) or not 1 <= len(database_name) <= 128
+                or "\x00" in database_name or not 1 <= len(resources) <= 256
+                or any(kind not in {"KEY", "PAGE", "RID", "HOBT", "OIB", "OBJECT", "ALLOCATION_UNIT"}
+                       or type(entity) is not int or not 1 <= entity <= 9223372036854775807
+                       for kind, entity in resources)):
+            raise ToolkitError("InvalidParameters", "Invalid lock catalog database or resource IDs.")
+        payload = ET.Element("resources")
+        for kind, entity in sorted(set(resources)):
+            ET.SubElement(payload, "resource", type=kind, id=str(entity))
+        return self._run(script, (ET.tostring(payload, encoding="unicode"), database_name,
+                                  database_name, database_id), lock_database=database_name)
+
     def _run(
-        self, script: SqlScript, parameters: tuple[Any, ...] | None = None
+        self, script: SqlScript, parameters: tuple[Any, ...] | None = None,
+        *, lock_database: str | None = None,
     ) -> CollectorResult:
         """Private execution path shared only with the fixed preflight probes."""
         started_at = datetime.now(timezone.utc)
@@ -369,6 +394,14 @@ class SQLServerAdapter(Adapter):
             self.registry.authorize(script, DatabaseType.SQLSERVER)
             authorized = True
             script_name = script.metadata.name
+            execution_text = script.text
+            if lock_database is not None:
+                if script_name != "lock_metadata" or "[__LOCK_DATABASE__]" not in execution_text:
+                    raise ToolkitError("RegistryRejected", "Unexpected catalog template.")
+                # Equivalent to QUOTENAME: only a single identifier is substituted.
+                # Resource values and the database name/ID identity check remain bound parameters.
+                execution_text = execution_text.replace(
+                    "[__LOCK_DATABASE__]", "[" + lock_database.replace("]", "]]") + "]")
             if self._connection is None:
                 raise ToolkitError("NotConnected", "Connection is closed.")
             deadline = SqlDeadline.start(
@@ -378,10 +411,13 @@ class SQLServerAdapter(Adapter):
             self._connection.timeout = deadline.timeout_seconds
             cursor = self._connection.cursor()
             deadline.require_remaining("Execute")
-            if parameters is None:
-                cursor.execute(script.text)
+            execution_text, execution_parameters = bind_sql_text_limit(
+                execution_text, self.settings.max_sql_text_chars, "?", parameters,
+            )
+            if execution_parameters is None:
+                cursor.execute(execution_text)
             else:
-                cursor.execute(script.text, *parameters)
+                cursor.execute(execution_text, *execution_parameters)
             deadline.require_remaining("Execute")
             if cursor.description is None:
                 raise ToolkitError("InvalidResult", "Read-only script returned no rowset.")
@@ -461,6 +497,9 @@ class SQLServerAdapter(Adapter):
                         "max_result_bytes": script.metadata.max_result_bytes,
                     }
                 )
+                if lock_database is not None:
+                    details["rendered_sql_sha256"] = hashlib.sha256(execution_text.encode("utf-8")).hexdigest()
+                    details["resource_database_id"] = parameters[-1] if parameters else None
             self._audit(script_name, started, error, details)
         return CollectorResult(
             self.instance.id,
