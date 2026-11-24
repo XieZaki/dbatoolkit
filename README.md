@@ -253,3 +253,5 @@ Oracle 监控授权按数据库版本和使用功能见 [Database Permissions](d
 
 V0.7 与 2026-10-15 Oracle Free 23.0.0.0.0 记录保留其历史代码和环境范围，不覆盖当前 HEAD 结果。2026-10-20 当前 HEAD 在 Oracle Free 26ai 完成 P0.2 指定阻塞链、事务身份/XID、SQL 上下文及安全 ReferenceCommand 的真实验收；四库代表性回归为 `PARTIAL`，因为 Slow/Disk 可选视图权限不足。Oracle 11gR2+ 仍是产品目标，11gR2 实机兼容性未验证。历史记录见 [V0.7 验证](docs/VERIFICATION_V0_7.md) 和 [V0.7.1 验证](docs/VERIFICATION_V0_7_1.md)。
 
+
+验收证据的目录定位、清单校验、保留与迁移规则见[验收证据归档指南](docs/EVIDENCE_ARCHIVE.md)。

@@ -3650,3 +3650,1901 @@ All listed results are offline evidence, not a new real-database acceptance.
 The fetch before submission confirmed origin/main still at af2d858 with zero
 ahead/behind. Git publication outcome is reported in the final handoff rather
 than inferred from a prepared commit.
+
+
+## 123. SQL Server Scenario A Chinese status-count verifier and archive replay — 2026-11-18
+
+Task: V091-P5-WORKBENCH-001, retained IN_PROGRESS. Baseline HEAD: 6c93f05.
+The user supplied the WINDOWS_LOCAL_REAL_E2E capture
+reports/slow-sqlserver-e2e-d53aab8974ef4cb6b16c5fcd22c0847f/.
+This turn performed ISOLATED_OFFLINE_TEST replay of those real artifacts;
+no new connection, credentials lookup, SQL or load test was executed.
+
+The capture has COMPLETE collection, 81 active requests, Q2_ORDER_JOIN=8,
+Q3_DETAIL_SELF_JOIN=11 and Q4_CUSTOMER_AGG=62. JSON retains native status
+codes/counts. HTML has Chinese display labels: RUNNABLE / 可运行 = 68,
+RUNNING / 运行中 = 13, SUSPENDED / 挂起 = 0, UNKNOWN / 状态未知 = 0.
+The old verifier searched for English labels in HTML and rejected a consistent
+report. No Collector, Adapter, Presenter, Registry or configuration defect
+was found or changed.
+
+The embedded Python verifier now scopes parsing to the unique concurrency
+section, counts native request statuses using the existing normalization
+contract, verifies any stored JSON status tally against the request rows,
+and checks exact numeric counts using the existing Chinese display labels.
+Zero counts, unknown statuses and optional sleeping/background counts remain
+explicit. Missing/duplicate regions or summaries, missing status entries and
+count mismatches fail. English raw codes in JSON are not rewritten.
+
+The PowerShell entry now supports -ReplayDirectory with -Scenario A. Replay
+requires existing A.json/A.html and rejects Inventory/Settings/PreflightOnly
+combinations before any asset or credential lookup. Live collection retains
+its original environment, credential, account and version gates and requires
+Inventory. Replay executes the same completeness, per-Collector, SQL text/order/
+truncation, template, native grouping, representative, CPU/logical-read sum and
+per-group runnable assertions. It returns an offline PASSED object and never
+writes verification.json or any source report. This does not retroactively
+create a live preflight or workload cleanup transcript.
+
+Windows PowerShell Desktop complete archive replay exited 0: PASSED,
+81 requests, Running=13, Runnable=68, COMPLETE, BEST_EFFORT, VisibleSqlParity=PASS.
+Collector counts: active_requests=81, active_sessions=102, transactions=0,
+connections=102. All original Scenario A checks passed. The first sandbox
+invocation failed AuthorizationManager before execution; the authorized host
+retry passed. No execution policy or security check was changed.
+
+Original artifacts remained byte-for-byte unchanged, with no added files:
+
+- A.json SHA-256: 9d7bbb696e3ef29981b4bcff2f9f18d348f370724fc89f710e98d5fbbec68ed1
+- A.html SHA-256: ad2ca342b007da0d42f3f47d63d5d2a3a35bd892207db2099b57bafaa5ea07d7
+
+Targeted offline tests: python -m pytest tests/test_sqlserver_slow_snapshot.py
+tests/test_slow_report_json_html_parity.py tests/test_slow.py -q --tb=short
+--basetemp=.tmp/sqlserver-a-regression -o cache_dir=.tmp/sqlserver-a-regression-cache:
+exit 0, 179 passed in 4.12 s. Comparator coverage grows from 13 to 27 cases,
+including zero/nonzero/mismatched status counts, malformed regions, stored
+JSON discrepancies, and a Desktop subprocess replay that proves source files
+are unchanged and conflicting Inventory input is rejected.
+
+Ruff check dba tests scripts: exit 0. Strict MyPy using the established
+dba plus seven acceptance entry modules: exit 0, 88 sources, no issues.
+dba validate: exit 0, 4 asset definitions / 119 SQL scripts, no connections.
+Desktop ParseFile on the changed PowerShell script: exit 0, zero syntax errors.
+Full regression and final preservation/diff results are recorded below.
+
+Final full offline regression: python -m pytest -q --tb=short
+--basetemp=.tmp/sqlserver-a-full -o cache_dir=.tmp/sqlserver-a-full-cache
+with DBA_TOOLKIT_SYSTEM_TESTS=0 on the authorized Windows host: exit 0,
+2157 passed, 3 skipped, 0 failed in 128.44 s. This adds 14 comparator/replay
+regressions to the prior 2143-pass baseline; the same three skips remain.
+No prior Windows DACL failure recurred. Logs and independent replay output:
+.tmp/sqlserver-a-status-fix/targeted.log, full.log and replay-result.json.
+Final git diff --check passed. Original archive hashes and its two-file
+listing were rechecked after the complete replay, with no changes. Formal
+Adapter, Collector, Presenter and status-normalizer files remain unchanged.
+Only the verifier, its regression test and the four existing tracking documents
+were modified; the existing untracked reference inputs remain untouched.
+HEAD stays 6c93f053a1729cfa63f0cd208b9a00bedb4c4a18; index remains empty.
+No commit, push, database connection or pressure run occurred.
+
+
+## 124. SQL Server instance locks and resource-database resolution — 2026-11-19
+
+Task: V091-P5-LOCK-OBJECT-SQLSERVER-001 under V091-P5-WORKBENCH-001.
+The user approved master-connected instance diagnosis with per-resource-database
+resolution. This supersedes the historical connection-database-only boundary in
+section 83; it does not erase that earlier acceptance. The lock child remains
+E2E_PENDING and P5 remains IN_PROGRESS pending the full matrix and human review.
+
+### Root cause, proven separately from the enrichment limitation
+
+The previous SQL used a second sys.dm_tran_locks read and required equality of
+resource_lock_partition for each pending/held pair. In a controlled live KEY
+wait, both rows returned SQL NULL for that column (Python NoneType). SQL equality
+of those NULL values does not match. The exact committed query returned zero
+rows while the same holder continued owning its lock. Changing only partition
+equality to a NULL-safe comparison returned two rows; changing only description
+equality still returned zero. Raw columns and controls are in
+previous_query_predicate_controls.json and native_lock_control.json in the
+second successful run below. This reproduces the zero-row mechanism without
+assuming it was merely a serial-timing failure.
+
+A separate defect restricted catalog joins by resource_database_id=DB_ID(), so
+a master connection could not resolve the business database's HoBT/partition.
+The final Slow completeness calculation also intentionally excluded lock-object
+gaps. It could therefore present COMPLETE while native lock waits had no lock
+association or object resolution. These are independent defects. The user's
+approximately 100-request / root-55 observation is supplied historical evidence;
+the new controlled root/victim identities below belong to separate live runs.
+
+### Implemented bounded path and failure behavior
+
+lock_resources.sql now reads instance lock rows for lock-waiting requests and
+their blockers, keeping GRANT, WAIT and CONVERT rows and native task address
+linkage. It does not depend on the nullable pending-resource self-comparison.
+It is still a bounded sequential snapshot, never an atomicity guarantee.
+
+The collector groups native database IDs/names and resource type/entity pairs.
+A separate reviewed READ_ONLY lock_metadata SQL/YAML template reads that
+database's sys.partitions/allocation_units/objects/schemas/indexes. Only its fixed
+identifier marker is rendered by the Adapter with bracket escaping equivalent
+to QUOTENAME; every resource remains an XML-bound value and DB_ID(name)=ID is
+checked in the query. Registry issuance, digest/review checks, row/byte limits,
+version safety and the original Execute/Fetch Deadline remain in force. Neither
+Registry nor the general SQL checker was loosened. No USE or arbitrary SQL path
+is exposed. The original/template and rendered SQL hashes plus resource DB ID
+are audited without recording credentials or payloads. Inventory stays master.
+
+Each module enriches at most 8 encountered databases and 256 unique resource
+pairs per database. Larger inputs retain raw rows and explicit NOT_EXECUTED_LIMIT;
+no completeness is claimed. Raw SQL retains its 10 s / 2000-row bounds; catalog
+SQL has 5 s / 2000-row bounds, additionally constrained by global/connection
+limits and normal byte caps. These are per-SQL budgets, not an unbounded module.
+No query is issued separately for each lock row.
+
+KEY/HOBT and available PAGE/RID/OIB HoBT values join the resource database's
+partition. OBJECT uses object_id. Allocation types 1/3 use a rowstore HoBT, type 2
+uses partition_id. Missing optional PAGE/RID HoBTs, unsupported allocation paths
+(including unmatched columnstore delta-store identities), metadata invisibility,
+missing names, ID/name changes, duplicate candidates, and query/Registry errors
+remain unresolved with raw IDs and causes. No table/index is inferred from SQL
+text or a session's current database. Compatibility uses catalog/XML constructs
+available in the declared 2008 R2–2022 families, but only 2022 was run live.
+
+Per-database metadata failure preserves the raw DMV result and other databases.
+A failed transport is discarded; continuation uses adapter.connect with full
+Preflight, without replaying the failed database query. Structured sanitized
+database errors stay attached to the affected resources. Overall lock evidence
+now distinguishes DMV acquisition, raw row count, wait association, native task
+address matches and object resolution. A real lock wait with no matched row is
+PARTIAL; no blocking plus a valid empty sample remains COMPLETE. Incomplete lock
+evidence makes the final Slow report PARTIAL while retaining the blocking graph
+and all earlier samples. HTML adds a bounded lock table with database/schema/
+object/index/partition, resource/mode/status, holder/waiter IDs, raw ID and cause.
+JSON, HTML and root display use the same evidence.
+
+### WINDOWS_LOCAL_REAL_E2E — two independent successful dual-session runs
+
+Reports, all new and preserved:
+
+- reports/sqlserver-lock-crossdb-20261119-201849-238690/
+- reports/sqlserver-lock-crossdb-20261119-202049-145077/
+
+Windows PowerShell Desktop and project Windows Python were checked before
+connecting. Only config/inventory/sqlserver/test.sqlserver.yaml / sqlserver2022
+was selected: 127.0.0.1:1433, environment=test, master, SQL Server 16.0.4305.5.
+Credential Session was UNLOCKED, normal auto CredentialResolver was used, and
+monitor Preflight classified NON_PRIVILEGED. A separate readonly permission
+probe of the approved AdventureWorks2022 database confirmed database_user
+dba_monitor, CONNECT=1 and VIEW DEFINITION=1. No permission was added.
+
+The workload reused the existing run_sqlserver_blocking FIXTURE and transaction
+lifecycle: sa, two sessions, Production.ProductCategory, 25-second holder and
+owner ROLLBACK. The Toolkit capture used dba_monitor through the unmodified
+master Inventory. It did not borrow sa credentials. The actual database mapping
+was queried: ID 5=AdventureWorks2022, object_id=402100473, KEY HoBT=
+72057594050052096, index_id=1, PK_ProductCategory_ProductCategoryID, partition=1.
+These values were independently checked against the monitor-visible catalog;
+the different object ID in offline synthetic fixtures was not used as live truth.
+
+Both new captures returned exit 0 / COMPLETE with 8 raw lock rows grouped into
+6 resources; the exact shared KEY showed holder session 57 with X/GRANT and
+waiter 58 with X/WAIT, direct_blockers=[57], blocker_holds_resource=true. Session
+IDs were reused between runs but login_time identities were separately captured;
+no cross-run SID-only matching was used. Each capture recorded one waiting-task
+match with equal lock_owner_address/resource_address; each report retains its
+own native address values.
+
+The current Scenario C archived comparator passed all existing checks in both
+runs, including graph/root/WAITFOR/waiter and SQL-text same-capture parity.
+An additional offline HTMLParser check compared every one of the 6 lock-table
+rows to its source JSON: exact resource ID/raw identity, database/schema/object,
+index/partition, holder/waiter identities and native mode/status. Results are
+lock_table_parity.json in each report, marked ISOLATED_OFFLINE_TEST over real
+artifacts rather than a new capture.
+
+Both workload processes exited 0 naturally. Independent cleanup found zero
+remaining matching workload sessions and zero locks for those recorded session
+IDs. Each owner's transaction context rolled back before closing. No KILL,
+CANCEL, grant/revoke, schema/object creation, Inventory or runtime change occurred.
+
+Failed attempts also retained:
+reports/sqlserver-lock-crossdb-20261119-201721-334134/ and
+reports/sqlserver-lock-crossdb-20261119-201823-486745/. Permission preflight passed
+but the workload exited before a stable wait. Safe exception capture identified
+UnicodeEncodeError: the host child stream used cp950 and could not print the
+fixture's Chinese status line. The existing transaction context rolled back on
+exit. Only the acceptance child process was given UTF-8 output encoding; no
+product encoding or safety rule changed. An earlier local orchestrator import
+error occurred before any connection and was corrected in the ignored wrapper.
+
+### Offline verification and remaining scope
+
+Initial full ISOLATED_OFFLINE_TEST: 2172 passed / 3 skipped / 0 failed in 122.72 s;
+targeted suites passed before live execution. Additional Registry/error isolation
+and NULL-predicate regressions were then added; the final results follow below.
+Ruff passed; Strict MyPy passed for 89 sources (dba plus the established seven
+acceptance entry modules); validate passed 4 asset definitions / 120 SQL scripts.
+
+Live evidence covers one resource database from master, not simultaneous
+blocking in several databases. Multi-database isolation, the same HoBT value
+in two databases, catalog invisibility/rebound/ambiguity, allocation mappings,
+CONVERT, raw NULLs, missing rows and reconnect/full Preflight have Fake Driver
+coverage only. Multi-database live blocking, PAGE/RID/HOBT/ALLOCATION_UNIT
+nonempty live cases, live permission-denial isolation, older SQL Server versions
+and the rest of P5 remain NOT_EXECUTED or E2E_PENDING. Do not mark them VERIFIED.
+
+Final quality gates in this turn (ISOLATED_OFFLINE_TEST, no database access
+inside pytest):
+
+- python -m pytest tests/test_sqlserver_cross_database_locks.py
+  tests/test_sqlserver_lock_resources.py -q --tb=short
+  --basetemp=.tmp/locks-last-targeted -o cache_dir=.tmp/locks-last-cache:
+  exit 0, 61 passed in 1.01 s. The earlier combined lock/Slow selection passed
+  172 tests before the last six isolation/NULL regressions were added.
+- Final full pytest, DBA_TOOLKIT_SYSTEM_TESTS=0, -q --tb=short
+  --basetemp=.tmp/locks-final-full -o cache_dir=.tmp/locks-final-cache:
+  exit 0, 2178 passed / 3 skipped / 0 failed in 113.63 s. No Windows credential
+  DACL failures occurred. Local log .tmp/locks-final-full.log.
+- ruff check dba tests scripts: exit 0.
+- Strict MyPy with the existing dba plus seven acceptance entry modules:
+  exit 0, 89 sources, no issues.
+- dba validate: exit 0, 4 asset definitions / 120 SQL scripts; local validation
+  only, not a connection test.
+- git diff --check: exit 0; staged area empty and HEAD unchanged at 6c93f05.
+
+The master-declared families pass Registry/profile/static validation; no
+2008 R2/2012/2014/2016/2017/2019 real-server compatibility is claimed.
+Production Adapter/resource limits and credential/read-only checks were not
+relaxed. The generic Fake SQL Server driver now supplies a valid empty raw
+lock result by default: earlier unrelated CLI tests had silently relied on an
+unconfigured optional query failing without affecting completeness. Dedicated
+error tests remain, and explicit failure now correctly produces PARTIAL.
+
+Before editing, all 20 existing dirty/untracked paths and the existing diff
+were recorded in memory. Every original non-document source/test/reference
+path remained identical by SHA-256; the prior A comparator and its tests were
+not touched. All 26 existing permission SQL blocks were compared and preserved
+exactly, while their descriptive scope was updated for the approved master
+instance design. The entire prior Acceptance content was reconstructed from
+HEAD plus the original diff and compared line-for-line: 3728 existing lines
+retained, with no content difference. Only authorized status/hand-off prose
+was updated in overlapping Progress/Backlog/TODO. No other database Adapter,
+Registry/security implementation, Inventory or runtime configuration changed.
+No commit/push was performed; existing local reports and reference bundles stay
+local. The small ignored acceptance wrappers reuse the existing workload and
+normal CredentialResolver; they are not new product runtime capabilities.
+
+Vendor references: [native lock fields and waiting-task address association](https://learn.microsoft.com/en-us/sql/relational-databases/system-dynamic-management-views/sys-dm-tran-locks-transact-sql?view=sql-server-ver16) and [allocation-unit container semantics](https://learn.microsoft.com/en-us/sql/relational-databases/system-catalog-views/sys-allocation-units-transact-sql?view=sql-server-ver16). Native PAGE/RID HoBTs can be unavailable; unavailable or unsupported mappings remain raw/unresolved.
+
+
+## 125. SQL Server simultaneous two-database blocking — 2026-11-19
+
+Task: V091-P5-LOCK-OBJECT-SQLSERVER-001 under V091-P5-WORKBENCH-001.
+This turn accepts only the simultaneous multi-database blocking evidence cell.
+The cell is VERIFIED by the measurements below; the child remains E2E_PENDING
+for its remaining matrix and the parent remains IN_PROGRESS. No user closure,
+other-resource live verification or old-version verification is implied.
+
+### WINDOWS_LOCAL_REAL_E2E preflight and fixture review
+
+Windows PowerShell Desktop and the project Windows .venv Python were verified.
+Only config/inventory/sqlserver/test.sqlserver.yaml / sqlserver2022 was used: an
+enabled environment=test asset at 127.0.0.1:1433, database master, SQL Server
+16.0.4305.5. The ordinary auto CredentialResolver supplied the existing
+dba_monitor credential; no password/alias was written to artifacts.
+The existing local_config loading path supplied sa only to the workload
+processes; the file was not imported, copied or modified.
+
+Readonly preflight report:
+reports/sqlserver-multidb-preflight-20261119-204820-133029/summary.json
+
+The actual mapping was AdventureWorks2022=5 and AdventureWorksDW2022=6, both
+ONLINE and writable. Independent monitor-context probes in each approved
+database confirmed database_user=dba_monitor, CONNECT=1 and VIEW DEFINITION=1.
+The later workload gate also confirmed no db_owner/db_datawriter membership in
+either database. No grant, account creation or permission repair was needed.
+These separate permission probes do not change the product Inventory or its
+master connection context.
+
+The existing BlockingFixture, _run and _transaction lifecycle were reused in
+two bounded child processes (2 sessions each, 35-second hold). The original
+AdventureWorks2022 fixture locks Production.ProductCategory. For the expressly
+approved DW database, only the acceptance fixture's in-memory database/table/
+fixed SQL were selected: dbo.DimDate, sample MIN(DateKey), then UPDATE DateKey =
+DateKey WHERE DateKey = ?. The column was verified to exist, be int, nonnullable
+and not identity. It is a single-row same-value lab update, not a new load
+framework or product SQL. Every actor confirmed the actual SUSER_SNAME=sa and
+DB_NAME before fixture work. APP tags distinguished AW/DW and holder/waiter.
+Existing owner-finally ROLLBACK/close behavior remained intact. Child stdout
+used UTF-8 to avoid the previously diagnosed cp950 issue.
+
+### One Slow capture with both blocking pairs present
+
+Report directory:
+reports/sqlserver-multidb-blocking-20261119-205136-413460/
+
+An independent monitor observed both LCK_M waits in one bounded DMV read before
+collecting; all four session IDs/login times and sa identities were captured.
+The one and only diagnostic command was dba diagnose sqlserver2022 slow with
+the same Inventory, --quiet, --report slow.html and --json-report slow.json.
+slow_invocations=1, exit_code=0, report.instance.database=master.
+
+The same report contains two blocking roots, [57,58], and two blocked requests:
+
+- AdventureWorks2022 (database_id=5): holder 58, waiter 59, resource LR-002.
+  Production.ProductCategory, object_id=402100473,
+  HoBT=72057594050052096, index_id=1,
+  PK_ProductCategory_ProductCategoryID, partition_number=1.
+  Independent catalog partition_id=72057594050052096.
+- AdventureWorksDW2022 (database_id=6): holder 57, waiter 60, resource LR-006.
+  dbo.DimDate, object_id=1045578763, HoBT=72057594045399040,
+  index_id=1, PK_DimDate_DateKey, partition_number=1.
+  Independent catalog partition_id=72057594045399040.
+
+For each pair, the raw resource database ID matches the actual database map;
+the HoBT is independently matched to exactly one catalog partition; Object ID,
+Index ID, schema/table/index names and partition number match that same row.
+The exact waiter identifies only its own holder in direct_blockers, with
+blocker_holds_resource=true. Neither database's metadata was reused for the
+other. Raw mode/status and holder/waiter roles are retained.
+
+Partition-ID provenance is explicit: the unchanged product schema publishes
+partition_number, not a separate partition_id field. The actual 64-bit
+partition_id values above were independently collected and verified by the
+unique database/HoBT plus Object/Index/partition-number relationship, and saved
+in catalog_truth.json and two_database_identity_checks.json. The latter records
+partition_id_in_product=false. Do not describe those values as direct JSON or
+HTML product fields, or confuse the number 1 with a partition ID. No product
+field was added merely for this acceptance.
+
+The raw lock collector returned 26 rows grouped into 18 resources. DMV status,
+wait association and object resolution were COMPLETE, with 2 native task-address
+matches and no unmatched lock waits; overall report completeness was COMPLETE.
+No Collector, Adapter, Registry, Presenter, formal SQL or configuration was
+modified in this turn.
+
+### Same-capture JSON/HTML checks and cleanup
+
+The existing embedded pair verifier passed on slow.json / slow.html from that
+one capture. A bounded HTMLParser additionally compared all 18 lock-table rows
+to the same JSON: resource identity/raw IDs, database/schema/object/index,
+partition number, holder/waiter IDs, and native mode/status.
+json_html_parity.json records PASS and all 18 rows checked. This comparison is
+ISOLATED_OFFLINE_TEST over WINDOWS_LOCAL_REAL_E2E artifacts, not another capture.
+
+Both workload processes naturally exited 0 after their owners rolled back and
+closed. A fresh independent readonly check found sessions=[], transactions=[]
+and locks=[] for the recorded four workload identities. cleanup.json records
+PASS and exit codes [0,0]. No KILL, explicit cancel, GRANT/REVOKE, database/object
+creation, production change, Inventory change or runtime change occurred.
+Raw reports and workload logs were preserved in the new directory.
+
+### Current offline gates and historical evidence boundary
+
+- Related pytest: tests/test_sqlserver_cross_database_locks.py,
+  tests/test_sqlserver_lock_resources.py, tests/test_sqlserver.py,
+  tests/test_slow_report_json_html_parity.py and
+  tests/test_sqlserver_slow_snapshot.py, -q --tb=short, host basetemp
+  .tmp/multidb-host-targeted and cache .tmp/multidb-host-cache:
+  exit 0, 234 passed in 7.23 s. Log .tmp/multidb-host-targeted.log.
+- The initial isolated run had 233 passed and one failure in
+  test_archive_replay_does_not_write_reports_or_access_credentials because
+  AuthorizationManager refused the Desktop subprocess. The same tests passed
+  on the authorized Windows host; no assertion or execution policy was changed.
+- Ruff check dba tests scripts: exit 0. Strict MyPy using dba plus the established
+  seven acceptance entry modules: exit 0, 89 sources. dba validate: exit 0,
+  4 asset definitions / 120 SQL scripts, without database access.
+- Acceptance section 124's full 2178-pass / 3-skip run remains historical
+  evidence for the unchanged product code. Full pytest was not rerun in this
+  acceptance-only turn and is not relabeled as a new result.
+
+The preflight and live wrappers are ignored local acceptance artifacts under
+.tmp, reuse the existing framework and contain no literal credentials. No new
+product test framework, driver behavior or permissions policy was introduced.
+Other resource-type live cases, live metadata-denial isolation and old-version
+compatibility remain deferred; this result does not close P5 or its lock child.
+
+Final preservation checks: every pre-existing non-tracking-document path was
+identical by SHA-256, including the entire product implementation, test code,
+permission document and local reference inputs. The test Inventory SHA-256 was
+unchanged. Prior Acceptance bytes through section 124 were retained exactly.
+No new Git-visible source paths appeared; only the four requested tracking
+documents changed in this turn. The new report's 12 source artifacts have an
+artifact_hashes.json manifest; the product JSON credential alias was verified
+as [REDACTED]. Final git diff --check exited 0; index empty, branch main and
+HEAD 6c93f053a1729cfa63f0cd208b9a00bedb4c4a18 unchanged. No commit or push.
+
+
+## 126. P5 blocking propagation, concurrency and native plan guidance — 2026-11-19
+
+### Scope and evidence boundary
+
+Parent V091-P5-WORKBENCH-001 remains IN_PROGRESS in Backlog. This bounded
+implementation is CODE_COMPLETE, with OFFLINE_VERIFIED / ISOLATED_OFFLINE_TEST
+evidence below; post-change real-report acceptance remains E2E_PENDING.
+CONFIG-003 stays DONE. No database connection, credentials read, permission
+change, Inventory/runtime edit, automatic plan collection, KILL/CANCEL, commit
+or push occurred. Sections 124–125 and all preceding Acceptance bytes are
+retained exactly. No old live evidence is promoted to a new E2E result.
+
+Input report: reports/sqlserver2022_slow_20261119_205901.html, preserved, SHA-256
+8f4fef4a9ed936f0dd94710032bd8986746031c50cac833aa0195a02e67b5c02.
+The user supplied the 100-request / 99-blocked / 56→57→98-waiter shape,
+transaction 205972, 400 raw locks / 34 resources and COMPLETE. This turn does
+not recollect that snapshot or rewrite its HTML. Regression uses synthetic
+rows with the same topology; it is not WINDOWS_LOCAL_REAL_E2E.
+
+### Findings and implementation
+
+- Complete blocking participation previously suppressed HIGH_CONCURRENCY.
+  The native active-request count now independently triggers at >= the effective
+  threshold, including suspended requests. BLOCKING and HIGH_CONCURRENCY can
+  coexist; connected sessions and resource saturation remain separate concepts.
+  The legacy overlap field is retained for compatibility, not suppression or
+  proof of a causal resource bottleneck.
+- The graph now carries per-session unique direct/downstream/indirect counts,
+  parent/root candidate IDs, waiter scope and evidence status. The observed
+  edges, roots and anomaly handling are retained. 56 directly blocks 1 and
+  affects 99 descendants; 57 directly blocks and affects 98. Middle propagators
+  rank ahead of leaf waiters. Cyclic input remains UNKNOWN, without recursion.
+  Duplicate/diamond paths do not inflate per-session influence.
+- Multiple roots could previously duplicate a victim table row and overwrite
+  its root with the last candidate. Rows now deduplicate by session and retain
+  UNKNOWN when more than one candidate root exists; no edge is discarded.
+- SQL Server most_recent_sql_handle text is labeled 最近批处理 SQL（上下文参考）.
+  Current SQL remains separate. Source and raw last_sql data remain; the report
+  explicitly says this does not identify the SQL that acquired a lock.
+- The final HTML renderer previously had no path for four-engine native plan
+  guidance. It now renders text-only native commands, permission/type caveats
+  and identity limitations: SQL Server cached-plan SELECT; Oracle exact
+  DISPLAY_CURSOR; MySQL EXPLAIN FORMAT=JSON; PostgreSQL EXPLAIN (FORMAT JSON).
+  Missing/unsafe/truncated SELECT text and missing exact Oracle cursor identity
+  produce UNKNOWN. No command is executed, no plan is fetched/parsed by Slow,
+  no auto-plan configuration is introduced. Existing explicit SQL Server Plan
+  Registry/Profile/Showplan/manual diagnosis is unchanged. Future file-based
+  analysis stays independent of the original realtime report.
+- Client TCP source port is feasible via nullable client_tcp_port, but its
+  reviewed collection/identity propagation is deferred under the same P5
+  parent. Current output continues to disclose it as uncollected; no value
+  is invented and no sampling SQL is changed.
+
+### Tests and actual quality gates
+
+44 new tests in tests/test_p5_blocking_report.py cover the exact 100-row shape,
+unique descendants, branching/duplicate/diamond/cycle inputs, middle-node rank,
+multiple-root ambiguity, direct versus downstream waiters, all native request
+statuses and request counts 1/49/50/51/100 at threshold 50, four native command formats,
+actual four-engine HTML rendering, readonly/identity/truncation gates, CTEs,
+no-network generation, source semantics, original-result preservation and
+JSON/HTML influence parity. Existing tests were updated only where the newly
+authorized coexistence/label/plan guidance contracts supersede old assertions.
+
+All following results are offline, exit 0 unless explicitly stated:
+
+- python -m pytest tests/test_p5_blocking_report.py -q --tb=short:
+  44 passed in 0.70 s.
+- The nine-module focused run includes the new file plus test_slow,
+  test_slow_status_concurrency, test_html_reports, test_sqlserver_cross_database_locks,
+  test_sqlserver_lock_resources, test_sqlserver, test_slow_report_json_html_parity
+  and test_sqlserver_slow_snapshot: 483 passed in 12.64 s.
+  Log .tmp/p5-report-delivery-focused.log.
+- Full pytest, system database tests disabled, Windows Desktop project .venv:
+  2222 passed / 3 skipped in 114.70 s. Final command was
+  python .tmp/p5-sqlite-diagnostic.py -q --tb=short
+  --basetemp=.tmp/p5-report-sequential-final-temp
+  -o cache_dir=.tmp/p5-report-sequential-final-cache.
+  That ignored wrapper invokes pytest.main, retains the normal project import
+  path, and only logs sanitized stderr if a synthetic concurrent-store child
+  fails; return codes and assertions are unchanged.
+  Log .tmp/p5-report-sequential-final.log, exit 0.
+- Preserve the earlier final-code run's anomaly: 1 failed / 2221 passed /
+  3 skipped, test_sqlite_credentials.py::test_product_concurrent_saves,
+  child exit 1. Original stderr was closed by that unchanged test and is not
+  recoverable. Isolated reproduction passed (1 passed in 0.46 s), and the
+  sequential full diagnostic run above passed. Exact intermittent cause is
+  UNKNOWN; do not call it a proven environment fault or silently erase it.
+  Log .tmp/p5-report-delivery.log retains the failure. No credential security
+  implementation, assertion, ACL or DACL gate was modified or skipped.
+- ruff check dba tests scripts: exit 0.
+- mypy --strict --explicit-package-bases dba plus the established seven
+  acceptance entry modules: exit 0, 89 source files. A local variable naming
+  collision discovered during review was fixed without changing semantics.
+- dba validate: exit 0, 4 asset definitions / 120 SQL scripts, no connection.
+- dba --inventory examples/inventory/sqlserver.example.yaml
+  --settings examples/diagnostics.settings.yaml validate: exit 0,
+  1 example asset / 120 SQL scripts.
+- git diff --check: exit 0, no whitespace errors.
+
+### Preservation and remaining acceptance
+
+Before editing, hashes for all 33 pre-existing modified/untracked files and
+an exact binary Git diff were saved under ignored .tmp. All paths outside
+explicitly authorized overlapping report/tracking documents retain SHA-256.
+Every prior source-diff addition in slow.py and presenters.py remains present.
+The SQL Server Adapter, raw lock SQL, batched cross-database resolver, lock
+models, all existing lock tests, Baseline comparator, permission document and
+local review-package inputs are unchanged this turn. JSON atomic publication,
+Inventory/configuration and independent plan implementation are unchanged.
+
+Existing sections 124–125 verify KEY single-/multi-database cases. The current
+brief mentions other live resource types, but corresponding artifact references
+are not available in those records; no broader lock/version matrix is promoted.
+Remaining P5 work includes review of this offline delivery, scoped post-change
+real JSON/HTML validation, retained A/B/C/D and cross-engine report cases,
+source-port collection and outstanding lock/version evidence. No real test is
+started automatically. Main/HEAD remain unchanged, index empty; all historical
+reports and user modifications are retained.
+
+
+## 127. P5 SQL Server report optimization live retest — 2026-11-19
+
+### Scope, environment and replay decision
+
+WINDOWS_LOCAL_REAL_E2E, SQL Server 2022 16.0.4305.5, asset sqlserver2022,
+config/inventory/sqlserver/test.sqlserver.yaml, environment=test, 127.0.0.1:1433.
+The host was Windows PowerShell Desktop at the System32 WindowsPowerShell path,
+with Windows project .venv Python. Credential Session was UNLOCKED. The existing
+verify_sqlserver_slow_snapshot.ps1 -Scenario Baseline -PreflightOnly returned
+READY, master and dba_monitor. Effective CONNECT / VIEW DEFINITION on
+AdventureWorks2022 were both 1; db_owner and db_datawriter were both 0.
+No rights were added. Workload identity was separately checked as sa.
+
+The original reports/sqlserver2022_slow_20261119_205901.html has no corresponding
+JSON. A bounded local report review found no matching 100-request/root-56 JSON.
+The existing ReplayDirectory compares an already-saved JSON/HTML pair; there is
+no approved CLI that reruns Analyzer from that HTML or regenerates this missing
+snapshot. No reconstruction from HTML, invented replay command or report-format
+change was used. The original HTML hash remains
+8f4fef4a9ed936f0dd94710032bd8986746031c50cac833aa0195a02e67b5c02.
+The original 99/98 impact numbers are not claimed as newly live-reverified.
+
+### Bounded test method and retained setup evidence
+
+Reused DBAToolkit-LoadTest/run_sqlserver_blocking.py connection and fixed-row
+fixture plus transaction_blocking_common._transaction/_prepare/_lock_row.
+The ignored .tmp/p5_report_retest.py coordinates these existing pieces, with
+no formal product or fixture modification. At most 52 workload connections:
+one root holds ProductCategory row 1, one middle holds row 2 and waits for row 1,
+50 further sessions wait for row 2. This provides more than 50 active requests
+without repeating the old 100-session workload. The root owner has a 30-second
+hard holding bound; all owners ROLLBACK/close themselves. No KILL or explicit
+cancel, grant, schema/object creation or permanent data change occurred.
+
+Retain these unsuccessful setup artifacts without calling them product failures:
+- sqlserver-p5-report-retest-20261119-220345-474802: precondition failure before
+  any Slow capture; original assertion location was not logged. All 52 owners
+  rolled back/closed and independent cleanup was empty.
+- sqlserver-p5-report-retest-20261119-220444-672675: deliberate three-session
+  diagnostic probe only (PROBE_ONLY), not a product acceptance run. Native
+  56→57→58 KEY waiting edges were recorded; cleanup empty.
+- sqlserver-p5-report-retest-20261119-220548-736357: native DMV revealed an
+  additional waiting intermediary: 56→57→59→49 further waiters. The assumption
+  that the middle directly blocks all 50 was false; no Slow capture occurred.
+  All owners rolled back/closed and cleanup was empty.
+
+The final checker calculates unique descendants independently from the native
+DMV edges, then compares the entire captured graph and every blocking node's
+counts. It does not rewrite edges or force the SQL Server waiting topology into
+a two-level shape. These corrections affect only ignored acceptance coordination.
+
+### New single-capture results
+
+Report directory: reports/sqlserver-p5-report-retest-20261119-220637-978339/.
+Product command, invoked once after native wait readiness:
+
+    .venv/Scripts/dba.exe --inventory config/inventory/sqlserver/test.sqlserver.yaml
+      diagnose sqlserver2022 slow --quiet --report <new-dir>/slow.html
+      --json-report <new-dir>/slow.json
+
+Exit 0, COMPLETE; 51 native active requests, all 51 blocked. The sleeping root
+is not counted as an active request. Connected-session count was 55 and was not
+used as the concurrency numerator. Native graph: 56→57→60→49 leaf waiters.
+
+A. Blocking propagation: VERIFIED for this new 52-session case.
+- 56 ROOT_BLOCKER: direct=1, downstream total=51, indirect=50.
+- 57 INTERMEDIATE_BLOCKER: direct=1, downstream total=50, indirect=49.
+- 60 additional intermediary: direct=49, downstream total=49.
+- Exact native edge map matches JSON; all blocking-node direct/unique-descendant
+  counts match independent calculation. HTML TOP ordering is 56 then 57 then 60;
+  first two displayed labels/counts match JSON and the independent native data.
+  No duplicate descendant counting was accepted.
+
+B. Concurrency: VERIFIED for this case.
+- concurrency.active_requests_threshold value=50, source=DEFAULT in JSON.
+  HTML metadata is exactly 50 (DEFAULT), checked through HTMLParser detail cells.
+- HIGH_CONCURRENCY evidence active_requests=51 / threshold=50.
+  BLOCKING and HIGH_CONCURRENCY coexist. HTML active/blocked KPI values are both
+  51 and status tally is 挂起 51 条. Neither total connections nor a CPU/memory
+  saturation inference substitutes for the native request count.
+
+C. Recent batch context: VERIFIED for this case.
+- JSON retains roots[].last_sql and sources[].last_sql; native values match.
+- HTML label is 最近批处理 SQL（上下文参考）, with most_recent_sql_handle provenance
+  and the explicit statement that this is not proof of the SQL acquiring locks.
+- The captured batch text is present in escaped HTML and matches the JSON value.
+  Root 56 has no current request, so its recent batch is not presented as a
+  current statement. Other active SQL remains in its own current-request fields.
+
+Artifacts include permissions.json, workload_identities.json (SID plus logon
+identity/role), before_capture_waits.json, native_influence.json, slow.json,
+slow.html, json_html_checks.json, owner_cleanup.json, cleanup.json and summary.json.
+artifact_hashes.json validates the ten original saved artifacts; later readonly
+checks are separate supplements rather than changes to those raw files.
+configuration_check.json records exact JSON/HTML effective value/source parity.
+
+### Cleanup, offline regression and preservation
+
+All 52 owners returned rollback_and_close=PASS. An independent dba_monitor
+connection found sessions=[], transactions=[] and locks=[] for the recorded
+workload identity set. No residual test sessions, transactions or locks were
+observed. This is explicit live cleanup evidence, not an inference from a
+successful CLI exit. sa was never used for product diagnostic collection.
+
+ISOLATED_OFFLINE_TEST: python -m pytest tests/test_p5_blocking_report.py
+ tests/test_slow_status_concurrency.py tests/test_sqlserver_lock_resources.py
+ tests/test_sqlserver_cross_database_locks.py -q --tb=short, exit 0,
+123 passed in 1.96 s; log .tmp/p5-retest-offline.log. This artifact comparison
+and regression is separate from the new Windows-local database capture.
+Full pytest/Ruff/MyPy/Registry gates from section 126 remain historical evidence;
+no product/test source changed and they were not relabeled as newly rerun.
+Final git diff --check: exit 0.
+
+Before any changes, 41 hashes protected the existing dirty/untracked work,
+original HTML and selected Inventory. All product/test/SQL/permission/config
+and local reference inputs retain those hashes; only the four tracking documents
+are updated. No Adapter, Collector, Presenter, Renderer, Registry, lock resolver,
+formal fixture or Inventory changed. All prior Acceptance bytes are preserved.
+No new product defect was identified in the three scoped checks. There was no
+browser visual/manual layout acceptance or broader P5/plan/version-matrix claim.
+V091-P5-WORKBENCH-001 remains IN_PROGRESS; await human review, no commit/push.
+
+
+## 128. SQL Server cross-database metadata permission isolation — 2026-11-20
+
+### Scope and result
+
+WINDOWS_LOCAL_REAL_E2E. The VIEW DEFINITION metadata-visibility failure subcase
+under V091-P5-LOCK-OBJECT-SQLSERVER-001 is VERIFIED within this recorded scope.
+Parent V091-P5-WORKBENCH-001 remains IN_PROGRESS; the wider lock child remains
+E2E_PENDING for its other resource/access-error/version cells. No product code,
+formal SQL/fixture, Inventory, runtime configuration or permissions guide changed.
+This does not verify CONNECT failure, native SELECT-denied errors or other lock
+resource types. No commit/push or automatic KILL/CANCEL occurred.
+
+Report: reports/sqlserver-permission-isolation-20261120-185944-899082/.
+Readonly preflight: reports/sqlserver-permission-preflight-20261120-185524-690409/.
+Database version 16.0.4305.5; selected asset sqlserver2022, environment=test,
+127.0.0.1:1433, Inventory config/inventory/sqlserver/test.sqlserver.yaml remains
+master. Windows PowerShell Desktop and Windows project .venv were verified.
+The encrypted session agent was LOCKED/STOPPED, but the normal auto Resolver
+successfully used Windows Credential Manager. No forced unlock, alternate
+credential parsing or authentication bypass was introduced. dba_monitor alone
+performed product collection; existing sa lab credentials remained in memory
+through the static allowlisted lab loader and the approved workload connector.
+
+### Permission baseline and authorized temporary restriction
+
+permissions_before.json records, for both databases: online state, login/user
+existence and exact SID mapping, ownership, actual monitor effective permissions,
+user/login security tokens, database/server permissions with grantor and state,
+and effective role membership edges including inherited/public token sources.
+Fixed-role implied privileges are not falsely described as sys.database_permissions
+rows. Actual fresh dba_monitor connections confirmed the effective permissions.
+
+- AdventureWorks2022: actual database ID 5, CONNECT=1, VIEW DEFINITION=1.
+- AdventureWorksDW2022: actual database ID 6, CONNECT=1, VIEW DEFINITION=1.
+- Both had direct dbo GRANT CONNECT and GRANT VIEW DEFINITION to dba_monitor;
+  no explicit DENY or explicit role membership. The implicit public token was
+  retained separately. sysadmin=0, db_owner=0, database-owner flag=0, and no
+  owned schema/object for the monitoring user. Both database owners were sa.
+- Restore plan was saved before change. Since the original direct permission
+  was GRANT without grant option by dbo, restoration required REVOKE of the
+  temporary DENY followed by that same original GRANT, not REVOKE alone.
+
+Only in the authorized local AdventureWorksDW2022, sa executed:
+
+    DENY VIEW DEFINITION TO [dba_monitor];
+
+permission_actions.jsonl records actual start/completion and monotonic timestamps.
+The DENY completed at 2026-11-20T18:59:45.256959+08:00. New monitor connections
+confirmed AW2022 remained (CONNECT,VIEW DEFINITION)=(1,1), while DW2022 became
+(1,0); SID and role state remained unchanged. A master monitor SELECT against
+sys.dm_tran_locks succeeded after DENY (dmv_access_after_deny.json).
+No workload would start if that restricted effective state was not proven.
+These experimental statements are not product startup SQL or default deployment
+grants and were not added to DATABASE_PERMISSIONS.md as a default recipe.
+
+### One product capture over the existing dual-database blocking fixture
+
+Reused .tmp/locks_multidb_load.py from the prior verified two-database test,
+which delegates to the existing rollback fixture/common runner: two processes,
+two sa sessions per database, bounded 35-second hold, existing ProductCategory
+and DimDate rows only, no test objects created. Catalog truth was obtained by
+sa before restriction; it was not injected into product resolution results.
+SID/logon identities, native database IDs and both waiting edges were recorded.
+
+One actual product call used the current CLI:
+
+    .venv/Scripts/dba.exe --inventory config/inventory/sqlserver/test.sqlserver.yaml
+      diagnose sqlserver2022 slow --quiet --report <new-dir>/slow.html
+      --json-report <new-dir>/slow.json
+
+The product CLI exit was 1, honestly signaling success=false/incomplete=true
+for PARTIAL evidence. Both report files were nevertheless generated normally.
+This is the existing CLI incomplete-report contract (cli.py), not a crash,
+missing report or a test made to pass by requiring exit 0.
+
+Both native blocking chains survived: 57→58 in AW2022, 56→59 in DW2022.
+Raw evidence total 28 rows / 21 resources, with per-database row counts matching
+an independent native DMV snapshot and the grouped report entries:
+
+- AW2022: 10 raw rows / 5 resources; 3 RESOLVED, 2 NOT_APPLICABLE. The waiting
+  KEY resource HoBT 72057594050052096 resolved to object_id 402100473,
+  Production.ProductCategory, index_id 1 / PK_ProductCategory_ProductCategoryID,
+  partition_number 1, all matched to independent catalog truth. Native partition
+  ID is in catalog_truth.json; the product still exposes partition number, not
+  a fabricated partition_id field.
+- DW2022: 18 raw rows / 16 resources; 4 PARTIAL, 10 UNRESOLVED and 2 NOT_APPLICABLE.
+  The waiting KEY HoBT 72057594045399040 and database ID 6 remained intact.
+  Its schema/table/object ID/index name were null; still-visible index_id 1 and
+  partition_number 1 were retained. Resolution was PARTIAL, with the exact
+  message 已定位分区，但对象名称不可见。 No table/index name was fabricated or
+  inferred from captured SQL. The independently known DimDate catalog identity
+  remains separate test truth, not substituted into the product report.
+
+Cause: the controlled database-level DENY made effective VIEW DEFINITION=0.
+Catalog queries did not return a native SQL error in this case; metadata names
+became invisible. metadata_error=null is retained honestly; do not invent error
+229, SQLSTATE or a query failure. The effective-permission restriction and exact
+restore comparison independently establish why visibility was lost, while the
+product conservatively reports the actual metadata limitation.
+
+### Completeness and JSON/HTML checks
+
+capture_status.json preserves distinct states: DMV=COMPLETE, waiting association
+=COMPLETE, object resolution=PARTIAL, lock evidence=PARTIAL, incident completeness
+=PARTIAL. The working database's evidence and both blocking chains were retained.
+The existing same-capture embedded pair verifier exited 0. A supplementary parser
+checked all 21 rows and all 13 columns against the same JSON, including raw IDs,
+actor mode/status, database/object/index/partition fields, localized PARTIAL badge
+and the degradation reason. json_html_parity.json and strict_cell_parity.json
+are ISOLATED_OFFLINE_TEST over the Windows-local capture, not separate database
+collections. Original report JSON/HTML and all raw artifacts remain unchanged.
+
+### Restoration and cleanup
+
+All four sa sessions rolled back and exited naturally (two process exit codes
+[0,0]). workload_cleanup.json independently confirms sessions=[], transactions=[]
+and locks=[] for the recorded identities. No KILL, explicit cancel or new object
+was used. The catalog identity snapshot was unchanged after the test.
+
+Restoration was attempted in finally regardless of test outcome. Before restore,
+permissions_before_restore.json and before_restore_comparison.json confirmed
+that only the intended permission changed, with SID mapping and roles unchanged.
+In the same local DW database sa then executed:
+
+    REVOKE VIEW DEFINITION FROM [dba_monitor];
+    GRANT VIEW DEFINITION TO [dba_monitor];
+
+The original grant completed at 2026-11-20T19:00:21.075151+08:00. Fresh actual
+monitor connections then confirmed both databases at CONNECT=1 / VIEW DEFINITION=1.
+permissions_after.json and permission_restoration.json show exact before/after
+snapshot equality for both databases: SID, grantor/state/permission rows, user/
+login tokens, database/server role memberships and ownership. No temporary DENY
+remains, and no inherited permission was replaced with a new direct grant.
+No rights were added relative to the baseline.
+
+### Regression and preservation
+
+ISOLATED_OFFLINE_TEST: Windows Desktop project .venv, system DB tests disabled,
+python -m pytest tests/test_sqlserver_cross_database_locks.py
+ tests/test_sqlserver_lock_resources.py tests/test_sqlserver.py
+ tests/test_slow_report_json_html_parity.py tests/test_p5_blocking_report.py
+ -q --tb=short, exit 0, 251 passed in 8.45 s.
+Log .tmp/p5-permission-regression.log. No formal source/test change required a
+new full-quality run; section 126 full/Ruff/MyPy/Registry evidence remains
+historical and is not relabeled as a result from this experiment.
+Final git diff --check: exit 0. No new product defect was found in this scoped
+case. A CONNECT refusal or native catalog-execution error still needs its own
+separate evidence; successful silent-metadata degradation does not verify those.
+
+The main report's 23 original artifacts have a verified artifact_hashes.json.
+The strict-cell supplement is separate. Before this resumed run, 40 hashes
+protected all existing modified/untracked files plus the selected Inventory;
+only Backlog/Progress/Acceptance/TODO change. Other source, SQL, tests, permissions
+and local reference inputs retain SHA-256. Previous Acceptance bytes remain
+intact. Main HEAD 6c93f053a1729cfa63f0cd208b9a00bedb4c4a18 and empty index remain;
+no commit or push. Stop for human review; do not close P5 or the broader lock task.
+
+
+## 129. SQL Server PAGE/RID live coverage and unobserved lock types — 2026-11-20
+
+### Scope and result boundary
+
+Parent V091-P5-WORKBENCH-001 remains IN_PROGRESS and the existing lock child
+remains E2E_PENDING. Within this SQL Server 2022 experiment: PAGE=VERIFIED,
+RID=VERIFIED, HOBT=NOT_OBSERVED, ALLOCATION_UNIT=NOT_OBSERVED. The four-type
+coverage is PARTIAL, not all PASS. NOT_OBSERVED is an evidence outcome, not a
+new Backlog task-state enum. No Sleeping-transaction, old-version or four-engine
+final acceptance was started. KEY/OBJECT had no repeated dedicated baseline run.
+
+Aggregate report: reports/sqlserver-lock-resource-types-20261120-193559-003790/.
+Discovery report: reports/sqlserver-lock-type-discovery-20261120-192340-165513/.
+Windows PowerShell Desktop, Windows project .venv, asset sqlserver2022,
+environment=test, 127.0.0.1:1433 and SQL Server 16.0.4305.5 were verified.
+Normal auto CredentialResolver used Windows Credential Manager; no credential
+contents or aliases were output. Inventory stayed master. Actual diagnostic
+collection used only dba_monitor; sa was limited to independent catalog/page
+truth and the bounded laboratory lock workload. No new rights or permissions
+changes occurred, and no target-database Inventory was created or substituted.
+Product resolution continued through the existing master/cross-database path.
+
+### Read-only discovery and workload safety
+
+The existing Lab permission inspector and standalone transaction fixture were
+reused from prior acceptance. Catalog reads inspected both already-approved lab
+databases' heap/clustered base indexes, HoBT/partition identities, row/page lock
+settings, lock escalation and row estimates. Six nonempty heaps were found;
+two met the small, non-log/version, no-enabled-trigger selection constraints.
+No partition-scheme or multi-partition base-table rows appeared in that catalog.
+The selected objects were:
+
+- PAGE: AW2022 Production.ProductCategory, object_id 402100473, clustered
+  index 1 / PK_ProductCategory_ProductCategoryID, partition_number 1,
+  HoBT/partition ID 72057594050052096, approximately four rows.
+- RID: DW2022 dbo.NewFactCurrencyRate, object_id 1413580074, heap index 0
+  (index_name=null), partition_number 1, HoBT/partition ID 72057594044940288,
+  approximately 50 rows. No index/table or test row was created.
+
+Before each case, allocation/page layout was read only for the selected existing
+object/index. Two sa sessions used SELECT TOP (1) 1 with explicit index/granularity
+hints and MAXDOP 1. Only a constant was returned, not business data. The holder
+used XLOCK and the waiter UPDLOCK. PAGE used PAGLOCK/HOLDLOCK; the successful RID
+case used ROWLOCK without HOLDLOCK. The holder used a bounded 15-second WAITFOR
+inside the transaction; both owners then ROLLBACK/close via the existing common
+transaction context. No DML, DDL, grant, DENY, allocation-changing operation,
+large scan/sort, forced escalation, automatic KILL or CANCEL was executed.
+These sa fixture hints are not admitted into the formal readonly Registry.
+
+### PAGE: actual native identity and same-capture output
+
+Source: reports/sqlserver-lock-type-page-20261120-193043-460923/.
+Native PAGE: database_id 5, associated HoBT 72057594050052096, description
+1:6480, lock_partition=null. Holder SID 55 had X/GRANT; waiter SID 56 had U/WAIT.
+Separate SID/logon/app identities are saved, not inferred from reused SPID
+numbers in another case. Product resource LR-006 resolved to Production.
+ProductCategory, object_id 402100473, index_id 1 and its exact PK name, partition
+number 1. sys.dm_db_page_info independently verified file 1/page 6480 belongs
+to that object/index/partition, alloc_unit_id 72057594057916416. That page-header
+allocation ID is not an ALLOCATION_UNIT lock observation.
+
+There were 7 native rows / 6 grouped resources; no native identity was incorrectly
+merged. Original edges, transaction evidence and root 55→waiter 56 remained.
+The product CLI exited 0; final JSON completeness was COMPLETE. JSON and all
+13 HTML columns of all 6 resources matched. Actual final Chinese CLI triage
+root-lock fields, modes, raw resource and resolved object also matched this same
+JSON. No second collection was used to claim parity.
+
+The original source summary remains FAILED because the initial checker wrongly
+expected generic render_incident_summary output. The official Slow console
+actually renders Chinese staged triage, and already contained the correct final
+supplemental lock fields. cli_revalidation.json and the aggregate report document
+the corrected offline comparison. No product fix, report rewrite or additional
+PAGE load was used to overcome that checker-only failure.
+
+### RID: actual native identity and same-capture output
+
+Source: reports/sqlserver-lock-type-rid-20261120-193355-177901/.
+Native RID: database_id 6, associated HoBT 72057594044940288, description
+1:10984:0, lock_partition=null. Holder SID 55 X/GRANT and waiter SID 56 U/WAIT
+were independently observed in this case's new logon identities. Product
+resolution was RESOLVED: dbo.NewFactCurrencyRate, object_id 1413580074,
+index_id 0 / index_type HEAP / index_name=null, partition_number 1. Heap identity
+was retained rather than inventing an index name. Independent page header truth
+confirmed object/index/partition for file 1/page 10984 and alloc_unit_id
+72057594052018176; RID slot 0 is retained from the matching native DMV records.
+
+There were 8 native rows / 6 resources, including distinct PAGE and RID resources
+on the heap; their native resource types/descriptions were not merged. Product
+root/blocking/transaction evidence remained, completeness was COMPLETE and CLI
+exit 0. All 6 resource rows / 13 columns matched JSON/HTML; the actual final CLI
+root-lock fields matched the same data. The source runner status is PASS.
+
+### Retained incomplete setup attempts
+
+- sqlserver-lock-type-page-20261120-192957-811269: existing _lock_row checks a
+  DML rowcount, while this SELECT returns pyodbc.Row. The temporary coordinator
+  therefore stopped before product capture. Its FixtureError and
+  owners_rolled_back=false completion flag remain preserved; independent cleanup
+  was empty and permission snapshots matched. The coordinator subsequently used
+  common._execute and exact tuple(row)==(1,) validation; formal helpers unchanged.
+- sqlserver-lock-type-rid-20261120-193224-831449: no RID WAIT observed in the
+  bounded readiness window with the first HOLDLOCK fixture, so no product capture
+  occurred. Both owners rolled back/closed and cleanup was empty. That attempt
+  did not persist its native polling rows, so its exact alternative lock type
+  is UNKNOWN, not retrospectively asserted as a proven escalation. The retry
+  removed unnecessary SERIALIZABLE/HOLDLOCK semantics while retaining the
+  transaction-held XLOCK/UPDLOCK, and persisted native polling. It produced the
+  verified RID case above without increasing load or changing the database.
+
+These attempts and the PAGE comparator failure are not silently rewritten as
+PASS. They did not expose a formal Adapter/Collector/lock-resolution defect.
+
+### HOBT and ALLOCATION_UNIT remain NOT_OBSERVED
+
+Initial readonly DMV counts and the actual own-session PAGE/RID snapshots had
+no resource_type HOBT or ALLOCATION_UNIT. The inspected base-table layouts did
+not offer a partitioned-table case, and no escalation or allocation/deallocation
+operation was introduced merely to force coverage. This does not prove those
+locks impossible or unsupported; safe repeatable generation remains unverified.
+Existing HoBT IDs, allocation-unit catalog rows, and page-header allocation IDs
+are independent mapping truth, never substituted for the missing native lock
+types. Their mapping E2E status remains false. Existing offline implementation
+coverage is preserved, not promoted to real E2E.
+
+Native semantics references: [lock DMV](https://learn.microsoft.com/en-us/sql/relational-databases/system-dynamic-management-objects/sys-dm-tran-locks-transact-sql),
+[table hints](https://learn.microsoft.com/en-us/sql/t-sql/queries/hints-transact-sql-table),
+[page header inspection](https://learn.microsoft.com/en-us/sql/relational-databases/system-dynamic-management-views/sys-dm-db-page-info-transact-sql).
+Page header inspection was only independent lab evidence on SQL Server 2022;
+no older-version product dependency was added.
+
+### Cleanup, unchanged permissions and current quality gates
+
+Each successful case's two owners rolled back and closed. Independent fresh
+monitor checks recorded sessions=[], transactions=[] and locks=[]. Each before/
+after full permission snapshot matched discovery and section 128's restored
+baseline, including both databases' effective CONNECT/VIEW DEFINITION, SID,
+role tokens and grant/deny rows. No test object/data/schema or authorization
+change occurred. The existing metadata-invisibility behavior is covered by
+section 128; this turn did not repeat its DENY experiment or invent object names.
+
+ISOLATED_OFFLINE_TEST: 251 passed in 6.59 s, exit 0, using the Windows Desktop
+project .venv, system DB tests disabled, for test_sqlserver_cross_database_locks,
+test_sqlserver_lock_resources, test_sqlserver, test_slow_report_json_html_parity,
+and test_p5_blocking_report. Log .tmp/p5-lock-types-regression.log.
+Ruff check dba tests scripts exited 0. Strict MyPy over dba and the established
+seven acceptance entry modules exited 0 (89 files). dba validate exited 0 with
+4 asset definitions / 120 SQL scripts and no database access. Final git diff
+--check exited 0. Full pytest was not rerun in this source-unchanged experiment;
+section 126's full evidence is historical, not relabeled as a new result.
+
+Aggregate validation rechecked native type/database/entity/description, roles/
+modes/status, exact group counts, physical mapping, JSON/HTML cells and actual
+CLI text over unmodified real artifacts. Source SHA manifests and all earlier
+raw reports are retained. Only the four tracking documents change; all prior
+product/SQL/test/permission/Inventory/reference inputs retain their hashes.
+Previous Acceptance bytes remain intact. No product source or formal fixture
+was modified. No commit/push or automatic next-task execution; await human review.
+
+
+## 130. SQL Server Sleeping 未提交事务根阻塞及正常回滚解除 — 2026-11-20
+
+父任务为既有 `V091-P5-WORKBENCH-001`，继续 `IN_PROGRESS`。本节仅验收 §75 D
+混合阻塞/回滚解除中的 Sleeping 根会话子场景，结果 `VERIFIED`；不新建 Task ID，
+不将其推广为完整 A/B/C/D、其他资源类型、旧版本或四数据库最终验收。
+§128 权限失败隔离与 §129 PAGE/RID 原始证据及未观测项全部保留。
+
+### WINDOWS_LOCAL_REAL_E2E：宿主机、夹具与正式采集
+
+实际宿主为 Windows 11（10.0.26200）、Windows PowerShell Desktop，进程路径
+`C:\WINDOWS\System32\WindowsPowerShell\v1.0\powershell.exe`；项目 Python 为
+`D:\DBA\DBAToolKit\.venv\Scripts\python.exe`，平台 `win32`。先通过宿主门禁，
+再读取唯一指定 SQL Server 测试 Inventory 和检查正常凭据解析。凭据会话 `UNLOCKED`；
+正常 auto CredentialResolver 的现有 Windows Credential Manager 凭据可用。
+§75 原验收入口 `-Scenario Baseline -PreflightOnly` 返回 READY，数据库版本
+16.0.4305.5、目标 sqlserver2022 / 127.0.0.1:1433 / environment=test，Inventory
+及所有正式诊断连接保持 master，dba_monitor 为 NON_PRIVILEGED。
+
+复用 `DBAToolkit-LoadTest/run_sqlserver_blocking.py` 及 common 的 `_prepare`、
+`_sample_row`、`_lock_row`、`_transaction`。实际既有对象为
+`AdventureWorks2022.Production.ProductCategory`（提示词中的 Product Schema
+不是该夹具对象）。sa 两连接更新 ProductCategoryID=1 的既有单行，均由原连接
+finally ROLLBACK/close。仅在忽略的验收协调脚本中，将夹具副本 waitfor_sql 置空，
+UPDATE 返回后客户端 Event.wait 最多 60 秒保持连接空闲，采集后立即释放；根连接
+窗口内不发送 WAITFOR、PING 或其他 SQL。正式 LoadTest 文件与产品代码均未修改。
+
+现有脚本 C 的断言要求根请求正在执行 WAITFOR，不能代表 Sleeping。本次不删除或
+绕过 C 的断言：使用其现有 Baseline 通用采集及同次比较入口保留阻塞快照，另外严格
+验证 Sleeping/事务归属；解除后使用现有 `-Scenario D -BaselineJson <阻塞快照>`。
+文件名 Baseline 在本节表示采集入口，**不是无负载空闲基线验收**。
+
+### 会话、事务、锁及诊断结论
+
+- 根 SPID=51，login_time=2026-11-20T11:55:27.177000，sa / DBAToolkit-Blocking-holder。
+  独立 DMV 在正式采集前、后均确认 status=sleeping、open_transaction_count=1、
+  request_id=NULL；报告 current_sql=[]，不存在根当前请求。
+- 原生根 transaction_id=153272、transaction_type=1、transaction_state=2，
+  transaction_begin_time=2026-11-20T11:55:27.170000。报告事务持续 3 秒，前后独立
+  DMV 为 0/5 秒；直接使用各次真实 DMV 采样，不用客户端时差代造持续时间。
+  SQL Server 返回的时间不含时区，未擅自赋予时区或转换到 Windows 本地时间。
+- 等待方 SPID=55，login_time=2026-11-20T11:55:27.400000，sa / DBAToolkit-Blocking-waiter。
+  当前 UPDATE 请求 blocking_session_id=51，LCK_M_X，报告等待 3484ms，
+  原生 wait_resource=`KEY: 5:72057594050052096 (8194443284a0)`。
+  等待方自身 transaction_id=153362；会话级 open_transaction_count 与事务行数不混用。
+- 根会话和事务均完整采集，唯一事务行及 login_time 精确一致，
+  transaction_identity_verified=true、transaction_identity_quality=CONFIRMED、
+  unfinished_transaction_confirmed=true。产生 BLOCKING、ROOT_BLOCKER、
+  IDLE_TRANSACTION_BLOCKER、WAITING_SQL；根直接影响=1、下游总影响=1，没有重复计数。
+- 原始锁 8 行、聚合资源 4 个。KEY 资源数据库 ID=5，独立映射确认为 AdventureWorks2022；
+  HoBT=72057594050052096，Object ID=402100473，Production.ProductCategory，
+  Index ID=1 / PK_ProductCategory_ProductCategoryID，分区序号=1；目录 partition_id
+  由 catalog_truth.json 原样保存核对。根 X/GRANT、等待方 X/WAIT 均保留。
+  原始资源、关联、对象解析及整体证据均 COMPLETE；快照仍为 BEST_EFFORT，非原子快照。
+- 已有最近批处理字段取得 holder UPDATE、当前 SQL 为空，两者严格分开。
+  最近批处理仅是上下文参考，不凭此证明获取锁的语句，也没有新增上一条 SQL 查询。
+
+### 报告、输出一致性与回滚解除
+
+独立证据目录：`reports/sqlserver-sleeping-transaction-20261120-195526-966546/`。
+其中保存 summary.json、前后独立 DMV、目录真值、verified_root.json、生命周期、
+owner_cleanup.json、权限前后快照、清理复核及现有 CLI 验证输出。
+
+- 阻塞原始同次 JSON/HTML：
+  `reports/slow-sqlserver-e2e-328de6ccdb994e4199c6389016aac04b/Baseline.json` / `Baseline.html`。
+  原入口退出 0，COMPLETE，活动请求 1、事务行 2，VisibleSqlParity=PASS。
+- 解除原始同次 JSON/HTML：
+  `reports/slow-sqlserver-e2e-cb9794251ace4f948df0975b28f78636/D.json` / `D.html`。
+  原入口退出 0，COMPLETE，活动请求 0、事务行 0，原根/事务/同身份测试会话不再存在。
+- `Baseline_cli_verification.txt`、`D_cli_verification.txt` 为实际 PowerShell 入口的
+  CLI 验证结果。该入口使用 --quiet，未把它描述成完整实时人类控制台输出。
+  `same_capture_cli_offline_replay.txt` 是由同一原始 JSON 经正式控制台 Renderer
+  生成的 **ISOLATED_OFFLINE_TEST** 重放，未另行数据库采集或伪称实机 stdout。
+- `same_capture_validation.json`：90 项归档证据断言通过，包括根/事务身份、采样区间、
+  4 行锁资源每行 13 列、HoBT/对象/索引/分区、角色模式状态、HTML Sleeping 与事务
+  持续时间/确认状态、CLI 重放及解除清理。原始报告文件 SHA-256 同时留存。
+
+根连接在采集后收到正常释放信号，约 4.66 秒客户端空闲窗口后自行回滚并关闭；等待方
+UPDATE 随后返回，再自行回滚并关闭，无强制取消。首次临时协调器清理断言退出 1：
+新观察连接立即复用 SPID=51，login_time=2026-11-20T11:55:32.070000，身份变为
+ dba_monitor / DBAToolkit-P5-Permission-Observer。不能把这个新连接误认作残留 sa 根。
+原 cleanup_native.json、intermediate_summary.json 和失败现场不改写；新增
+cleanup_identity_revalidation.json 按 session_id + login_time + 账号/程序身份复核，
+原会话、原 transaction_id、原事务持有锁、夹具程序会话均为 0。D 入口再次独立确认解除。
+这是临时验收协调器的 SPID-only 误判，未发现产品缺陷，未重新制造负载。
+
+AdventureWorks2022 完整权限/角色/SID 前后快照精确一致，CONNECT=1、VIEW DEFINITION=1，
+监控账号非 sysadmin、db_owner 或数据库所有者。本轮无任何授权/拒绝变更，故不需要恢复
+授权；没有创建对象或修改结构，只有两条夹具 UPDATE，并均正常 ROLLBACK。
+
+### ISOLATED_OFFLINE_TEST：专项回归与质量门禁
+
+- `.venv/Scripts/python.exe -m pytest tests/test_slow.py tests/test_sqlserver.py tests/test_sqlserver_lock_resources.py tests/test_sqlserver_cross_database_locks.py tests/test_slow_report_json_html_parity.py tests/test_p5_blocking_report.py tests/test_sqlserver_slow_snapshot.py -q --tb=short --basetemp=.tmp/sleeping-pytest-temp -o cache_dir=.tmp/sleeping-pytest-cache`
+  在 Windows Desktop / 项目 .venv、DBA_TOOLKIT_SYSTEM_TESTS=0 下执行：**395 passed**，
+  10.36s，退出 0、失败 0；日志 `.tmp/sleeping-pytest.log`。
+- Ruff `check dba tests scripts`：退出 0。Strict MyPy `--strict --explicit-package-bases`
+  检查 dba 及既定七个验收入口：89 文件通过，退出 0。完整命令与日志位置见 quality_gates.json。
+- `dba validate`：4 资产定义、120 SQL 脚本通过，退出 0，不连接数据库。
+- `git diff --check`：退出 0。无产品/SQL/正式夹具/验收脚本/测试源代码改动，按本轮要求
+  未重复无关全量 pytest；全量结果为 NOT_EXECUTED，不挪用历史通过数。
+
+本轮只增量更新四份追踪文档；所有原有产品、SQL、测试、权限文档、Inventory、参考包
+和未跟踪成果保持原哈希，原 Acceptance 字节前缀完整保留。HOBT/ALLOCATION_UNIT
+维持 NOT_OBSERVED，旧版本/其他数据库/其他 P5 缺口没有提前验收。P5 保持 IN_PROGRESS，
+不提交、不推送，等待人工审阅。
+
+
+## 131. D 阶段 HTML TOP 3 与快照状态文案定向修复 — 2026-11-20
+
+范围：既有 `V091-P5-WORKBENCH-001` 的展示层修复，CODE_COMPLETE，
+ISOLATED_OFFLINE_TEST 验证通过，等待人工审阅；父任务继续 IN_PROGRESS。
+§130 Sleeping 根阻塞及正常回滚解除的 VERIFIED 结论、SPID 复用和清理协调器失败
+原始记录全部保留。本节不重新进行数据库 E2E，也不修改既有实机验收结论。
+
+### 现场核验与根因
+
+只读检查原始
+`reports/slow-sqlserver-e2e-cb9794251ace4f948df0975b28f78636/D.json` / `D.html`：
+priority_candidates=[]，活动请求/阻塞请求为 0，根节点和事务为空；all_sessions 中
+仍有一个普通空闲 SQLServerCEIP 会话。incident_summary 为 HEALTHY / INFO /
+COMPLETE、primary_problem=UNKNOWN、observed_now=NOT_DETECTED；
+performance_triage.status=UNKNOWN。
+
+Presenter 的 wb-top-impact 先读候选，但在榜单为空时从 shown（包括普通会话）补位，
+并能用阻塞图 influential 重新生成榜单，绕过了候选来源/排序约定。Renderer 又直接
+把 SQL Server HEALTHY 映射为“健康”，只有 PostgreSQL 有历史快照范围的特殊文案。
+这些问题位于展示映射，不是 Collector、Incident 或候选生成规则缺陷。
+
+### 最小修复与既有功能保护
+
+- `dba/reporting/presenters.py`：TOP 3 仅来自 priority_candidates 的前 3 个条目，
+  保持候选顺序和身份；删除普通会话补位和图节点重建榜单。对已选中的阻塞候选，
+  仍展示直接阻塞/下游影响数、根/中间角色与异常图归因未知提示，不改阻塞分析。
+- `dba/reporting/html_renderer.py`：空候选显示“本次采样未发现具有业务影响的会话。”。
+  仅 HEALTHY + COMPLETE + INFO/OK 显示“未发现当前活动异常”，并解释
+  “仅表示本次采样未观察到明显活动异常，不代表数据库整体健康状况已经评估。”。
+  不完整的 HEALTHY 输入显示证据不足，UNKNOWN、CRITICAL、WARNING 等仍沿用
+  对应严重程度/样式。PostgreSQL 既有未观测到阻塞文案也要求完整证据。
+- `dba/reporting/templates/slow_report.html`：加入快照范围说明占位；TOP 3 的排序说明
+  改为按诊断分诊优先级。保留原事件处理、详情抽屉和各页面 ID/链接。
+- `tests/test_slow_html_overview.py`：新增 33 个参数化用例，覆盖四库空/缺失候选、
+  1–4 个候选及 TOP 3 边界、混入普通空闲会话、图节点不能替代空候选、精确顺序/
+  影响数/详情索引、唯一 ID/有效链接、四库完整健康快照、异常/UNKNOWN、四库不完整
+  证据以及模型/JSON 数据不变。
+- `tests/test_p5_blocking_report.py`：原传播链测试显式使用现有 build_priority_candidates
+  准备输入，与正式 CLI 先分诊再展示的约定一致；原 99/98 影响数和根/中间节点
+  断言保留，没有放宽。未修改 `tests/test_html_reports.py` 的已有未提交差异。
+
+原 Presenter 未提交增量中，104/109 个新增行逐字保留；另 5 行是本轮明确授权替换的
+TOP 3 图节点重建部分，原直接/下游影响值仍由回归断言保护。Renderer 的既有 6 个
+新增行全部逐字保留。最近批处理字段、锁证据、计划命令提示及其他历史增量不丢失。
+
+### 原始快照离线重放与一致性
+
+最终独立输出：`reports/d-html-display-fix-20261120-204846-205136/`，包含
+`D.replayed.html`、`Blocked.replayed.html`、`validation.json`；不覆盖任何原报告。
+前次过程重放 `reports/d-html-display-fix-20261120-204557-943289/` 亦保留。
+
+使用原始 D.json 和 §130 的阻塞 Baseline.json，通过既有 SlowReport、IncidentSummary、
+Presenter/Renderer 重建 HTML；重放过程显式禁止 socket 创建。
+
+- D：TOP 3 为空且显示指定空状态；SQLServerCEIP 仍保留在普通会话展示；顶部为
+  “未发现当前活动异常 · 提示”；原始 JSON HEALTHY、COMPLETE、UNKNOWN 等字段
+  原样保留，未把性能分诊 UNKNOWN 改为健康。
+- 阻塞快照：候选顺序与原始 JSON 前三项一致；Sleeping 根会话 51 正常显示，
+  直接/下游影响均为 1；IDLE_TRANSACTION_BLOCKER、事务及锁证据原样保留。
+- 两份输出均无重复 ID，所有内部锚点及 TOP 3→会话行→详情索引均有效。
+  渲染前后 report/incident dataclass 内容相等，源 JSON 字节不变。
+- 本轮修改前记录的 856 个历史报告文件 SHA-256 全部不变，包括 §128/§129/§130
+  原始 JSON、HTML 和 SPID 复用失败/清理记录。重放是 ISOLATED_OFFLINE_TEST，
+  不能描述成新的 WINDOWS_LOCAL_REAL_E2E。
+
+### 实际执行的回归与质量门禁
+
+在项目 .venv、Windows PowerShell Desktop 下，系统数据库测试明确关闭
+`DBA_TOOLKIT_SYSTEM_TESTS=0`，未读取真实凭据、未连接数据库。
+
+1. 最终定向命令：`.venv/Scripts/python.exe -m pytest tests/test_slow_html_overview.py tests/test_html_reports.py tests/test_p5_blocking_report.py tests/test_slow_report_json_html_parity.py tests/test_slow_report_interactions.py -q --tb=short --basetemp=.tmp/d-html-final-focus-temp -o cache_dir=.tmp/d-html-final-focus-cache`。
+   **183 passed，2.98s，退出 0**；日志 `.tmp/d-html-final-focus.log`。
+2. 全量命令：`.venv/Scripts/python.exe -m pytest -q --tb=short --basetemp=.tmp/d-html-full-temp -o cache_dir=.tmp/d-html-full-cache`。
+   **2255 passed，3 skipped，118.71s，退出 0**；日志 `.tmp/d-html-full.log`。
+   最后仅调整排序说明文字后再次完成上述 183 项定向测试及离线重放，无诊断逻辑改动。
+3. `.venv/Scripts/ruff.exe check dba tests scripts`：通过，退出 0。
+4. `.venv/Scripts/mypy.exe --strict --explicit-package-bases dba scripts/acceptance/verify_mysql_timeout.py scripts/acceptance/verify_postgresql_timeout.py scripts/acceptance/verify_oracle_timeout.py scripts/acceptance/oracle_tcp_delay_proxy.py scripts/acceptance/oracle_session_observer.py scripts/acceptance/verify_oracle_sys_timeout.py scripts/acceptance/oracle_ping_recovery_proxy.py`：89 文件通过，退出 0。
+5. `.venv/Scripts/dba.exe validate`：4 资产定义 / 120 SQL 脚本通过，退出 0，无数据库访问。
+6. `git diff --check`：通过，退出 0。门禁日志 `.tmp/d-html-{ruff,mypy,validate}.log`。
+
+初次新增交互断言错误地把 data-session-detail 的行索引当作 SPID，导致 4 个新用例失败；
+按实际 JavaScript 的 data-session→data-detail-index→data-session-detail 链路修正测试，
+并继续逐项核对目标存在。原首次日志 `.tmp/d-html-focus.log` 保留，未删除交互检查。
+
+本轮未修改 Adapter、Collector、采集 SQL、Registry、事务/锁/阻塞分析、Incident、
+Triage 候选生成、权限、Inventory 或凭据逻辑。未提交、未推送。浏览器人工视觉/点击
+验收尚未执行；本节只有源码/离线自动验证，P5 后续实机矩阵不因此完成。
+
+
+## 132. 外部 Chromium 复核与真正的 SQL Server Baseline 实机尝试 — 2026-11-20
+
+父任务：V091-P5-WORKBENCH-001，Backlog 状态维持 IN_PROGRESS，无新 Task ID。
+本轮不修改 Presenter、Renderer、模板或其他产品/验收源代码，不启动任何负载，
+不执行 Scenario A/B/C/D。§130 Sleeping/回滚子场景 VERIFIED 及原 SPID 复用、
+清理协调器失败和后续确认记录均保持原样。
+
+### 用户提供的外部 Chromium 独立审查（非 Windows 本地 Chrome / 非数据库 E2E）
+
+审查对象（原文件未改）：
+
+- `D:\DBA\DBAToolKit\reports\d-html-display-fix-20261120-204846-205136\D.replayed.html`
+- `D:\DBA\DBAToolKit\reports\d-html-display-fix-20261120-204846-205136\Blocked.replayed.html`
+
+证据来源为本轮用户提供的、对上传 HTML 的外部 Chromium 审查，桌面 1440×1000、
+移动 390×844；不是本次代理亲自执行的浏览器测试，不是 Windows 宿主机 Chrome
+验收，也不是新的 WINDOWS_LOCAL_REAL_E2E。
+
+D：TOP 3 空状态、快照 HEALTHY 文案/整体健康未评估说明正确，普通 Session 51 保留，
+抽屉、其他会话附录、搜索、筛选正常。Blocked：TOP 3 顺序 51、55，Session 51 可见
+事务 153272，Session 55 可见 LCK_M_X，Session 56 未进入 TOP 3；导航、搜索、筛选、
+详情抽屉正常。两份均未发现 JavaScript 控制台错误或页面级横向溢出。
+
+遗留 UI 文案“严重 · 严重”仅登记为现有 P5 UI 后续项，本轮不修，不新建 Task ID，
+不将其归因为 §131 TOP 3 修复引入的缺陷。原 validation.json 实际未含
+browser_manual_review 字段；同目录 quality_gates.json 的该字段仍为 NOT_EXECUTED。
+两份原始 JSON 均不改写，外部审查不追溯改写此前未执行的证据标签。
+
+独立来源记录：
+`D:\DBA\DBAToolKit\reports\sqlserver-baseline-acceptance-20261120-214357-4878\external_browser_review.json`。
+
+### WINDOWS_LOCAL_REAL_E2E：宿主门禁与 Preflight
+
+实际 Windows 11，OS=10.0.26200.0；PSEdition=Desktop，PowerShell=5.1.26100.9818，
+实际进程 `C:\WINDOWS\System32\WindowsPowerShell\v1.0\powershell.exe`，工作目录
+`D:\DBA\DBAToolKit`，Python `D:\DBA\DBAToolKit\.venv\Scripts\python.exe`、win32。
+先通过宿主门禁，再读取唯一选定 Inventory 和执行项目现有凭据门禁。
+
+Inventory：`D:\DBA\DBAToolKit\config\inventory\sqlserver\test.sqlserver.yaml`；
+Asset=sqlserver2022，environment=test，127.0.0.1:1433，连接库 master。
+原入口重新检查现有 Credential Session、凭据可用性、dba_monitor 身份、数据库连接、
+NON_PRIVILEGED 分类和 READY；正常 CredentialResolver 未绕过、未替换认证或扩大权限。
+数据库实际版本 16.0.4305.5。`-Scenario Baseline -PreflightOnly` 返回 READY。
+
+宿主/预检证据：
+
+- `D:\DBA\DBAToolKit\reports\sqlserver-baseline-acceptance-20261120-214357-4878\host.json`
+- `D:\DBA\DBAToolKit\reports\sqlserver-baseline-acceptance-20261120-214357-4878\preflight.json`
+
+### Baseline 正式结果：FAILED，未生成 verification.json
+
+在 READY 后，仅运行一次现有
+`D:\DBA\DBAToolKit\scripts\acceptance\verify_sqlserver_slow_snapshot.ps1 -Inventory D:\DBA\DBAToolKit\config\inventory\sqlserver\test.sqlserver.yaml -Scenario Baseline`。
+未使用旧快照或离线重建冒充本次采集，未制造阻塞或启动负载。
+
+新原始报告：
+
+- `D:\DBA\DBAToolKit\reports\slow-sqlserver-e2e-8cc3d36b972c42fca3ab7e1e9afb0975\Baseline.json`
+- `D:\DBA\DBAToolKit\reports\slow-sqlserver-e2e-8cc3d36b972c42fca3ab7e1e9afb0975\Baseline.html`
+
+JSON envelope.success=true，Python json.loads 与 Desktop PowerShell ConvertFrom-Json
+均成功；5 个 Collector 全部 success=true、truncated=false、error=null，行数分别为
+active_sessions=1、active_requests=0、transactions=0、connections=1、lock_resources=0。
+root_blockers=0、priority_candidates=[]，整体 COMPLETE，快照 BEST_EFFORT；没有把失败
+或缺失字段伪装为 0。该无负载快照不代表并发/阻塞/其他 P5 场景验收。
+
+JSON 采集起止 2026-11-20T13:44:32.766359+00:00 → 13:44:32.847785+00:00；
+正式调用在 Windows 本地 21:44:29.7120540+08:00 → 21:44:33.6562406+08:00。
+JSON 的 report_path 指向同一新目录 Baseline.html，二者由同一次正式命令生成。
+
+正式入口退出 1：嵌入 Python 比较器在状态断言处返回
+`AssertionError: HTML status or severity differs`。具体源码仍要求
+`display_label(summary['status']) + ' · ' + display_label(summary['severity'])`，
+实际期待“健康 · 提示”；§131 的已确认 HTML 文案是“未发现当前活动异常 · 提示”。
+这是验收器旧展示映射与当前展示契约不一致，不是采集错误、权限问题或原生数据库错误。
+本轮不修改验收器，也不回退已确认的 HTML 设计。
+
+完整比较器未通过，其后剩余断言 NOT_EXECUTED。新报告目录的 verification.json
+**不存在且未补造**；§114 要求的完整 Baseline 验收仍未满足，结论 FAILED，不能将
+JSON 解析/采集成功转换成正式 Baseline 通过。停止后续数据库操作及所有其他场景。
+
+失败与离线定位证据：
+
+- `D:\DBA\DBAToolKit\reports\sqlserver-baseline-acceptance-20261120-214357-4878\failure.json`
+- `D:\DBA\DBAToolKit\reports\sqlserver-baseline-acceptance-20261120-214357-4878\offline_failure_analysis.json`
+- `D:\DBA\DBAToolKit\reports\sqlserver-baseline-acceptance-20261120-214357-4878\powershell_json_parse.json`
+
+后两项是对新实机文件的 ISOLATED_OFFLINE_TEST 检查，不是修改原报告或补作完整验收。
+建议下一轮单独批准最小比较器展示映射修正与健康/未知/不完整回归；保留原生状态、
+严重程度以及全部原有比较断言。先完成正式 Baseline 再考虑后续场景，不自动执行。
+
+### 工作区、证据与质量保护
+
+只增量更新四份追踪文档，HEAD=6c93f053a1729cfa63f0cd208b9a00bedb4c4a18、
+main 分支不变，暂存区为空，现有未提交/未跟踪产品成果保留。修改前记录的 865 个
+历史产物（含原浏览器重放及 quality_gates.json）保持 SHA-256 一致；原 Acceptance
+字节前缀完整保留。只读监控连接由现有 CLI 生命周期关闭，本轮未创建负载会话、
+测试事务或对象，无需 ROLLBACK/权限恢复；不为清理额外执行 SQL。
+
+未修改源代码，无需重复全量 pytest；本轮 pytest/Ruff/MyPy/Registry 未重跑，
+均为 NOT_EXECUTED，不挪用 §131 历史结果。本轮实际执行了宿主门禁、Preflight、
+一次 Baseline、Python/PowerShell 离线解析及 git diff --check（退出 0）。
+无 GRANT/REVOKE/KILL/CANCEL/DDL/DML、无配置修改、无提交或推送，等待人工审阅。
+
+
+## 133. Baseline 比较器最小修复、离线重放及正式实机通过 — 2026-11-20
+
+父任务 V091-P5-WORKBENCH-001 保持 IN_PROGRESS。本节仅完成原 §114 要求的真正
+无负载 SQL Server 2022 Baseline 子场景，VERIFIED；不新建 Task ID，不启动其他
+Scenario A/B/C/D。§132 FAILED 原始记录、失败 JSON/HTML 和无 verification.json
+的事实不改写；§130 Sleeping VERIFIED 及原始协调器失败/SPID 复用记录仍保持原样。
+
+### 修复范围与边界
+
+只修改验收脚本
+`D:\DBA\DBAToolKit\scripts\acceptance\verify_sqlserver_slow_snapshot.ps1`
+及现有测试
+`D:\DBA\DBAToolKit\tests\test_sqlserver_slow_snapshot.py`。
+
+此前比较器总是 display_label(status)，导致 COMPLETE / HEALTHY / INFO 仍期待
+“健康 · 提示”。现在仅在 HEALTHY + COMPLETE + INFO/OK 三条件同时成立时，
+预期状态显示“未发现当前活动异常”；其余输入仍用 display_label(status)。严重程度
+始终用原 display_label(severity)，包括 OK 的既有映射，不改 JSON 原生值。
+特殊情况还必须包含完整范围说明：
+“仅表示本次采样未观察到明显活动异常，不代表数据库整体健康状况已经评估。”。
+嵌入 Python 使用 Unicode 转义，避免 Desktop stdin 编码改变中文常量。
+
+所有原有诊断结论、完整性、BEST_EFFORT、SQL/会话数量、顺序、并发状态统计、
+SQL/复制文本及截断等比较断言保留。测试扩展复用原 compare_pair fixture；原有
+测试函数及其断言不变，只增加可控 summary/展示/说明输入和 JSON 字节不变断言。
+未修改 Presenter、Renderer、模板、Collector、Adapter、Incident/Triage、Registry、
+SQL、Inventory、权限或凭据逻辑。当前比较器对不满足特殊条件的输入按本轮明确合同
+保留通用映射；正式入口仍先拒绝不完整快照，不放宽完整性门禁。
+
+### ISOLATED_OFFLINE_TEST：定向、语法与完整离线重放
+
+Windows PowerShell Desktop / 项目 .venv，DBA_TOOLKIT_SYSTEM_TESTS=0。
+
+- 六种正向边界：HEALTHY/COMPLETE/INFO、HEALTHY/COMPLETE/OK 使用新状态文案；
+  HEALTHY/PARTIAL/INFO、HEALTHY/COMPLETE/WARNING、UNKNOWN/COMPLETE/INFO、
+  CRITICAL/COMPLETE/CRITICAL 保留原通用状态映射。严重程度独立精确比较。
+- 新增 19 项：上述六种边界、对应错误状态拒绝、两类允许严重程度下缺失/截断说明
+  拒绝，以及错误严重程度拒绝。未将完整相等比较改为关键词检查。
+- 命令：`.venv/Scripts/python.exe -m pytest tests/test_sqlserver_slow_snapshot.py tests/test_slow_html_overview.py tests/test_html_reports.py -q --tb=short --basetemp=.tmp/baseline-fix-focus-temp -o cache_dir=.tmp/baseline-fix-focus-cache`。
+  **149 passed，3.19s，退出 0**；其中比较器共 46 个参数化用例。
+  日志 `D:\DBA\DBAToolKit\.tmp\baseline-fix-focus.log`。
+- System.Management.Automation.Language.Parser.ParseFile：语法错误 0，退出 0。
+  Ruff `check dba tests scripts` 和 Strict MyPy（既定 dba + 七验收入口，89 文件）
+  均退出 0。未重复全量 pytest/Registry：NOT_EXECUTED，不挪用历史通过结果。
+
+对原失败目录执行现有正式 ReplayDirectory 模式、完整运行原比较器：
+`D:\DBA\DBAToolKit\reports\slow-sqlserver-e2e-8cc3d36b972c42fca3ab7e1e9afb0975`。
+结果 PASSED、ISOLATED_OFFLINE_TEST，全部原有断言通过，无数据库访问。
+该旧目录未生成 verification.json，JSON/HTML 字节哈希保持不变。
+
+离线结果：
+`D:\DBA\DBAToolKit\reports\sqlserver-baseline-comparator-20261120-220625-7123\offline_replay.json`。
+
+### WINDOWS_LOCAL_REAL_E2E：重新 Preflight 与唯一一次正式 Baseline
+
+实际宿主 Windows 11 / 10.0.26200.0，Desktop 5.1.26100.9818，进程
+`C:\WINDOWS\System32\WindowsPowerShell\v1.0\powershell.exe`，固定工作目录
+`D:\DBA\DBAToolKit`，Python
+`D:\DBA\DBAToolKit\.venv\Scripts\python.exe`、平台 win32。
+宿主门禁先于 Inventory 和凭据访问。离线重放及定向全部通过后才重新预检。
+
+Inventory `D:\DBA\DBAToolKit\config\inventory\sqlserver\test.sqlserver.yaml`，
+Asset sqlserver2022，test / 127.0.0.1:1433 / master，dba_monitor、NON_PRIVILEGED，
+实际版本 16.0.4305.5。原脚本重新通过现有 Credential Session / 正常 CredentialResolver
+身份门禁，Preflight=READY。未绕过凭据检查、未换账号或调整权限。
+
+仅运行一次原正式入口 -Scenario Baseline，新目录为
+`D:\DBA\DBAToolKit\reports\slow-sqlserver-e2e-c062395d4097426a898b016250785e2e`。
+退出 0，全部原比较器断言通过，实际输出：
+
+- `D:\DBA\DBAToolKit\reports\slow-sqlserver-e2e-c062395d4097426a898b016250785e2e\Baseline.json`
+- `D:\DBA\DBAToolKit\reports\slow-sqlserver-e2e-c062395d4097426a898b016250785e2e\Baseline.html`
+- `D:\DBA\DBAToolKit\reports\slow-sqlserver-e2e-c062395d4097426a898b016250785e2e\verification.json`
+
+verification.json 由原入口真实生成：Evidence=WINDOWS_LOCAL_REAL_E2E、ReplaySource=null、
+Status=PASSED、Scenario=Baseline、Target=127.0.0.1:1433、Version=16.0.4305.5、
+Database=master、MonitorAccount=dba_monitor、ActiveRequests=0、Running=0、Runnable=0，
+CollectorCounts 为 active_requests=0、active_sessions=1、transactions=0、connections=1，
+CollectionCompleteness=COMPLETE、SnapshotConsistency=BEST_EFFORT、VisibleSqlParity=PASS。
+Json/Html 字段精确指向上述同目录文件，与正式命令返回对象逐字段一致。
+
+五个采集模块（含 lock_resources）均成功、未截断、无错误；空行不是错误替代。
+根阻塞、事务和候选均为 0。这只是空闲 Baseline，不是高并发/其他场景通过。
+BEST_EFFORT 表示顺序非原子采样，不能误作采集不完整。
+
+JSON 采集时间：2026-11-20T14:07:08.182302+00:00 →
+14:07:08.218884+00:00；report_written_at=14:07:08.226739+00:00。
+HTML 显示“采集结束 2026-11-20 22:07:08+08:00”，与 JSON 对应时区/秒精度一致。
+JSON 内部采集/分诊/结束/写入顺序和本次单一命令起止区间均核对通过。
+既有 verification schema 不含独立采集时间字段，未伪造字段；以相同返回对象、
+精确报告路径及文件写入时间处于同一 invocation 范围内确认其归属。
+
+其他证据完整路径：
+
+- `D:\DBA\DBAToolKit\reports\sqlserver-baseline-comparator-20261120-220625-7123\host.json`
+- `D:\DBA\DBAToolKit\reports\sqlserver-baseline-comparator-20261120-220625-7123\preflight.json`
+- `D:\DBA\DBAToolKit\reports\sqlserver-baseline-comparator-20261120-220625-7123\baseline_result.json`
+- `D:\DBA\DBAToolKit\reports\sqlserver-baseline-comparator-20261120-220625-7123\invocation.json`
+- `D:\DBA\DBAToolKit\reports\sqlserver-baseline-comparator-20261120-220625-7123\same_capture_validation.json`
+- `D:\DBA\DBAToolKit\reports\sqlserver-baseline-comparator-20261120-220625-7123\quality_gates.json`
+
+同次验证文件为对实机原产物的离线检查，明确标记 ISOLATED_OFFLINE_TEST，未替代
+正式 verification.json，也未改写原产物。
+
+### 工作区与后续边界
+
+仅脚本/测试和必要追踪文档增量修改；其他既有产品、参考包、Inventory 和未跟踪成果
+均保留原哈希。修改前的 875 个历史报告文件（包括 §132 FAILED 与旧浏览器审查标记）
+全部保持哈希一致，原 Acceptance 字节前缀保持完整。git diff --check 退出 0。
+main / HEAD=6c93f053a1729cfa63f0cd208b9a00bedb4c4a18 不变，暂存区为空。
+
+§114 的完整 Baseline 门禁本次已满足，但 P5 不因此关闭。等待人工审阅后再选择既有
+后续 P5 场景；本轮未自动进入 A/B/C/D、未启动负载、未使用 sa 采集、无任何数据库
+配置/权限/DDL/DML/KILL/CANCEL 操作，不提交、不推送。遗留“严重 · 严重”仍为
+既有 UI 待办，本轮不修。
+
+
+## 134. Slow HTML 中文展示完整性修复 — 2026-11-20
+
+范围：现有 V091-P5-WORKBENCH-001 的展示层本地化，CODE_COMPLETE，离线回归通过，
+等待人工审阅；父任务保持 IN_PROGRESS。§133 正式 Baseline VERIFIED 原始记录与
+JSON/HTML/verification.json 不改写，不重新连接数据库或制造负载。
+
+### 审计范围、遗漏与处理
+
+以原只读文件
+`D:\DBA\DBAToolKit\reports\slow-sqlserver-e2e-c062395d4097426a898b016250785e2e\Baseline.html`
+及既有非空 Sleeping 阻塞快照为依据，检查六页主界面、实例/时间/配置、SQL、阻塞、
+会话/高级附录、锁对象、计划、资源、弹窗、按钮/搜索/空状态/错误状态、无障碍标签，
+并检查共用移动响应式/打印 CSS 和实际共享文字路径。
+
+确认并修复的遗漏：
+
+- 主配置卡片直接显示内部键和 `value (DEFAULT)`；现有 ReportModel 原始 metadata
+  键值保持不变，增加折叠的“诊断配置原始键（高级参考）”展示节。Renderer 主卡片
+  仅使用该节的中文名称和格式化值，原键仅保留为高级参考，不改读取逻辑或 Schema。
+- 统一 DIAGNOSTIC_CONFIGURATION_LABELS（名称 + 单位），覆盖用户要求的十项并
+  补充三库空闲事务参数：
+  diagnostic_sql_timeout_seconds → SQL 诊断超时时间（秒）；
+  slow.threshold_seconds → 慢 SQL 判定阈值（秒）；
+  limits.top_n → TOP 榜单展示数量（项）；
+  concurrency.active_requests_threshold → 高并发活动请求阈值（个活动请求）；
+  transactions.idle_threshold_seconds → 空闲事务判定阈值（秒）；
+  transactions.sqlserver_long_transaction_seconds → SQL Server 长事务判定阈值（秒）；
+  plans.sqlserver.max_xml_bytes → 执行计划 XML 最大字节数（字节）；
+  plans.sqlserver.top_operators → 执行计划重点算子数量（个算子）；
+  plans.sqlserver.large_scan_rows → 大规模扫描行数阈值（行）；
+  plans.sqlserver.cardinality_ratio_warning → 估算行数偏差预警倍数（倍）；
+  plans.sqlserver.cardinality_ratio_critical → 估算行数偏差严重倍数（倍）。
+- DEFAULT → 默认值；SETTINGS_ENGINE → 旧引擎配置；SETTINGS_GLOBAL → 全局诊断配置；
+  INVENTORY_DEFAULTS → 资产默认配置；INVENTORY_INSTANCE → 实例配置；CLI → 命令行显式参数。
+  例如 3600 (DEFAULT) → 3600 秒（默认值）。未知配置名明确显示“未识别的诊断配置项”，
+  单位/来源缺失分别显示“单位未定义”/“配置来源未知”，原键仅在折叠参考中安全转义。
+- INCIDENT WORKBENCH → 数据库故障诊断工作台；环境字段 test → 测试环境，
+  UNKNOWN → 未知，自定义环境名称保留；不把原生用户名/程序名等值中的 test 改写。
+- Session → 会话 ID，Session / Request → 会话 ID / 请求 ID，Schema → 架构，
+  Evidence limitation → 证据限制。补齐原本直接逃逸标签而未走映射的 SQL/会话表头
+  及详情网格标签路径，保留内部字段名和索引/详情关联。
+- 两个搜索框统一中文占位；品牌和占位均由统一映射注入模板，不散落翻译表。
+  导航、弹窗、复制/关闭/搜索/筛选/空状态及辅助标签原已中文的路径保持不变。
+- lock_resources 补入采集器映射“锁资源”；现有 active_sessions/active_requests/
+  transactions/connections 的中文名称保留，技术采集器名仍在高级附录括号内供排障。
+- 计划页内联 Session、Slow 文字改为中文；引擎提示中的“Slow 不采集”改为
+  “慢 SQL 诊断不采集”；Top SQL Delta 产品说明改为“Top SQL 增量分析”。
+  既有 SQL Server 独立计划分析、原生命令文本和不自动采集/执行计划的边界不变。
+- 非空锁报告中发现产品解析状态 RESOLVED/UNRESOLVED/PARTIAL/NOT_APPLICABLE 仍为英文，
+  仅对“解析状态”字段分别显示“已解析/未解析/部分解析/不适用”，UNKNOWN 显示未知。
+  数据库原生 KEY/OBJECT/PAGE 等类型、X/U 等模式、GRANT/WAIT/CONVERT 等状态不翻译。
+
+没有对整个 HTML、SQL、JSON、代码片段或数据库原生数据做全局字符串替换。
+配置数值/来源、超时预算、安全上限、诊断规则及原生锁/对象身份全部不变。
+重复严重程度“严重 · 严重”属于既有独立 UI 待办，本轮未顺带处理。
+
+### 修改文件（完整 Windows 路径）
+
+- `D:\DBA\DBAToolKit\dba\reporting\normalizers.py`：统一配置/术语/来源/字段特定状态映射。
+- `D:\DBA\DBAToolKit\dba\reporting\presenters.py`：增加配置高级参考节及产品说明汉化，保留原 metadata/JSON。
+- `D:\DBA\DBAToolKit\dba\reporting\html_renderer.py`：主元数据、表头/详情、计划/引擎提示接入统一映射。
+- `D:\DBA\DBAToolKit\dba\reporting\templates\slow_report.html`：品牌/搜索文案占位替代，不改布局 CSS 或 JS。
+- `D:\DBA\DBAToolKit\tests\test_slow_localization.py`：新增 44 个参数化回归用例。
+- `D:\DBA\DBAToolKit\tests\test_diagnostic_config.py`：保持原始 metadata/JSON 断言，HTML 预期改为精确中文值及来源。
+- `D:\DBA\DBAToolKit\tests\test_html_reports.py`：既有计划说明断言改为对应中文，原计划/安全断言保留。
+- 本节和 Backlog、Progress、TODO 的必要增量交接记录。
+
+### 独立报告与前后对照：ISOLATED_OFFLINE_TEST
+
+最终输出（原始报告完全保留）：
+
+- `D:\DBA\DBAToolKit\reports\slow-localization-20261120-224641-771070\Baseline.replayed.html`
+- `D:\DBA\DBAToolKit\reports\slow-localization-20261120-224641-771070\Blocked.replayed.html`
+- `D:\DBA\DBAToolKit\reports\slow-localization-20261120-224641-771070\validation.json`
+- `D:\DBA\DBAToolKit\reports\slow-localization-20261120-224641-771070\localization_audit.json`
+
+audit 中列出原十项实际配置的 before_value、after_label、after_value、技术术语保留清单
+及剩余 ASCII 文本分类。过程版本
+`D:\DBA\DBAToolKit\reports\slow-localization-20261120-224108-647113` 同样保留。
+
+重放仅使用原 JSON，经既有 SlowReport/IncidentSummary/Presenter/Renderer，不访问凭据，
+并禁止 socket 创建。两份 JSON 原始字节、report/incident 数据模型前后相等，候选身份/
+顺序、影响数、SQL、事务及锁原生证据未变。ID 无重复，内部锚点与会话详情目标有效。
+Baseline 原 ten 个配置名称/值全部通过中文和单位校验；未知键和 HTML 注入字符受转义。
+桌面/移动/打印共用同一汉化 DOM 与原响应式/打印 CSS，没有引入第二份语言内容。
+**人工浏览器视觉、移动端实际溢出测量和 PDF 渲染验收仍为 NOT_EXECUTED**，不能把结构
+回归描述为新的浏览器或数据库实机验收。
+
+### 测试与质量门禁
+
+Windows Desktop / 项目 .venv，DBA_TOOLKIT_SYSTEM_TESTS=0，不连接真实数据库。
+
+- 定向：`.venv/Scripts/python.exe -m pytest tests/test_slow_localization.py tests/test_html_reports.py tests/test_diagnostic_config.py tests/test_slow_html_overview.py tests/test_slow_status_concurrency.py tests/test_slow.py tests/test_sqlserver_lock_resources.py tests/test_sqlserver_cross_database_locks.py -q --tb=short --basetemp=.tmp/slow-l10n-final2-focus-temp -o cache_dir=.tmp/slow-l10n-final2-focus-cache`。
+  **575 passed，7.64s，退出 0**；日志 `D:\DBA\DBAToolKit\.tmp\slow-l10n-final2-focus.log`。
+- 最终全量：`.venv/Scripts/python.exe -m pytest -q --tb=short --basetemp=.tmp/slow-l10n-full-final-temp -o cache_dir=.tmp/slow-l10n-full-final-cache`。
+  **2318 passed，3 skipped，119.24s，退出 0**；日志
+  `D:\DBA\DBAToolKit\.tmp\slow-l10n-full-final.log`。
+- Ruff `check dba tests scripts`：退出 0。
+- Strict MyPy `--strict --explicit-package-bases`，dba 及既定七个验收入口：89 文件通过，退出 0。
+- `dba validate`：4 资产定义 / 120 SQL 脚本（含 Registry 安全/摘要校验）通过，退出 0；无数据库访问。
+- `git diff --check`：退出 0。
+
+初轮全量发现三个真实展示回归（test_slow 的混合 WAITFOR 展示及 test_slow_status_concurrency
+两个缺失状态用例）：Environment=UNKNOWN 被新映射直接返回英文。已恢复字段特定的
+既有中文降级，并补充 UNKNOWN/自定义环境测试；原安全/诊断断言不删不改。初轮失败
+和后续过程日志保留，以上仅最终稳定代码的结果。
+
+### 保护与遗留
+
+修改前记录的 887 个历史报告文件 SHA-256 全部不变，包含 §133 三份原始产物；原 Acceptance
+字节前缀（含 §132 FAILED、§133 VERIFIED）完整保留。其他 Adapter/Collector/SQL/Registry、
+凭据/Inventory/权限、配置 Schema、诊断规则及本轮范围外的未提交成果均保持原哈希。
+main / HEAD=6c93f053a1729cfa63f0cd208b9a00bedb4c4a18 不变，暂存区为空。
+
+必须保留的英文：数据库产品/协议名、SQL/CPU/I/O/DMV/HTML/JSON/PDF、标准计时单位 ms、
+Performance Schema、原生等待/锁类型与模式状态、真实 Schema/表/索引/数据库/用户名/
+主机/程序名、SQL 文本、CLI 与计划命令、必要原生字段名；不以消除所有 ASCII 为目标。
+未开始真实负载或数据库复验，不提交、不推送。等待人工审阅新 HTML，P5 保持 IN_PROGRESS。
+
+
+## 135. Slow Windows 桌面报告与 SQL Server 客户端 TCP 源端口 — 2026-11-21
+
+沿用 `V091-P5-WORKBENCH-001`，以用户批准的 main / HEAD
+`6c93f053a1729cfa63f0cd208b9a00bedb4c4a18` 未提交工作区为基线。
+Baseline §133 与本地化 §134 的历史记录和原始产物完整保留。
+
+### 实现
+
+- 会话筛选按已观测的阻塞边、根节点和当前请求证据判定。直接、下游及中间等待者进入「被阻塞」。
+  不完整样本保留已确认关系，缺少分类依据的会话仅在「全部会话」出现。
+- 事务区域标题改为「未结束事务」。事务行、长事务阈值与 Finding 均沿用原有规则。
+  顶部相同的状态和严重程度标签合并，异值保留。归档重放仍能校验历史生成的双标签。
+- 已审查的 `connections` 增加 `c.client_tcp_port`、`c.parent_connection_id` 及同次连接采样的会话登录时间，
+  `active_requests` 增加 `r.connection_id`。请求按连接 ID 并校对会话 ID，MARS 按父连接 ID 读取唯一物理连接。
+  会话按 session_id 汇集，并在存在两次登录时间时校对身份。多条逻辑连接共享同一物理连接时合并，
+  多个物理连接、缺失父连接或截断样本不能提供唯一会话源端口。JSON 保留端口、状态、物理连接 ID 与原始连接行。
+- TCP NULL、非 TCP、缺失、歧义、未采集、失败、超时和权限不足均显式显示。已有只读 DMV 权限覆盖新增字段。
+  版本路由覆盖项目声明的 2008 R2、2012、2014、2016、2017、2019、2022。旧版结论来自微软文档和离线路由测试。
+  [2008 R2 连接 DMV](https://learn.microsoft.com/en-us/previous-versions/sql/sql-server-2008-r2/ms181509(v=sql.105))
+  [2022 连接 DMV](https://learn.microsoft.com/en-us/sql/relational-databases/system-dynamic-management-views/sys-dm-exec-connections-transact-sql?view=sql-server-ver16)
+  [请求 DMV](https://learn.microsoft.com/en-us/sql/relational-databases/system-dynamic-management-views/sys-dm-exec-requests-transact-sql?view=sql-server-ver16)
+
+### ISOLATED_OFFLINE_TEST
+
+- 最终定向 **580 passed**，全量 **2346 passed，3 skipped**。Windows 项目 .venv，系统数据库测试禁用。
+  初轮隔离定向中 Windows PowerShell 脚本启动被拒，宿主机定向通过。初轮全量的 Portable Update
+  测试失败项在较短临时路径复测两项通过，最终全量使用短临时路径通过。
+- Ruff 通过，Strict MyPy 89 个源文件通过。Registry 校验并授权 120 个受审查脚本，
+  `dba validate` 校验 4 个资产和 120 个脚本，均通过。`git diff --check` 通过。
+- Baseline 的空闲筛选保持一致。Blocked 重放为 51 → blocking、55 → blocked、56 → idle，
+  表头「严重」仅出现一次。Windows Chrome 的桌面视口为 1424 × 905，
+  两份报告的五种筛选、搜索、抽屉和 TOP 3 通过。锚点与 SQL 复制内容通过离线比对。
+  两份重放 JSON 与历史源 JSON 字节一致，历史源端口字段显示未采集。
+- 回归覆盖 active、UNKNOWN、多个阻塞者、环形与不完整图，以及端口 NULL、非 TCP、缺连接、MARS、
+  多连接歧义、精确请求归属、会话 ID 复用、失败/超时/截断和旧版路由。长事务阈值边界及状态同值/异值通过。
+
+离线报告和证据
+
+- `D:\DBA\DBAToolKit\reports\slow-desktop-20261121-4e677ccf\Baseline.replayed.html`
+- `D:\DBA\DBAToolKit\reports\slow-desktop-20261121-4e677ccf\Baseline.replayed.json`
+- `D:\DBA\DBAToolKit\reports\slow-desktop-20261121-4e677ccf\Blocked.replayed.html`
+- `D:\DBA\DBAToolKit\reports\slow-desktop-20261121-4e677ccf\Blocked.replayed.json`
+- `D:\DBA\DBAToolKit\reports\slow-desktop-20261121-4e677ccf\replay_evidence.json`
+- `D:\DBA\DBAToolKit\reports\slow-desktop-20261121-4e677ccf\desktop_browser_evidence.json`
+- `D:\DBA\DBAToolKit\reports\slow-desktop-20261121-4e677ccf\quality_gates.json`
+
+### WINDOWS_LOCAL_REAL_E2E
+
+使用获准的 Windows 11 宿主机、Windows PowerShell Desktop 5.1.26100.9818 与
+`D:\DBA\DBAToolKit\.venv\Scripts\python.exe`。连接前核验唯一资产 sqlserver2022，
+test / 127.0.0.1:1433 / master，现有 Credential Session 为 UNLOCKED。
+正式 CredentialResolver 解析到已授权的只读监控账号，SQL Server 版本 16.0.4305.5，
+Preflight 账号结论 NON_PRIVILEGED。建立一个普通空闲探针连接，用第二条只读 Slow 连接采样一次。
+采集为 COMPLETE / BEST_EFFORT，五个采集模块均成功且未截断。
+
+按探针 PID 28528 核对空闲 Session 55 与物理 connection_id
+`A7006114-AFCF-4518-9FF0-94584B782503`。DMV TCP 源端口、同会话 JSON 及 HTML 抽屉均为
+**49804**，DMV 观测客户端地址为 172.17.0.1。Windows 的 Get-NetTCPConnection
+在采集前后均观测同一进程的 127.0.0.1:14535 → 127.0.0.1:1433。两端观测存在差异，
+缺少可靠的独立端口对应证据，TCP 源端口端到端核对记录为 **NOT_VERIFIED**。
+活动请求、根阻塞、被阻塞及 MARS 的本轮实机端口核验，以及 2008 R2 至 2019 的实机核验均为 NOT_EXECUTED。
+本轮未运行负载或 Scenario A/B/C/D。
+
+实机报告和证据
+
+- `D:\DBA\DBAToolKit\reports\slow-desktop-20261121-4e677ccf\sqlserver2022-afc613e5\tcp_verification.json`（连接前门禁）
+- `D:\DBA\DBAToolKit\reports\slow-desktop-20261121-4e677ccf\sqlserver2022-fd5b6376\Slow.html`
+- `D:\DBA\DBAToolKit\reports\slow-desktop-20261121-4e677ccf\sqlserver2022-fd5b6376\Slow.json`
+- `D:\DBA\DBAToolKit\reports\slow-desktop-20261121-4e677ccf\sqlserver2022-fd5b6376\tcp_verification.json`（独立端口比较）
+
+### 保护与交接
+
+修改前的 901 个历史报告文件按 SHA-256 核对。原 Acceptance 字节为本文件的完整前缀，
+其余本轮范围外的既有工作区文件按原始哈希核对。主分支、HEAD 和空暂存区保持原状。
+保全核对记录为 `D:\DBA\DBAToolKit\reports\slow-desktop-20261121-4e677ccf\workspace_preservation.json`。
+等待人工审阅桌面报告及端口证据。本轮无 Git 提交或推送。
+
+
+## 136. 复制摘要状态去重与 Docker Desktop TCP 转发链调查 — 2026-11-21
+
+沿用 `V091-P5-WORKBENCH-001`，以 main / HEAD
+`6c93f053a1729cfa63f0cd208b9a00bedb4c4a18` 的现有工作区为基线。
+
+### ISOLATED_OFFLINE_TEST — 复制摘要
+
+- Slow 顶部与复制摘要共用同一组规范化、去重后的状态标签。顶部继续使用「 · 」，摘要使用「 / 」。
+  Blocked 的 `状态：严重 / 严重` 改为 `状态：严重`。HEALTHY/INFO 为
+  `未发现当前活动异常 / 提示`，WARNING/CRITICAL 为 `警告 / 严重`，
+  UNKNOWN/INFO 为 `未知 / 提示`。其余摘要字段、复制事件及 JSON 原始字节保留。
+- Windows Chrome 157.0.8103.79 对 Baseline、Blocked 和 WARNING、UNKNOWN 两个合成样本
+  分别执行修改前后真实鼠标按下与释放，并读回浏览器 Clipboard API 的完整文本。
+  八次各 12 行精确相等，按 Windows 原生 CRLF 验证。首轮读取确认了 CRLF，测试期望随之修正。
+  Baseline 新 HTML 与上一轮重放一致，Blocked 新 HTML 的唯一差异为复制状态去重。
+- 定向 pytest **403 passed**，Ruff 通过，Strict MyPy 89 个文件通过，`git diff --check` 通过。
+  定向套件保留 TCP、NULL、非 TCP、MARS、多连接歧义和精确请求关联断言。
+  本轮全量 pytest 为 NOT_EXECUTED。产品改动限于渲染器，采集 SQL 和连接关联的哈希保持一致。
+
+离线产物
+
+- `D:\DBA\DBAToolKit\reports\slow-summary-20261121-7a4f09e2\Baseline.replayed.html`
+- `D:\DBA\DBAToolKit\reports\slow-summary-20261121-7a4f09e2\Baseline.replayed.json`
+- `D:\DBA\DBAToolKit\reports\slow-summary-20261121-7a4f09e2\Blocked.replayed.html`
+- `D:\DBA\DBAToolKit\reports\slow-summary-20261121-7a4f09e2\Blocked.replayed.json`
+- `D:\DBA\DBAToolKit\reports\slow-summary-20261121-7a4f09e2\clipboard_evidence.json`
+- `D:\DBA\DBAToolKit\reports\slow-summary-20261121-7a4f09e2\quality_gates.json`
+
+### WINDOWS_LOCAL_REAL_E2E — 一次受控连接的转发链
+
+- 复核 §135 的同次原始记录。Windows PID 28528 的源端口为 14535。SQL Server 2022
+  Session 55、物理 ID `A7006114-AFCF-4518-9FF0-94584B782503` 和对应登录时间
+  共同关联到 DMV `172.17.0.1:49804`，与同会话的 Slow JSON 和 HTML 抽屉一致。
+  §135 原探针没有容器 TCP 套接字和反向接收端证据，原 `NOT_VERIFIED` 保留。
+- 使用 Windows PowerShell Desktop 5.1.26100.9818 只读检查本机 Docker Desktop
+  `desktop-linux`。Engine 29.9.2，容器 `/sqlserver2022` 使用 bridge，
+  容器 IP `172.17.0.3`、网关 `172.17.0.1`。Docker 发布 1433 至容器 1433，
+  Windows 监听者为 `com.docker.backend.exe`，PID 26576。
+- 在唯一核验的 test 资产 `sqlserver2022`（127.0.0.1:1433 / master）上，从 Windows
+  宿主机使用项目 .venv、现有 Credential Session 和正式 CredentialResolver 建立一条正常只读连接。
+  Preflight 为 NON_PRIVILEGED，实测 SQL Server `16.0.4305.5`。该探针的受审查
+  Lab Registry SELECT 只返回 `@@SPID` 所属请求，并以请求 connection_id 匹配物理连接。
+  探针进程仅有一条到目标的 TCP 套接字，查询结果从同一 ODBC 连接返回。
+- Windows 探针 PID 34404 的 `127.0.0.1:14669 → 127.0.0.1:1433` 有精确反向元组，
+  由监听进程 PID 26576 接收。容器 `/proc/net/tcp` 与 `/proc/net/tcp6` 过滤结果
+  独立观测到 `172.17.0.1:39400 → 172.17.0.3:1433`（inode 171136）。
+  DMV 返回同一双端元组、Session 55 和匹配的 Request / Connection ID
+  `562529F7-C998-4804-B63C-CBCACA15F24B`，并保留 connect_time 与登录时间。
+  三个探针套接字只在该连接打开时处于 ESTABLISHED，正常断开后均消失。
+- 同次活体证据的首轮判定把适配器返回的 ISO 时间文本当作 datetime，出现 TypeError。
+  保留原始结果，对原始证据做离线时间解析和精确核对。全程只有一次受控探针连接。
+  **新探针的两段转发链与 SQL Server 侧源端口为 VERIFIED**。Windows 应用 TCP 由 Docker
+  后端接收，SQL Server 观察到容器侧的 TCP 对端。证据能够确认此处的代理转发和端口变化，
+  无法指定 VM 内的转发进程或某条 NAT 规则。生产采集仍报告 SQL Server DMV 的实际对端。
+  [Docker Desktop 网络文档](https://docs.docker.com/desktop/features/networking/)
+  [SQL Server 连接 DMV](https://learn.microsoft.com/en-us/sql/relational-databases/system-dynamic-management-views/sys-dm-exec-connections-transact-sql?view=sql-server-ver16)
+
+本轮无负载、系统网络设置变更或数据库写操作。完整 Baseline 的实机重跑以及 Scenario A/B/C/D 均为 NOT_EXECUTED。
+
+调查产物
+
+- `D:\DBA\DBAToolKit\reports\slow-summary-20261121-7a4f09e2\docker_network.json`
+- `D:\DBA\DBAToolKit\reports\slow-summary-20261121-7a4f09e2\tcp_path_probe.raw.json`
+- `D:\DBA\DBAToolKit\reports\slow-summary-20261121-7a4f09e2\tcp_path_reconciliation.json`
+
+### 保全与交接
+
+修改前 912 个历史报告文件按 SHA-256 核对。§133、§134、§135 与以前的 Acceptance 内容
+完整保留在字节前缀中。本轮范围外的未提交和未跟踪内容保持原哈希，HEAD 和空暂存区保持原状。
+`D:\DBA\DBAToolKit\reports\slow-summary-20261121-7a4f09e2\workspace_preservation.json`。
+等待人工审阅复制摘要及新探针证据。无提交或推送。
+
+
+## 137. §136 人工审阅与 §75 C 混合场景实机门禁 — 2026-11-21
+
+- 用户已认可 §136 的复制摘要去重与新 TCP 探针链路。§135 历史探针维持 NOT_VERIFIED。沿用 V091-P5-WORKBENCH-001。
+- 复核 §67、§68、§75 C 和现有 Backlog，长业务 SQL 与正常 WAITFOR 同次实机验收仍有缺口。该场景对应脚本 Scenario B，两个 SPID 必须来自本次真实会话。
+- Windows 11（10.0.26200.0），原生 Windows PowerShell Desktop 5.1.26100.9818，项目工作目录及 .venv 入口已由原脚本核验。使用单一指定 Inventory 资产 sqlserver2022。正式 PreflightOnly 在凭据会话门禁停止，状态 LOCKED，脚本未进入 test-connection。SQL Server 版本和监控账号未在本轮连接验证。
+- WINDOWS_LOCAL_REAL_E2E 为 NOT_EXECUTED。两条测试请求、正式采集、JSON/HTML/CLI 同次性及清理核对均未执行。本轮无测试会话启动。等待用户在本机解锁现有 Credential Session，再以原入口核验 READY。
+- ISOLATED_OFFLINE_TEST：定向 pytest 212 项通过，Ruff、Strict MyPy（89 文件）与 git diff --check 通过。全量 pytest 未重跑。无产品代码、验收脚本或生产 SQL 修改。
+- 新增门禁与保全证据 D:\DBA\DBAToolKit\reports\p5-mixed-waitfor-20261121-137\checkpoint.json。历史报告、§133 至 §136 和未涉及的未提交成果均保留。无提交或推送。
+
+
+## 138. §75 C 长业务 SELECT 与正常 WAITFOR 的一次实机观察 — 2026-11-21
+
+- WINDOWS_LOCAL_REAL_E2E。原 PreflightOnly 在 Windows 11、原生 PowerShell Desktop 5.1.26100.9818 和项目 .venv 返回 READY。资产 sqlserver2022，127.0.0.1:1433 / master，SQL Server 16.0.4305.5，正式监控账号 dba_monitor。测试驱动使用独立实验室身份，从 AdventureWorks2022 执行一次原 Q4_CUSTOMER_AGG SELECT 和一次 25 秒 WAITFOR。Q4 保留 TOP (300) 和 MAXDOP 1，查询超时 30 秒，完成时未触及超时。有效慢 SQL 阈值为 10 秒。
+- 只读观察发现两条请求同时出现。Q4 会话 56 / 请求 0 按本次 connection_id 关联，客户端执行及取结果约 891 ms，返回 300 行。最长 DMV 样本 657 ms，当前语句 888 字符且未截断，CPU 129 ms、逻辑读 4136、物理读 3888，均为该请求的原生累计计数。同一瞬时样本为 PAGEIOLATCH_SH，blocking_session_id=-5，保留原值，未观测到正编号上游事务阻塞者。
+- WAITFOR 会话 57 / 请求 0 自然完成，约 25000 ms。观察时 command 与 wait_type 均为 WAITFOR，blocking_session_id=0，完整语句已取回；该会话的打开事务数为 0，事务 DMV 无匹配行，当前请求样本无指向该会话的阻塞边。
+- 混合验收结果 NOT_OBSERVED。Q4 未超过阈值，正式 Scenario B、Findings、Incident、TOP 榜、筛选、详情和同次 JSON/HTML/CLI 一致性仍为 NOT_EXECUTED。运行仅一次，无加压、重采或 DDL/DML/KILL。未观测到可以定位的产品缺陷。
+- 两条测试会话结束前复核了 SPID、登录时间、物理 connection_id、PID、应用名和零未完成事务；关闭后复查相同身份的会话、请求、连接与事务，均无遗留。原观察含请求 ID、语句和采样时间。
+- 证据 D:\DBA\DBAToolKit\reports\p5-mixed-waitfor-20261121-137\resume_observation.json。§137 的 212 项离线回归独立于本次实机观察。产品及正式验收脚本未变，历史文件 SHA-256 和 Acceptance 原字节前缀保持。无提交或推送，等待人工审核。
+
+
+## 139. §75 C / Scenario B 业务 SELECT 候选审阅 — 2026-11-21
+
+- 沿用 V091-P5-WORKBENCH-001。§67、§68、§75 C、§138 和最新 Backlog 表明正式混合验收仍缺。原脚本参数为 Scenario B、WorkloadSessionId、WaitforSessionId，现有业务采样条件要求 elapsed_ms > 10000。
+- ISOLATED_OFFLINE_TEST。复核现有 Q2/Q3/Q4、§123 同次历史归档以及 §138 观察。§123 的 81 请求快照中，Q2 的 8 条、Q3 的 11 条、Q4 的 62 条请求的最大 DMV elapsed_ms 分别为 253、486、1997。各组最大累计 CPU 分别为 53、69、302 ms，最大累计逻辑读分别为 1898、2476、5865 页。这些是请求样本最大值，属于高并发旧证据。§138 单次 Q4 客户端实测 891 ms，最长 DMV 样本 657 ms，原结论 NOT_OBSERVED 保留。现有 Q2 输入 TOP 2500、Q3 自连接样本 TOP 600，Q4 TOP 300 输出；三条均为 MAXDOP 1。
+- 其他旧记录中的日期限定 TOP 5000 业务联接没有足以支持单条请求跨阈值的时长证据。曾接受的混合阻塞模拟器涉及夹具写入或不同场景，现有记录不足以确认可独立复用一条符合本轮限制的业务 SELECT。
+- 候选方案优先复用用户已审阅、在相同实验室已有单次 15 至 20 秒记录的只读业务报表查询。备选为另行审阅日期和明细输入均有界的订单汇总，保持单条 SELECT、MAXDOP 1、30 秒驱动查询超时及一条 25 秒独立 WAITFOR。先审查输入行上限、估计读页、排序/哈希内存和溢写，再决定能否使用现有预算。备选 CPU、I/O、内存和耗时当前无法可靠定量，需确认后才拟定具体 SQL。
+- WINDOWS_LOCAL_REAL_E2E 为 NOT_EXECUTED。无符合入口条件的候选；本轮未连接数据库、启动负载或运行 Preflight/正式 Scenario B。未产生新的 SQL/WAITFOR 实时结果、Findings、Incident、TOP 或同次 JSON/HTML/CLI，清理不适用。产品代码、正式验收脚本和 SQL 保留。等待人工确认，未提交或推送。
+- 候选证据 D:\DBA\DBAToolKit\reports\p5-scenario-b-candidate-review-20261121-139\candidate_review.json。
+
+
+## 140. §75 C 有界业务 SQL 设计审阅 — 2026-11-21
+
+- 依用户授权采用 §139 方案 2，沿用 V091-P5-WORKBENCH-001。§138 保留 NOT_OBSERVED，§139 保留 NOT_EXECUTED。
+- Q2 取 2500 明细后做四表聚合，Q3 自连接 600 明细样本，Q4 聚合后返回至多 300 行。§123 保存了请求快照，当前归档中未找到可归属三条语句的 Showplan XML。既有 Memory Grant 记录中类似有序 TOP 5000 估算读取 121317 行，表明逻辑输出上限和物理访问上限须分别核对。固定单订单键的历史估算曾出现聚集索引 Seek 和 Sort，不能归给本候选。
+- WINDOWS_LOCAL_REAL_E2E 仅覆盖目录元数据。Windows PowerShell Desktop 和项目 .venv 运行原 PreflightOnly 得到 READY。通过现有 dba_monitor、CredentialResolver 与只读 SQLServerAdapter Registry 路径验证 sqlserver2022 / 16.0.4305.5，取得 9 条索引列与 16 条统计目录记录，均未截断。AdventureWorks2022 的 SalesOrderHeader 约 31465 行，聚集主键为 SalesOrderID，无前导 OrderDate 索引。SalesOrderDetail 约 121317 行，聚集主键为 SalesOrderID、SalesOrderDetailID，另有以 ProductID 开头的非聚集索引。
+- 候选按半开日期区间 2013-07-01 至 2014-07-01 与订单号分片 60000 至 62499 对账。先逐订单聚合匹配明细，再按月与区域计算含明细订单数、行销售额和件数。最多 2500 个订单键及输出组；匹配明细数量和物理访问未实测。使用原生键连接和 MAXDOP 1，无强制扫描、连接键转换或强制 Hash Join。
+- 精确估算计划 NOT_EXECUTED。库可写，自动统计创建和更新均开启。统计对象名称可见，但两表统计的 last_updated 和 modification_counter 未返回，无法核实新编译的统计写入边界。本轮未提交候选编译。静态分析预期聚集键范围访问可能配合 Nested Loops 或 Merge Join，也需考虑扫描和 Hash Match。两级聚合及最终排序有内存授予和 tempdb 溢写风险。缺少本候选的实际优化器估算和内存证据，当前没有安全可执行的 Scenario B 候选。
+- 候选完整文本 D:\DBA\DBAToolKit\reports\p5-scenario-b-design-20261121-140\order_month_territory.sql。
+- 元数据与审阅证据 D:\DBA\DBAToolKit\reports\p5-scenario-b-design-20261121-140\metadata.json 和 D:\DBA\DBAToolKit\reports\p5-scenario-b-design-20261121-140\design_review.json。
+- 候选 SELECT、WAITFOR 与 Scenario B 均未执行。产品、索引、数据库配置、统计及数据未改。离线只读 SQL 检查和 git diff --check 通过。历史报告 SHA-256、原 Acceptance 字节前缀和其他现有成果保留。无提交或推送。
+
+
+## 141. SQL Server 2022 独立正常 WAITFOR 实机验收 — 2026-11-21
+
+- 用户认可 §140 的 SQL 设计审阅。月度订单汇总草案已退出 Scenario B 候选，原 SQL 保留。§138 NOT_OBSERVED、§139 NOT_EXECUTED 和 §140 原证据与状态保留。复核 §67、§68 与现有报告，未找到满足本轮条件的独立 WAITFOR 正式实机证据。
+- WINDOWS_LOCAL_REAL_E2E，独立 WAITFOR 子场景 VERIFIED。Windows 11 build 26200、原生 Windows PowerShell Desktop 5.1.26100.9818 和项目 .venv。原 PreflightOnly 返回 READY，正式 CredentialResolver 使用 sqlserver2022 / 127.0.0.1:1433 / master、SQL Server 16.0.4305.5 和既有 dba_monitor。独立实验室测试驱动沿用既有 ODBC 连接路径，仅在 AdventureWorks2022 自提交执行一次 WAITFOR DELAY '00:00:25';，查询超时 30 秒。
+- 当前生效慢 SQL 阈值 10 秒。只读 DMV 观察 10120 ms 后触发一次正常 dba diagnose sqlserver2022 slow，正式同次 JSON/HTML 采样 10753 ms，进程退出码 0。会话 57 / 请求 0，connection_id 9A99DAB3-174F-4DCA-BC49-BCE09E504AD1，请求开始与会话登录时间均按原生身份核对。请求为 suspended，command 和 wait_type 均为 WAITFOR，当前语句完整。CPU、逻辑读、物理读与写入均为零，来自请求的原生累计值。
+- 来源为独立实验室登录 sa、主机 ZAKKY、DBAToolkit-P5-Mixed-28412、ODBC、172.17.0.1:52428。端口为 SQL Server DMV 对端值，正式报告按 connection_id 对应。blocking_session_id=0，无下游阻塞边，会话打开事务数 0，事务 DMV 无匹配行。等待自然完成实测 25000 ms。结束后复核登录时间、原连接、客户端进程和事务计数，关闭后无原身份会话、请求、连接或事务。未使用 KILL。
+- 正式快照完整，当前请求为 ACTIVE_WAIT，Findings 为空，Incident 为 HEALTHY / INFO、primary_problem=UNKNOWN、observed_now=NOT_DETECTED。HTML 显示「未发现当前活动异常」，与 JSON 的请求数量、阻塞、事务、SQL 与来源一致。Windows Chrome 在临时副本触发实际会话详情抽屉及请求跳转，定位同条 WAITFOR。13 项一致性检查通过，未发现本子场景产品缺陷。
+- 证据目录 D:\DBA\DBAToolKit\reports\p5-standalone-waitfor-20261121-141，其中 preflight.txt、native_observation.json、Waitfor.json、Waitfor.html、verification.json 和 workspace_preservation.json 分别保留门禁、原生观测、正式报告、核对和保护证据。正式报告原件保留。完整 §75 C / Scenario B 维持 E2E_PENDING；Backlog 中 P5 仍为 IN_PROGRESS。产品代码未改，无其他负载或全量测试，无提交或推送，等待人工验收。
+
+- 历史会话人工认可补录：用户在本轮明确确认，上一轮已认可本节独立正常 WAITFOR 子场景。经核对原 verification.json 和 Waitfor.json，认可仅对应 sqlserver2022 的会话 57 / 请求 0、同一物理连接及 10753 ms WAITFOR 采样。独立正常 WAITFOR 保持 VERIFIED，完整 §75 C / Scenario B 保持 E2E_PENDING，P5 保持 IN_PROGRESS。本条仅补录历史认可，未重新执行实机测试或重新进行独立人工验收。
+
+## 142. BUG-P5-MYSQL-CLI-DURATION-001 — MySQL Slow CLI 候选时长 — 2026-11-21
+
+- 父任务与恢复任务均为 `V091-P5-WORKBENCH-001`。历史证据见 §121、`reports/p5-four-engine-slow-archive-parity-20261121.md` 与 `reports/config003-threshold-20261118-201609-387969/mysql84/slow_above_3s_and_concurrency_one.{json,html,cli.txt}`。MySQL 8.4.11 的 Connection ID 18 / THREAD_ID 59 的当前请求为 4885 ms，候选为 4.9 秒。原最终 CLI 缺时长，历史 Incident 为 DEGRADED / WARNING / LONG_RUNNING_SQL，证据 PARTIAL。四库历史归档复核及其结论保留，原件哈希复核一致。
+- 根因：`render_emergency_triage` 的 MySQL 分支只输出连接、线程及 InnoDB 事务身份，旧时长格式只在另一分支。将身份和共用的 `运行秒数` 拼接到同一候选行，保留已知 0，None 或缺字段显示 N/A。未改采集、分析、阈值、结论、候选顺序、JSON/HTML 契约或超时设置；不按当前时间重算历史时长。
+- `ISOLATED_OFFLINE_TEST`：最小脱敏回归在旧实现复现漏显，新版本覆盖 4.9、0、None、缺字段、多候选绑定与顺序、PARTIAL/UNKNOWN/NOT_ESTABLISHED 和输入保持，以及 SQL Server、Oracle、PostgreSQL 的既有候选行。定向 9 个文件共 358 项通过。首次使用沙箱默认临时目录时，既有文件名冲突用例的相对路径 touch 失败；改用工作区内独立 pytest basetemp 后同一组选项全部通过。未跑全量。
+- `ISOLATED_OFFLINE_TEST`：同一归档内容分别由旧 Presenter 和当前 Presenter 只读渲染。MySQL 仅追加 “运行秒数：4.9”，SQL Server、Oracle、PostgreSQL 的完整摘要逐字相同。Ruff 全仓、Strict MyPy 89 个文件、示例 Inventory/Registry validate（4 个实例、120 个脚本、0 警告）、`git diff --check` 通过。
+- `WINDOWS_LOCAL_REAL_E2E`：NOT_EXECUTED。MySQL 等待事件与精确语句事件身份缺口仍在，历史归档保持 PARTIAL。缺陷 CODE_COMPLETE，待人工验收；完整 Scenario B 保持 E2E_PENDING，P5 保持 IN_PROGRESS。
+
+- 人工认可补录：用户确认 `BUG-P5-MYSQL-CLI-DURATION-001` 的 CLI 修复，认可范围为 `ISOLATED_OFFLINE_TEST / VERIFIED`，依据本节定向回归与归档离线重放。历史 MySQL 8.4.11 归档仍为 PARTIAL，等待事件与精确语句事件身份缺口保留。新的数据库实机 E2E 保持 NOT_EXECUTED。恢复父任务 `V091-P5-WORKBENCH-001`，状态仍为 IN_PROGRESS。
+
+## 143. BUG-P5-SQLSERVER-HTML-SQL-TEXT-REASON-001 — SQL Server Slow HTML 当前语句不可用原因 — 2026-11-21
+
+- 父任务与恢复任务均为 `V091-P5-WORKBENCH-001`。SQL Registry 的 `active_requests.sql` 已分别返回来源文本不可用、原生起止偏移不可用或无效以及采样偏移位置没有文本的原因字符串。旧 Presenter 先匹配子串 “offset”，将有效偏移位置无文本及某些未知原因误显示为偏移无效。现仅在 SQL Server 当前请求卡对三个既有字符串做精确映射，其他原因保留中性降级。
+- `ISOLATED_OFFLINE_TEST`：新增 5 个双请求参数场景，覆盖有效偏移处无文本、DMV 文本不可用、-1/-1 无效偏移、含 offsets 的未知原因和未知代码。修复前 3 项按预期失败，修复后全部通过。核对两条请求的身份、原始 JSON 原因、正文和复制属性，当前语句缺失时无批次或相邻请求文本回填。既有截断和四库呈现回归纳入定向测试。定向 pytest 550 通过、1 未选入。
+- `ISOLATED_OFFLINE_TEST`：归档 JSON 在内存中分别使用修复前和修复后 Presenter 渲染。SQL Server §123 与 §121 的 Oracle、PostgreSQL、MySQL 正常样本，修复前后 HTML 逐字相同。§123 的 81 张 SQL 卡按会话与请求核对归档 JSON、HTML 正文和复制属性。Ruff、Strict MyPy（89 个文件）、示例 Inventory/Registry（4 实例、120 脚本、0 警告）、`git diff --check` 通过。
+- PowerShell Desktop 原回放入口在脚本运行前被 AuthorizationManager 拒绝，记为 `NOT_EXECUTED`。未绕过执行策略，Python 比较和回放结果独立记录。历史报告、采集 SQL、JSON 契约、诊断结论及其他工作区修改保留。
+- `WINDOWS_LOCAL_REAL_E2E`：`NOT_EXECUTED`。普通原生偏移的既有实机认可范围不变，UTF-16 / 32 KiB 仍待实机，完整 Scenario B 保持 E2E_PENDING。缺陷 CODE_COMPLETE，等待人工验收。P5 保持 IN_PROGRESS。
+
+- 人工认可补录：用户认可本节 HTML 文案修复，验收限定为 `ISOLATED_OFFLINE_TEST / VERIFIED`。本条认可未扩大为新实机 E2E，恢复 P5 父任务。
+
+## 144. V091-P5-WORKBENCH-001 — SQL Server UTF-16 与 32 KiB 文本边界实机验收 — 2026-11-21
+
+- `WINDOWS_LOCAL_REAL_E2E`。经 Windows 宿主机 CIM 核实原生 PowerShell Desktop 5.1.26100.9818、Windows build 26200、项目目录与项目 .venv。官方 `-PreflightOnly` 对唯一已启用 environment=test 的 sqlserver2022（127.0.0.1:1433 / master）返回 READY，实际构建 16.0.4305.5，Credential Session UNLOCKED，现有监控账号 NON_PRIVILEGED，原生观察前查到 VIEW SERVER PERFORMANCE STATE。受控负载账号沿用原实验室独立连接；单会话串行，无业务表、DDL/DML、授权变更、实例调整或 KILL。每次 WAITFOR 12 秒，负载 ODBC 查询超时 20 秒。
+- 五组正式采样均有可追溯的同次 JSON、HTML 和实际 CLI stdout。按 Session ID、Request ID、Connection ID、start_time、SQL handle 与原生偏移绑定。实际提交原文及 SHA-256 与 sys.dm_exec_sql_text 的原始 UTF-16LE 字节逐组相符，独立 DATALENGTH 一致。下表字节数来自实机产物。
+
+| 场景 | 起始偏移 | 结束偏移 | 原生批次字节 | 原生当前语句字节 | Toolkit 当前语句字节 | 截断 | 结果 |
+| --- | ---: | ---: | ---: | ---: | ---: | --- | --- |
+| 非零起始与批次末尾 | 32 | -1 | 80 | 48 | 48 | 否 | PASS |
+| 前后独立 SELECT，含中文与补充字符 | 32 | 102 | 132 | 72 | 72 | 否 | PASS |
+| 恰好 32 KiB | 0 | -1 | 32768 | 32768 | 32768 | 否 | PASS |
+| 超出 2 字节 | 0 | -1 | 32770 | 32770 | 32768 | 是 | PASS |
+| 代理对跨界 | 0 | -1 | 32808 | 32808 | 32766 | 是 | PASS |
+
+- 多语句样本的原生范围包含终止分号及 CRLF，不包含前后两个 SELECT。按原始 HTML 字节读取，正文与复制属性逐字匹配该同次 JSON。代理对跨越 32768 边界时输出停在 32766，无半个代理对或替换字符。五份 CLI 与各自正式命令和 HTML 路径对应，进程均退出 0，CLI 按摘要契约核对资产/版本。凭据别名保持脱敏。未发现产品缺陷。
+- 初步试跑使用字符串日期参数，观察和清理查询遭遇 SQLSTATE 22007 / 241。后续只读复核确认精确会话身份已消失。另有样本因观察器隐式 datetime 精度比较错过窗口，独立复现：两条漏采身份的隐式比较不同、显式转换到 SQL Server datetime 后相同。修正验收脚本参数后只补采未取得报告的样本。恰好边界的初次清理看到一条会话、请求/连接/事务均零；负载进程退出后按原绑定身份复核四项均零。多语句初步判断未接受原生尾部 CRLF；原报告保留，独立按实际原生范围复核通过。五组正式报告各采一次，其余试跑没有正式报告。所有十个负载身份最终确认无会话、请求、连接或事务残留，未使用强制清理。
+- 可追溯汇总：`reports/p5-sqlserver-utf16-boundary-20261121-88c16903/acceptance-review.json` 与 `byte-comparison.csv`。每组目录保存提交 SQL、原生批次 UTF-16LE、DATALENGTH 和偏移、CLI stdout、正式报告与清理；汇总含逐文件 SHA-256。原运行目录为 `reports/p5-sqlserver-utf16-boundary-20261121-d4b6506a`、`reports/p5-sqlserver-utf16-boundary-20261121-e0f15f50`、`reports/p5-sqlserver-utf16-boundary-20261121-6ec43a94`、`reports/p5-sqlserver-utf16-boundary-20261121-88c16903`。初始状态与补充复核分别留档，原件未改写。
+- 本轮未改产品代码，未重复旧高并发和普通文本验收。建议人工关闭本构建的 SQL 文本边界子场景。完整 §75 C / Scenario B 仍 E2E_PENDING，P5 仍 IN_PROGRESS；等待人工验收。
+
+## 145. V091-P5-WORKBENCH-001 — SQL Server 有界文本采集方法纠正与实机复验 — 2026-11-21
+
+- §144 的独立观察器曾把完整超长 DMV 批次作为辅助取证返回并落盘。该方法超出用户现行约束，不再作为后续验收模板。保留历史原件。§144 中普通偏移和前后独立语句等未依赖超限返回的证据范围保留。三个长文本边界采用本节有界复验作为验收依据。
+- 执行前审查原有 SQL Server Registry 查询。Slow 和其阻塞证据共用 active_requests，分别以 SQL Server 查询投影的 SUBSTRING 限制批次和当前语句至 32768 字节，跨界高位代理码元时退至 32766。Active SQL 查询的最终投影保持 LEFT(..., 2000)。没有修改 Registry SQL、采集字段、客户端产品代码或上限。
+- `WINDOWS_LOCAL_REAL_E2E`：Windows PowerShell Desktop 与项目 .venv，唯一 sqlserver2022 测试资产 PreflightOnly READY，实际构建 16.0.4305.5，确认现有 VIEW SERVER PERFORMANCE STATE。负载用独立账号串行运行三个 12 秒 WAITFOR，驱动超时 20 秒。独立 DMV 观察只返回身份、偏移、DATALENGTH 等标量。本地生成的完整夹具仅作负载输入，保存 UTF-16LE 长度和 SHA-256。新证据没有完整超长查询返回或原始批次文件。
+- 32768 → 32768（未截断）、32770 → 32768（已截断）、32808 → 32766（代理对跨界，已截断）三组均 PASS。三组原生起止偏移为 0/-1。原有 Registry 的批次和语句返回字段实测均与有界夹具前缀相同，长度上限在生成报告前已成立。分别核对了两个字段的截断标记、有效 UTF-16、同次 JSON/HTML 正文与复制属性、CLI stdout 和凭据别名脱敏。Active SQL 对同一请求身份的返回文本按 Python Unicode 码点计数为 1999、1999、2000，均带截断标记，和查询中的既定 2000 字符上限相符。
+- 本轮每次真实 active_requests 采到 1 个活动会话。多个活动会话同帧验证保持 `INCONCLUSIVE`，未增加并发。静态核对确认生产 SQL 的限长按请求行生效。三行夹具用 SQLite 移植同一批次/语句字节表达式，16、32766、16 字节，仅长行截断；这是 `ISOLATED_OFFLINE_TEST`。现有 SQL Server 文本偏移及代理对定向 13 项通过。
+- 三组测试连接自然退出，原身份复查会话、请求、连接及事务残留均为零。无业务表读写、数据库配置或权限修改，也无 KILL。证据 `reports/p5-sqlserver-bounded-text-20261121-e26dc9ae/summary.json` 与 `verification.json`，各场景目录有 DMV 标量、Registry 返回长度和摘要、同次三件套及清理。P5 保持 IN_PROGRESS，完整 Scenario B 保持 E2E_PENDING。
+
+## 146. V091-P5-SQL-TEXT-LIMIT-001 — 四库全局 SQL 文本限长 — 2026-11-22
+
+- 新增可选 Settings `diagnostics.max_sql_text_chars`，仅接受整数 1..16384。缺省沿用各来源原行为。Inventory 与四库引擎配置段均拒绝该字段。已配置时记录 `SETTINGS_GLOBAL`；Registry 授权后按驱动的既有参数通道绑定，按字段取更严格的源上限。
+- 静态审计确认正式 Registry 的 SQL 文本投影在数据库侧已限长。SQL Server Slow/Blocking 的当前语句及批次各自为 32768 字节，最近批处理和 Plan SQL 文本原有 16384 字符，Active SQL 原有 2000 字符。配置启用时 SQL Server 按保守的 UTF-16 字节预算裁切，边界高位代理码元回退，不拼接当前语句与批次。
+- PostgreSQL 的活动、长查询和事务路径原有 16384 字符。MySQL 的活动、会话和事务查询（含 legacy、basic、no-waits 路径）同为 16384；最近语句历史保留原 SQL 1001 字符和脱敏 1000 字符契约，配置可进一步收紧两处。Oracle 的当前、长查询和上一条语句使用 `V$SQL.SQL_TEXT`，上限仍为 1000，并在配置启用时按完整 Unicode 码点截取。
+- 未发现正式 Registry 先无界返回全文再由 Python 截断的路径。§144 旧验收观察器与正式产品路径范围不同，其限制见 §145。保持原有 SQL 身份、未知值和截断指示。未改计划 XML、诊断超时、权限和行数上限。
+- `ISOLATED_OFFLINE_TEST` 定向 pytest 952 项通过（`.tmp/tf-dd98ae8d.log`）。覆盖四库配置及绑定、旧版本与降级查询、SQL Server 原生偏移表达式的 SQLite 离线移植、中文和代理对、NULL/空值和截断、MySQL 截断后的脱敏与请求身份，以及 JSON/HTML/CLI 输出回归。SQLite 与 Fake Driver 证据仅用于离线验证。
+- `ISOLATED_OFFLINE_TEST` 全仓离线复跑 2396 项通过、23 项失败、2 项跳过、2 项排除（`.tmp/st-378b4e8b.log`）。失败全部发生在 Windows 凭据库测试，测试临时目录 DACL 有两个额外条目且未受保护，现有保护拒绝该路径。凭据实现与测试无改动。排除实机 system 用例与历史上被 AuthorizationManager 阻止的 PowerShell 回放入口。该原生入口为 `NOT_EXECUTED`。
+- Ruff、Strict MyPy（89 个源文件）、示例 Inventory / Registry（4 资产、120 SQL）和 `git diff --check` 均通过。
+- 新功能的真实四库 E2E 为 `NOT_EXECUTED`。本轮未连接数据库、制造负载或重跑 SQL Server UTF-16 实机测试。§145 的实机结论保持原有范围。完整 Scenario B 保持 E2E_PENDING，P5 保持 IN_PROGRESS，等待人工验收。
+
+## 147. V091-P5-SQL-TEXT-LIMIT-001 — 最终离线门禁和 Windows ACL 复验 — 2026-11-22
+
+- 保留 §146 及原全仓日志 `.tmp/st-378b4e8b.log`。逐项核对原 23 项失败，`test_encrypted_credentials.py` 3 项、`test_legacy_readonly.py` 2 项、`test_sqlite_credentials.py` 18 项。20 项堆栈停在 `dba/sqlite_credentials.py:112` 的 DACL 主体检查，2 项 CLI 返回 `CredentialStoreUnsafe`，1 项迁移测试在进入预期回读失败路径前就收到同一错误。工作区普通隔离探针也复现，DACL 未受保护且存在额外主体。相关凭据代码、CLI 和测试与 HEAD 一致。
+- 安全前置按原测试执行。目录和数据库文件须由当前用户或 SYSTEM 拥有，DACL 受保护且只允许这两个主体完全控制。SQLite 回滚日志另行校验所有者和 DACL。用新的工作区临时目录与获准的 Windows 执行方式复验原 23 个 pytest 节点，**23 passed**（`.tmp/acl-review-4b66bcfd.log`）。原有凭据实现、ACL 断言和执行策略未改。原失败归因于执行环境的临时目录 ACL，本次对照未发现全局限长代码回归。
+- `ISOLATED_OFFLINE_TEST` 全仓离线门禁恢复。新隔离目录全仓 pytest **2420 passed、2 skipped、1 deselected、0 failed**，退出 0（`.tmp/acl-full-3610f37a.log`）。排除真实数据库 system 用例，包含之前排除的 Windows PowerShell 离线归档回放。
+- 复用 §146 的 952 项定向证据，另复跑现有关键用例 **417 passed**（`.tmp/acl-limit-23554782.log`）。核对了四库缺省行为、小值与 16384 的数据库侧上限、SQL Server 32768 字节与 Active SQL 2000 字符、Oracle 1000 字符、MySQL 最近语句原 1001/1000 边界及脱敏、Unicode 代理对、截断与未知值、配置作用域和 Registry 授权后安全绑定。Ruff、Strict MyPy（89 个源文件）、示例 Inventory / Registry（4 资产、120 SQL）、`git diff --check` 通过。
+- 功能达到离线人工验收条件，建议人工确认后将子任务在离线范围标为 VERIFIED。Backlog 状态未变。新配置的四库实机证据为 `NOT_EXECUTED`，待在授权实验室核对原生驱动绑定、实际返回长度及同次报告。§145 既有实机证据的范围不变。P5 仍为 IN_PROGRESS，完整 Scenario B 仍为 E2E_PENDING。
+- **人工认可补录（2026-11-22）** 用户明确认可 `V091-P5-SQL-TEXT-LIMIT-001` 的离线验收。依据为 §§146–147 与全仓离线回归 **2420 passed、0 failed、2 skipped、1 deselected**。原 23 项 Windows 凭据库 ACL 失败已在符合既有安全契约的隔离测试目录全部复验通过，原失败记录及日志保留。Backlog 记为 `VERIFIED`，范围仅限 `ISOLATED_OFFLINE_TEST`。四库新参数真实数据库 E2E 为 `NOT_EXECUTED`，P5 父任务继续 `IN_PROGRESS`，完整 Scenario B 继续 `E2E_PENDING`。
+
+## 148. V091-P5-SQL-TEXT-LIMIT-001 — SQL Server 2022 全局 SQL 文本限长实机验收 — 2026-11-22
+
+- `WINDOWS_LOCAL_REAL_E2E`。Windows 10.0.26200、原生 PowerShell Desktop 5.1.26100.9818 和项目 `.venv`。正式 `-PreflightOnly` 确认唯一已启用 `environment=test` 资产 `sqlserver2022`（127.0.0.1:1433、master），实测构建 16.0.4305.5。现有 CredentialResolver 对应 dba_monitor，账号通过 NON_PRIVILEGED 检查，采样前核实 VIEW SERVER PERFORMANCE STATE。`main` / `6c93f053a1729cfa63f0cd208b9a00bedb4c4a18`，开始时 56 modified、22 untracked、暂存为空。未改产品代码。
+- 独立实验室账号使用隔离 Settings，四次串行，每次仅一个负载会话，12 秒 WAITFOR，负载驱动查询超时 20 秒。仅用常量 SELECT、WAITFOR 和惰性注释。独立 DMV 观察仅取请求身份、偏移、SQL handle 和 DATALENGTH 等标量，使用本地生成输入的 UTF-16LE 长度及 SHA-256 对照。未查询或保存完整超长原生 SQL。
+
+| 场景 | 全局字符上限 | 原生批次 / 当前语句字节 | Slow 批次 字符 / 字节 | Slow 当前语句 字符 / 字节 | Active SQL 字符 / 字节 | 最近批处理 字符 / 字节 | Plan 当前请求 批次 / 当前语句 | 结果 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- |
+| A | 缺省 | 32868 / 32868 | 16383 / 32768 | 16383 / 32768 | 1999 / 4000 | 16383 / 32768 | 未执行 | PASS |
+| B | 64 | 5198 / 5170 | 64 / 128 | 63 / 126 | 63 / 126 | 64 / 128 | 64 字符 / 128 字节；63 字符 / 126 字节 | PASS |
+| C | 16384 | 32868 / 32868 | 16383 / 32768 | 16383 / 32768 | 1999 / 4000 | 16383 / 32768 | 未执行 | PASS |
+| D | 1 | 96 / 68 | 1 / 2 | 1 / 2 | 1 / 2 | 1 / 2 | 未执行 | PASS |
+
+- `active_requests`、`active_sql`、`connections` 和 B 场景 `plan_request` 的实际参数及 Registry/执行文本摘要见场景 `result.json`。A 保持原有参数，B/C/D 分别绑定 128 / 32768 / 2 的字节预算，包括 Slow 的代理对回退长度 126 / 32766 / 0。B 当前语句实际回退至 126 字节。A/C 原生起止偏移为 0/-1，B/D 为 28/-1，当前语句与批次按物理请求身份逐层匹配。四组 Slow、Active SQL 和最近批处理的截断标记均正确。最近批处理在同一负载连接自然完成后用原生 SQL handle 与 DATALENGTH 独立绑定，再按 Connection ID 对照正式 Slow 中的对应字段。
+- 四套正式 JSON、HTML 正文与复制属性匹配，同次 CLI 的资产、版本、采集时间和最终分诊一致，凭据别名已脱敏。四组 Incident 均为 HEALTHY / COMPLETE，分诊仍为 UNKNOWN / NOT_ESTABLISHED。单会话夹具未出现业务阻塞，批次文本通过 Slow/Blocking 共用的 `active_requests` 投影验证，真实阻塞双方关联、多活动会话同帧和 `plan_cached` 未执行。未发现产品缺陷。
+- 四组负载均自然结束，原连接事务计数为 0，关闭后按原会话/连接身份复查会话、请求、连接、事务均为 0。无强制终止、业务表读写、权限或实例配置改动。
+- 证据 `reports/p5-sqlserver-global-text-limit-20261122-9c013203/preflight.txt`、`summary.json`、`verification.json` 及分场景原件。按 `sha256.json` 复核 23 份原始文件哈希。符合 SQL Server 2022 本节所列单会话来源的实机验收条件，等待人工认可。§§146–147 离线 VERIFIED 范围保留，Oracle、PostgreSQL、MySQL 的新参数实机验证为 NOT_EXECUTED。完整 Scenario B 保持 E2E_PENDING，P5 父任务保持 IN_PROGRESS。
+- **人工认可补录（2026-11-22）** 用户认可 §148 的 SQL Server 2022 单负载会话实机范围，记为 VERIFIED。覆盖 A–D 的 Slow 当前请求及共用批次文本投影、Active SQL、最近批处理，以及 B 场景的 plan_request。真实阻塞双方关联、多活动会话同帧和 plan_cached 保留 NOT_EXECUTED。§145 旧范围的多活动会话 INCONCLUSIVE 保留。
+
+## 149. V091-P5-SQL-TEXT-LIMIT-001 — PostgreSQL 16.15 全局 SQL 文本限长预检中止 — 2026-11-22
+
+- Windows build 10.0.26200、PowerShell Desktop 5.1.26100.9818、项目 `.venv` 和唯一已启用的指定 `pg16` test 资产（127.0.0.1:5432、postgres）已核实。正式 CredentialResolver 成功解析既有凭据。分支 `main`，HEAD `6c93f053a1729cfa63f0cd208b9a00bedb4c4a18`，开始时 56 modified、22 untracked、暂存为空。
+- 正式 `test-connection pg16 --json` 退出 1。`postgresql/preflight.sql` 在 Execute 前的客户端剩余预算门禁报 `ServerTimeoutBudgetUnavailable`，有效预算 5 秒，已设置的本会话 statement_timeout 为 4500 ms。审计记录该脚本耗时约 343 ms，SQLSTATE 为空，`cancellation_status=NOT_APPLICABLE`，`connection_status=DISCARDED`。预检 SELECT 未发出，当前构建与最低权限未实测确认。未重试，未改权限、实例参数、凭据或产品代码。此证据不涉及全局 SQL 文本绑定。
+- `NOT_EXECUTED`：A 未配置、B=64、C=16384、D=1 全部未运行。`SHOW track_activity_query_size`、`SHOW track_activities`、测试会话的 `pg_stat_activity` 可见性、`active_sessions`、`long_running`、`transactions`、`disk_transactions` 与正式 JSON/HTML/CLI 均未取证。没有启动负载会话或负载事务，数据库侧清理观察未执行。
+- 脱敏预检证据和 SHA-256 见 `reports/p5-postgresql-global-text-limit-20261122-e834cde5/preflight-blocked.json`、`sha256.json`。保持离线子任务 VERIFIED、SQL Server §148 经人工认可范围 VERIFIED、PostgreSQL/MySQL/Oracle 新参数实机 NOT_EXECUTED、完整 Scenario B E2E_PENDING、P5 IN_PROGRESS。
+
+## 150. V091-P5-SQL-TEXT-LIMIT-001 — PostgreSQL 预检超时预算排查 — 2026-11-22
+
+- 核对 §149 原始审计及本地配置。正式 CLI 在进入适配器前通过 CredentialResolver 解析凭据，适配器先授权 Registry 脚本并使用独立 `connect_timeout=5` 建连，启动只读自动提交会话和 5000 ms `statement_timeout`。预检脚本和 `server_info` 各为 5 秒，其他 REQUIRED 脚本为 10 秒，全局 30 秒、资产查询上限 15 秒。Registry 决定的 5 秒 SQL 预算在连接返回后由 `SqlDeadline.start()` 启动，截止为单调起点 +5 秒。
+- `_run` 初读剩余 5000 ms，扣设置预留 250 ms 与响应余量 250 ms，故通过受控 `set_config` 将会话值设为 4500 ms。SET 和创建游标返回后，若向下取整的剩余毫秒 `<= 4500 + 250`，在向驱动发出预检 SELECT 前返回 `ServerTimeoutBudgetUnavailable`。绝对期限贯穿设置、Execute、Fetch，失败关闭游标并丢弃连接。先前 250 ms 的设置预留没有重复扣减，第二次比较保留的是同一份响应余量。
+- §149 审计实测预检脚本窗约 343 ms（含授权、会话设置、游标和失败收尾），适配器 connect 整体约 703 ms，CLI 整体约 959 ms。差额约 360 ms 包含预检窗外的适配器工作，不能视为纯建连耗时。独立 TCP/认证、初始化、SET 往返和门禁瞬间的精确数值未记录。由门禁及脚本窗推得拒绝时大致剩余 4657–4750 ms（按毫秒取整），要求取整后至少 4751 ms。无 SQLSTATE，取消不适用，审计确认连接已丢弃。
+- `ISOLATED_OFFLINE_TEST`：现有 PostgreSQL、超时和 SQL 限长定向 pytest **177 passed**（`.tmp/pg-preflight-budget-2fa544f1.log`）。新增独立离线证据脚本复用 Fake Driver 和模拟单调时钟。模拟 4750 ms 建连后仍得到全新 5000 ms SQL 预算，125 ms 设置后成功；250 ms 和 343.75 ms 设置后均拒绝发出预检 SELECT；超过绝对期限和连接异常均释放适配器资源，每个情形只调用一次 connect。见 `reports/p5-pg16-preflight-budget-20261122-0a1d5484/model.py`、`model.json`。
+- 判定为正常预算保护。未发现预算重复扣减、单位错误或继承旧 Deadline 的回归。实际 SET 延迟和主机调度的占比尚无数据。后续如需补证，可在单次正式预检记录单调时钟的驱动连接、SET 往返、游标准备和校验点剩余毫秒，仅记录数值，保留现有上限和门禁。
+- 本轮无产品代码、脚本 Registry、权限或超时配置改动。实机预检复验未执行，无测试负载。PostgreSQL A/B/C/D、MySQL、Oracle 为 NOT_EXECUTED。PostgreSQL 仍需新授权运行的正式预检 READY，再核实 16.15、track_activity_query_size、track_activities 和独立负载可见性。全局配置离线 VERIFIED、SQL Server §148 限定实机 VERIFIED、Scenario B E2E_PENDING、P5 IN_PROGRESS 保留。
+- **人工认可补录（2026-11-22）** 用户认可 §150 的 PostgreSQL 预检预算机制分析。未发现代码缺陷，PostgreSQL A/B/C/D 仍为 NOT_EXECUTED。
+
+## 151. V091-P5-SQL-TEXT-LIMIT-001 — MySQL 8.4.11 全局 SQL 文本限长实机验收 — 2026-11-22
+
+- `WINDOWS_LOCAL_REAL_E2E`。Windows 10.0.26200、PowerShell Desktop 5.1.26100.9818、项目 `.venv`。正式 `test-connection` 与 `check` 通过，唯一 test 资产 `mysql84`（127.0.0.1:3306、mysql），实际 MySQL 8.4.11、PyMySQL 1.1.3、CredentialResolver 既有 NON_PRIVILEGED 监控账号。Performance Schema 开启，当前/短历史语句及 global/thread instrumentation 为 YES，`events_waits_current` 和 `events_statements_history_long` 为 NO；正式选择 `active_requests_no_waits`。预检验证实际参数化 Registry 查询与线程可见性。未改变消费者或权限。
+- 每次独立负载账号在 sakila 单一主键等值查询执行 8 秒 SLEEP，四组串行。输入含中文、补充字符与惰性填充，独立低权限观察连接仅返回 PID、THREAD_ID、EVENT_ID、事务 ID、CHAR_LENGTH、OCTET_LENGTH 和有界前缀 SHA-256。原生当前、会话与历史均 1017 字符 / 1024 UTF-8 字节，事务 A/B/C 原生 1017 字符 / 1021 字节。原生 Performance Schema 文本缓冲为 1024 字节。未重新读取或保存超长全文作为取证。
+
+| 场景 | 当前请求及会话 字符 / 字节 | 事务及 disk_transactions 字符 / 字节 | 历史 SQL 字符 / 字节 | 脱敏历史 | 结果 |
+| --- | --- | --- | --- | --- | --- |
+| A 缺省 | 1017 / 1024 | 1017 / 1021 | 1001 / 1008 | AVAILABLE，110 字符，截断 | PASS，限原生可见文本 |
+| B 64 | 64 / 71 | 64 / 68 | 64 / 71 | REDACTION_UNCERTAIN，正文为空，截断 | PASS |
+| C 16384 | 1017 / 1024 | 1017 / 1021 | 1001 / 1008 | AVAILABLE，110 字符，截断 | INCONCLUSIVE，原生无法达到 16384，绑定及历史子项 PASS |
+| D 1 | 1 / 1 | 原生观察未捕获 | 1 / 1 | AVAILABLE，1 字符，截断 | 已取证来源 PASS，事务 INCONCLUSIVE |
+
+- 配置 64 和 1 的适用查询实测绑定值与长度标记一致。C 的常规模块绑定 16384，历史保持 1001/1000 两个阈值。A/C 当前、会话和事务未触发 Toolkit 截断标记，取证显示来源已在原生侧限长。B/D 当前、会话、历史截断为真，B 两类事务亦为真。历史只在请求自然结束后按原 THREAD_ID 和 EVENT_ID 查已完成历史，独立使用产品脱敏函数验证，未将历史正文写入证据。正式 Slow 本轮未产生需要历史的阻塞/空闲事务候选，最近历史的三件套同次展示未执行。
+- 四组正式 Slow JSON/HTML 正文和复制属性匹配，CLI 的版本、采集时间及最终分诊一致。A/B/C 的事务 JSON 与 Registry 按事务 ID/连接/线程核对。D 的 JSON 有事务行，独立观察窗无对应原生长度，保留 INCONCLUSIVE。缺失等待数据仍为 NULL / UNAVAILABLE，完整性 PARTIAL，Incident DEGRADED，根因 NOT_ESTABLISHED。其他 5.7、basic 和完整等待分支未执行。
+- 首轮验收夹具误将原生带 `...` 的当前 SQL 视为精确前缀，并复用了上一条 Registry 查询的观察连接截止时间。原始记录保留在 `reports/p5-mysql84-global-text-limit-20261122-eb7829fd/summary.json`。离线哈希确认原生当前 SQL 的省略号，修正验收夹具后使用独立有界观察连接，先确认首轮身份无连接或事务残留，再运行正式四组。所有负载自然完成并关闭，逐场连接/事务为 0。未发现产品缺陷或修改产品代码。
+- 证据 `reports/p5-mysql84-global-text-limit-20261122-04fa97e8/preflight.json`、`summary.json`、`verification.json` 与四组正式同次报告。25 份原件 SHA-256 已复核。MySQL 仅申请人工认可实际通过的投影和红线范围内的降级行为。离线与 SQL Server §148 限定范围保持 VERIFIED，PostgreSQL/Oracle 为 NOT_EXECUTED，完整 Scenario B 为 E2E_PENDING，P5 为 IN_PROGRESS。
+- **人工认可补录（2026-11-22）** 用户认可 §151 的 MySQL 8.4.11 实机证据。缺省及 64 的已取证范围为 VERIFIED。16384 参数绑定通过，常规投影硬上限保持 INCONCLUSIVE。配置 1 的当前请求、会话和历史已通过，事务文本保持 INCONCLUSIVE。最近历史独立取证及未演练分支的原范围不变。P5 保持 IN_PROGRESS。
+
+## 152. V091-P5-SQL-TEXT-LIMIT-001 — Oracle Free 全局 SQL 文本限长预检中止 — 2026-11-24
+
+- 2026-11-22 已有 `READY` 证据。指定 `oraclefree` test 资产在获准 Windows PowerShell Desktop 5.1 和项目 `.venv` 上通过正式连接及检查。版本横幅为 Oracle AI Database 26ai Free `23.26.3.0.0`，实例 FREE（INST_ID 1）、PDB FREEPDB1（CON_ID 3），AL32UTF8，python-oracledb Thin 3.4.2，正式 CredentialResolver 使用 NON_PRIVILEGED 监控账号。`V$SESSION`、`V$SQL` 可读取，`V$TRANSACTION` 查询成功且当时无行。`active_requests`、`long_running` 的 64 字符配置预检绑定探针通过；没有实验室负载文本与边界取证。原件 `reports/p5-oracle-global-text-limit-20261122-cbd30018/preflight.json`。
+- 2026-11-24 恢复前重新核实获准 Windows 10.0.26200 / PowerShell Desktop 5.1.26100.9818 及唯一指定资产 `oraclefree`、127.0.0.1:1521、freepdb1、test。正式 `test-connection` 退出 1，驱动在连接阶段记录 `ConnectionFailed / DPY-6005 / WinError 10061`（目标拒绝连接），适配器约 2.297 秒。未重新取得 READY，不能确认当前监听器或实例状态的具体原因。按预检门禁停止，未重试、改权限、改配置或运行负载。
+- `NOT_EXECUTED`：A 缺省、B=64、C=16384、D=1 的负载文本限长，当前请求、长运行请求、上一条根阻塞者 SQL、截断/Unicode 边界及同次 JSON/HTML/CLI。未启动负载会话、请求或事务，数据库侧负载清理观测未执行。未查询 SQL_FULLTEXT，未创建阻塞或持久对象。
+- 新证据 `reports/p5-oracle-global-text-limit-20261124-8d0e90dc/preflight-blocked.json`、`sha256.json`；既有 READY 记录保留。离线子任务 VERIFIED、SQL Server §148 限定实机 VERIFIED、MySQL §151 限定人工认可不变。PostgreSQL 四组仍为 NOT_EXECUTED，完整 Scenario B 保持 E2E_PENDING，P5 保持 IN_PROGRESS。
+
+## 153. V091-P5-SQL-TEXT-LIMIT-001 — Oracle Free 实验室连接恢复确认 — 2026-11-24
+
+- 在获准 Windows 10.0.26200、原生 PowerShell Desktop 5.1.26100.9818 和项目 `.venv` 中核实唯一已启用 test 资产 `oraclefree`，实际目标 127.0.0.1:1521/freepdb1，与 11 月 22 日 READY 时的 Inventory 目标一致。
+- §152 的 WinError 10061 发生于 11 月 24 日 21:09:20（UTC+08:00）。同一容器 `oraclefree`（03ebf39ca3c2）记录的上一轮结束时间为 11 月 22 日 23:27:14，当前启动时间为 11 月 24 日 21:09:35。在拒绝发生时容器尚未启动，随后已有启动事件。现有证据未确认停机或启动的操作者，未发现 Toolkit 产品缺陷。
+- 21:17 检查 Docker Desktop `desktop-linux` 引擎 29.9.2 正常，容器 Running/healthy，当前 inspect 记录 ExitCode 0、RestartCount 0、OOMKilled false、重启策略 no。发布的 1521/tcp 与 Inventory 一致。Windows 有 1521 Listener，对实际目标 Test-NetConnection 成功。容器 `lsnrctl services` 显示 `freepdb1` 挂在实例 `FREE`，一个 READY handler。本轮仅执行只读检查，未启动、重启或重建容器，也未改实例参数、监听配置、权限或凭据。
+- `WINDOWS_LOCAL_REAL_E2E` 仅限正式连接预检。21:18 仅运行一次 Toolkit `test-connection oraclefree --json`，退出 0，判定 READY，Thin，NON_PRIVILEGED，连接、会话身份及最小权限检查通过。CLI 报告版本 `23.0.0.0.0`，本轮未重新读取完整发行版本。未执行 Oracle 负载 A/B/C/D，四组仍为 NOT_EXECUTED。P5 保持 IN_PROGRESS，完整 Scenario B 保持 E2E_PENDING。
+- 脱敏证据 `reports/p5-oracle-connection-recovery-20261124-d0dbe5da/verification.json` 和 `sha256.txt`，历史 §§148–152 保留。
+- **人工认可补录（2026-11-24）** 用户认可 §153 的实验室连接拒绝归因与连接恢复证据。该认可仅覆盖环境和正式连接预检。
+
+## 154. V091-P5-SQL-TEXT-LIMIT-001 — Oracle Free 全局 SQL 文本限长实机采样 — 2026-11-24
+
+- `ISOLATED_OFFLINE_TEST`。在新证据目录修正验收草稿循环导入，原件保留。四组输入、Registry 授权和绑定、只读有界观察器、输出目录、超时、自然退出及凭据脱敏自检通过。未改产品代码。
+- `WINDOWS_LOCAL_REAL_E2E`。重新执行正式 `test-connection` 与 `check`，当前 READY。唯一 test 资产 `oraclefree`（127.0.0.1:1521/freepdb1），Oracle AI Database 26ai Free `23.26.3.0.0`，实例 FREE / 1，PDB FREEPDB1 / CON_ID 3，AL32UTF8，原生 Windows PowerShell Desktop 5.1.26100.9818、项目 `.venv`、python-oracledb 3.4.2 Thin 和既有 NON_PRIVILEGED 监控账号。`V$SESSION`、`V$SQL`、`V$TRANSACTION` 可读。独立既有负载账号每次单请求，串行运行 12 秒 DBMS_LOCK.SLEEP 夹具，负载调用上限 20 秒。四份隔离 Settings 共用 3 秒慢 SQL 阈值，分别只改变待验限长参数。
+
+| 场景 | Oracle 实际命名绑定（选择／文本上限） | 原生可见 字符／字节 | 两个 Registry 投影 字符／字节 | 当前请求截断标记 | 结果 |
+| --- | --- | --- | --- | --- | --- |
+| A 缺省 | 无 | 993 / 1000 | 993 / 1000 | false | PASS，沿用原生可见文本 |
+| B 64 | 64 / 64 | 993 / 1000 | 64 / 71 | true | PASS，末位为完整补充字符 |
+| C 16384 | 16384 / 1000 | 1000 / 1000 | 1000 / 1000 | true | 绑定及实际投影 PASS，原生 >1000 边界 INCONCLUSIVE |
+| D 1 | 1 / 1 | 993 / 1000 | 1 / 1 | true | PASS |
+
+- 独立观察器返回原生 SQL 文本长度、身份和最多 1000 字符的前缀，归档仅存前缀长度及摘要，未读取 SQL_FULLTEXT。真实驱动使用 Registry 的命名参数，`active_requests` 和 `long_running` 按 SID、SERIAL#、INST_ID、SQL_ID 和 CHILD_NUMBER 匹配，独立观察另记录 CON_ID 与 SQL_EXEC_ID，按已核实 PDB 关联。A 的 `false` 是现有 Toolkit 字符截断标记，原生缓冲已限至 1000 字节；C 在 1000 字符触发原有保守标记。独立 `long_running` Registry 投影没有截断字段，正式报告中从当前请求派生的长运行行保留对应标记。
+- 四组同次 JSON 的当前和长运行行、HTML 正文及复制属性一致。CLI 资产、版本、采集时间和最终分诊与 JSON 一致，HTML 分诊也一致，凭据别名已脱敏。无阻塞夹具，根阻塞者 `previous_sql` 保持 NOT_EXECUTED。四组请求自然结束，按原身份确认会话、请求、事务均为零。未改权限、配置或产品代码，未发现产品缺陷。
+- 证据 `reports/p5-oracle-global-text-resumed-20261124-f1d576e1/offline-review.json`、`preflight.json`、`verification.json` 和逐场原件，26 份原始文件 SHA-256 已复核。等待人工认可 Oracle 本节实际采样范围。离线 VERIFIED、SQL Server §148 限定 VERIFIED、MySQL §151 限定人工认可及其缺口保留。PostgreSQL A/B/C/D 保持 NOT_EXECUTED，完整 Scenario B 为 E2E_PENDING，P5 为 IN_PROGRESS。
+- **人工认可补录（2026-11-24）** 用户认可 §154 的 Oracle 当前请求和长运行请求已观察范围。原生超过 1000 字符的独立硬边界保留 INCONCLUSIVE，根阻塞者上一条 SQL 保留 NOT_EXECUTED。
+
+## 155. V091-P5-SQL-TEXT-LIMIT-001 — PostgreSQL 限长验收单次预检复验中止 — 2026-11-24
+
+- 在获准 Windows 10.0.26200、原生 PowerShell Desktop 5.1.26100.9818 和项目 `.venv` 核实唯一启用 test 资产 `pg16`，实际目标 127.0.0.1:5432/postgres。Docker Desktop `desktop-linux` 29.9.2 正常，容器 `pg16`（78c9824b048b，postgres:16）正在运行，发布 5432/tcp 与 Inventory 一致，Windows 有该端口监听，实测 TCP 可达。
+- 21:40:22 从同一宿主机仅执行一次正式 `test-connection pg16`，退出 1。现有审计定位至 `postgresql/preflight.sql` Execute 前的剩余预算门禁，`ServerTimeoutBudgetUnavailable`。Registry SQL 的 5 秒预算内已设置 4500 ms 会话 `statement_timeout`，按照 §150，门禁检查向下取整的剩余预算不超过 4750 ms，预检 SELECT 未发出。SQLSTATE 为空，取消不适用，连接记录为 DISCARDED。
+- 预检脚本审计窗口约 281 ms，适配器 connect 整体约 656 ms，CLI 外部单调计时约 1203 ms。现有日志未分段记录纯建连、会话初始化、SET 往返、游标准备或门禁处的精确时间，未为此改动产品或继续排查。原连接超时、预算及保护均沿用，无重试。
+- `NOT_EXECUTED`：A/B/C/D、当前版本与正式监控权限核实、track_activity_query_size、track_activities、负载可见性、各 Registry 投影、同次三件套及数据库侧负载清理观察。没有启动负载会话或事务。证据 `reports/p5-pg16-global-text-resumed-20261124-9fe0bc2a/verification.json` 和 `sha256.json`。
+- 保留离线 VERIFIED、SQL Server §148、MySQL §151、Oracle §154 的限定人工认可及其缺口。完整 Scenario B 为 E2E_PENDING，P5 为 IN_PROGRESS。
+
+## 156. BUG-P5-PG-PREFLIGHT-BUDGET-001 — PostgreSQL 常规诊断预算与 Slow 实机抽样 — 2026-11-24
+
+- §149、§155 的失败发生在 PostgreSQL 适配器共用的执行前门禁。Slow、Blocking、Disk-Growth、Replication、Top SQL 等 Registry 查询共用该路径。普通预检和常规查询在 `pg16` 归入连接级 5 秒有效 SQL 上限，建连另有 5 秒。旧实现以约 4500 ms 的服务端上限和 250 ms 响应余量校验剩余时间，同时首条查询先进行一次会话超时设置，因此游标准备或设置往返可用尽约 250 ms 预留。§150 的算术、单位与期限核对仍成立。缺陷归类为产品可用性设计问题。
+- PostgreSQL 的连接启动参数预置原本查询会使用的 4500 ms。现有值满足当前查询预算及执行前门禁时复用。其余情况在绑定和游标准备后取单调时钟的实际剩余预算，保留 250 ms 设置余量和 250 ms 响应余量并至多执行一次受控设置，然后再次校验。经比较，统一加大固定预留会降低正常查询的服务端执行时间，重复设置会增加往返。连接、Registry 和全局配置上限、共用的 Execute/Fetch 期限和异常连接丢弃均保留。服务端超时仍依赖 PostgreSQL 原生机制，未添加重试、协议级取消、权限或其他引擎适配器变更。
+- `ISOLATED_OFFLINE_TEST`。两项模拟时钟回归在修复前均以 `ServerTimeoutBudgetUnavailable` 失败，修复后分别验证常见路径省去一次设置、游标准备耗时 375 ms 时按实际剩余时间设置 4125 ms。既有测试覆盖预算不足拒发、响应余量、服务端和客户端超时、资源释放。定向 228 passed，审计及 PostgreSQL 追加定向 63 passed（有交集）；Windows 全仓离线 2422 passed、0 failed、2 skipped、1 deselected。Ruff、Strict MyPy（89 个源文件）、Registry（4 个示例资产、120 个脚本）、`git diff --check` 通过。历史 Slow 样本离线验证了本轮夹具对同次证据的比较逻辑。
+- `WINDOWS_LOCAL_REAL_E2E`。原生 Windows 10.0.26200、PowerShell Desktop 5.1.26100.9818、项目 `.venv`，唯一 test 资产 `pg16`（127.0.0.1:5432/postgres），PostgreSQL 16.15（160015）、psycopg 3.3.6、既有 NON_PRIVILEGED 监控账号。一次正式 `test-connection` READY，退出 0，CLI 约 1187 ms，预检 SQL 审计窗约 531 ms。发送前审计记录 SQL 预算 5000 ms、剩余 5000 ms（时钟记录精度）、服务端上限 4500 ms、本次无额外设置。后续一次正式 Slow 退出 0，CLI 约 700 ms。其预检、版本检测及四个 Registry 模块均通过，均沿用 4500 ms、无额外设置。
+- 独立实验室账号在 `pagila` 单会话执行 12 秒有界 `pg_sleep` 夹具；仅在隔离 Settings 中使用现有 3 秒 Slow 阈值。原生观察器以 PID 155、`backend_start`、`query_start`、`xact_start` 和有界 SQL 摘要关联同一请求。正式采集的活动会话、事务、阻塞和长运行模块全部成功，观察到 `Timeout / PgSleep`。报告 Incident 为 DEGRADED / LONG_RUNNING_SQL，完整性 COMPLETE；最终 CLI、JSON 与 HTML 的分诊一致，根因 NOT_ESTABLISHED。HTML 正文及复制属性匹配 JSON 当前语句，凭据别名已脱敏。负载自然返回，原身份的会话、请求与事务残留均为 0。
+- 证据 `reports/p5-pg-readiness-20261124-1dfb2e92/` 内的 `verification.json`、`preflight-budget.json`、`slow-budget.json`、`native.json`、Slow 三件套及 `sha256.json`。8 份归档的 SHA-256 已复核。等待人工认可 PostgreSQL 代表性常规诊断证据。未执行高延迟故障注入、旧版本、独立 Blocking/Disk-Growth/Replication 或 PostgreSQL 全局限长 A/B/C/D。全局参数离线 VERIFIED，SQL Server §148、MySQL §151、Oracle §154 已认可的范围不变。完整 Scenario B 保持 E2E_PENDING，P5 保持 IN_PROGRESS。
+
+- **人工认可补录（2026-11-24）** 用户认可本节缺陷修复。全仓离线 2422 passed、0 failed、2 skipped、1 deselected。PostgreSQL 16.15 正式预检 READY，一份代表性非空 Slow 通过。总预算、服务端超时、响应余量及资源释放契约保留。高延迟、旧版本及独立其他模块未实机验证。§149、§150、§155 各自历史事实保留。
+
+## 157. V091-P5-WORKBENCH-001 — Phase 5 最终人工验收与正式关闭 — 2026-11-24
+
+用户接受[最终交付清单及延期矩阵](../acceptance/p5-final-delivery-20261124.md)，批准关闭 Phase 5。六页 HTML 工作台交付总览、活跃会话、阻塞分析、当前 SQL、执行计划文字指引及资源与引擎诊断。三层分别提供结论、关联证据、有界技术明细。只读、最小权限、凭据脱敏、有界采集及人工处置安全条件继续适用。内嵌计划和运行统计沿用后续规划。
+
+认可 SQL Server 2022 已取证的阻塞链、事务、影响会话、锁对象和报告一致性，含 §145 有界 UTF-16 与 32 KiB 单会话实机证据。认可 §§146–147 全局限长离线验收及 §§148、151、154 各自来源的限定实机范围。MySQL 8.4.11 旧 Slow 原件仍为 PARTIAL，Oracle 26ai Free 当前与长运行请求按 §154 认可。PostgreSQL 16.15 §156 正式预检 READY、一份非空 Slow 与安全释放已认可。四库归档均按原运行、版本与工作区归属。复用 §156 全仓离线 2422 passed、0 failed、2 skipped、1 deselected。本轮仅核对项目记录，未重新运行测试。
+
+用户批准保留完整 Scenario B（E2E_PENDING）、HOBT 与 ALLOCATION_UNIT（NOT_OBSERVED）、SQL Server CONNECT 拒绝与原生目录错误实机缺口、PostgreSQL 限长 A/B/C/D（NOT_EXECUTED）、MySQL 与 Oracle 原生极限及未取证来源、SQL Server 多活动会话同帧限长（INCONCLUSIVE）、真实阻塞双方与新参数组合、plan_cached 未测分支、旧版本及历史同批解除与清理缺证。子项沿用各自原始状态。恢复条件见最终清单和 [TODO 追踪入口](../TODO.md)。本次授权止于父项关闭。
+
+## 158. Phase 5 关闭后的本地源码基线与受控证据归档
+
+正式交付与延期以 §157 和[仓库内最终矩阵](../acceptance/p5-final-delivery-20261124.md)为准。本次提交 A 为 `9121384da251a05ff116b4a4c6afbe14c1b5e8af`，包含审计清单中的 63 个文件。此 SHA 标识本轮源码交付，历史实机证据沿用其原采集工作区。
+
+本轮 Windows 全仓离线回归（ISOLATED_OFFLINE_TEST）实际 2422 passed、0 failed、2 skipped、1 deselected。Ruff、Strict MyPy（89 源文件）、Registry（4 示例资产、120 脚本）、提交 A 的索引 Secret Scanner 与 diff --check 通过。测试前记录 466 个源码、测试、脚本、SQL 及关联文件工作区 SHA-256，暂存前复核。未执行实机测试。
+
+本地受控归档逻辑路径为 `V0.9.1/P5/manifest.json`，SHA-256 为 `b120a59f0b0c3bc03424219d666a91dbeb05daee6203ebe18561631720060731`。367 个证据文件、9,466,706 字节，逐文件复核原件和副本。清单内含本次离线日志、候选文件摘要以及选定的历史原件。只有源文件明确提供时才记录采集时间，文件修改时间另列。访问限当前用户、SYSTEM 和本地管理员。归档与工作区位于同一卷。
+
+归档位置、字段及迁移后的校验方法统一见[验收证据归档指南](../EVIDENCE_ARCHIVE.md)。

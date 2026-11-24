@@ -1,22 +1,30 @@
 # DBA Toolkit V0.9.1 Progress Pointer
 
+交接及历史证据复核入口：[验收证据归档指南](../EVIDENCE_ARCHIVE.md)。
+
 ## Current position
 
 ```text
-CURRENT_PHASE: Phase 5 — Unified HTML Incident Workbench
-CURRENT_TASK: V091-P5-WORKBENCH-001
+CURRENT_PHASE: Phase 5 closed on 2026-11-24
+CURRENT_TASK: None selected
 CURRENT_TASK_STATUS_SOURCE: docs/roadmap/DBA_TOOLKIT_V0.9.1_BACKLOG.md
+LAST_VERIFIED_BUG: BUG-P5-PG-PREFLIGHT-BUDGET-001 - user accepted the limited offline and pg16 live scope in section 156.
 CURRENT_VERSION: 0.9.1
-BASE_HEAD_FOR_CURRENT_CHECKPOINT: af2d85802ad71eed1a27d32655fd5dbac4cc2fd3
-CURRENT_TASK_DELIVERY: CONFIG-003 was formally accepted by the user on 2026-11-18; see Acceptance sections 118–122. The current closeout publishes reviewed configuration, atomic JSON and Baseline verifier changes; P5 live scenario acceptance remains incomplete.
-LAST_COMPLETED_TASK: CONFIG-003 — user accepted configuration and nonempty threshold evidence; Backlog records DONE.
-NEXT_READY_TASK: Resume the retained P5 real-report runbook after this handoff is reviewed: SQL Server A/B/C/D and lock-object E2E, then scoped four-engine JSON/HTML parity.
-WAITING_FOR_USER_REVIEW: YES — review this full-project closeout and publication handoff; CONFIG-003 itself is accepted.
-WAITING_FOR_USER_ACTION: Execute the remaining authorized P5 scenarios only in a separately approved Windows-local real E2E run. No new database connection is part of this closeout.
+BASE_HEAD_FOR_CURRENT_CHECKPOINT: 9121384da251a05ff116b4a4c6afbe14c1b5e8af (P5 source delivery, Acceptance section 158)
+CURRENT_TASK_DELIVERY: Six-page workbench and three evidence layers accepted within the final delivery matrix; see §157.
+LAST_COMPLETED_TASK: V091-P5-WORKBENCH-001 — scoped closure approved in §157.
+CURRENT_SUBTASK_DELIVERY: Accepted §145 single-session evidence and §156 PostgreSQL readiness. Deferred coverage is tracked in TODO and the final delivery matrix.
+NEXT_READY_TASK: Await next development instruction.
+WAITING_FOR_USER_REVIEW: No outstanding Phase 5 closure review.
+WAITING_FOR_USER_ACTION: Next task selection only.
 FOLLOWING_ORDER: Keep Backlog as the status authority. SQL-TIMEOUT-CANCEL-VERIFY-009 remains E2E_PENDING and does not block Phase 5. Oracle Net recovery remains optional research. OFFLINE-RUNTIME-001 and PORTABLE-UPDATE-001 retain their separate acceptance gaps.
 ```
 
 Acceptance §112 records the completed source closeout and Windows offline regression (1892 passed, 3 skipped). Earlier live results, including scoped SQL Server evidence in §63 and Oracle timeout/recovery in §§103 and 109, remain historical evidence for those runs. They do not complete the P5 scenarios at this GitHub baseline. The Oracle server-stop flag remains false.
+
+### PostgreSQL regular diagnostic readiness — 2026-11-24
+
+P5 work paused for `BUG-P5-PG-PREFLIGHT-BUDGET-001`. Acceptance §156 records reuse of the startup statement timeout for the common Registry budget, a single bounded adjustment when required, two deterministic regressions, final offline gates, and one Windows-local PostgreSQL 16.15 preflight and nonempty Slow sample. The report retained the request, transaction, wait and final triage evidence across JSON, HTML and CLI. The workload exited naturally. The retained scopes are the PostgreSQL A/B/C/D limit matrix, other regular diagnostic scenarios and latency/older-version coverage. Resume task and bug status are recorded in Backlog.
 
 ### Accepted configuration and publication checkpoint — 2026-11-18
 
@@ -443,3 +451,106 @@ The user accepted the integration task as `DONE` based on the SQL Server 2022 Do
 The shared Slow report now presents every bounded active request as its own HTML record, grouping current statement SQL, exact session source, and request-level runtime/wait/block data. SQL Server active statement extraction uses DMV byte offsets and preserves the batch text and native fields in JSON. Session-source enrichment uses only a unique exact `session_id` match. No database Collector outside SQL Server was changed; no historical Top SQL or diagnostic conclusion logic was changed.
 
 `ISOLATED_OFFLINE_TEST`: 221 focused tests passed. Targeted Ruff and Strict MyPy for 78 `dba` source files passed. Full pytest reported 1346 passed, 3 skipped, and 9 failures in existing Top SQL HTML identity presentation tests. Real E2E is `NOT_EXECUTED`: the PowerShell process ran from the Codex-managed runtime and did not pass the authorized Windows host gate. No database, Docker, Inventory, Credential Store, or credential was accessed. The P5 status remains `IN_PROGRESS`; four-database real reports/parity remain pending.
+
+
+### P5 report optimization offline checkpoint — 2026-11-19
+
+Acceptance §126 records 44 new regressions, 483 focused passes and the final
+2222-pass / 3-skip full run, plus Ruff, Strict MyPy (89 sources), Registry and
+example validation. Retain the one earlier concurrent SQLite-store child failure
+and its passing isolated/full reruns; exact intermittent cause remains unknown.
+No safety check was changed. The prior lock/Adapter/SQL/acceptance baseline was
+preserved. Await review; new report real E2E is pending and no Git publication
+or database action occurred. P5 remains governed by the existing Backlog row.
+
+
+### Sleeping transaction root and rollback release — 2026-11-20
+
+Acceptance section 130 records the authorized Windows Desktop real run with
+master/dba_monitor and the existing sa ProductCategory fixture. The root was
+client-idle (no WAITFOR), transaction identity was uniquely confirmed, and both
+owners rolled back normally. Existing snapshot and D verification passed;
+395 scoped offline regressions, Ruff, Strict MyPy (89 files), Registry validate
+and diff checks passed. A cleanup observer reused SPID 51; the original failing
+coordinator record is preserved and full-identity follow-up proves no residual
+fixture session/transaction/lock. No product change or full pytest rerun.
+All state authority stays in Backlog. This completes only the Sleeping subcase,
+not the entire mixed-blocking scenario or P5. Stop for human review.
+
+
+### D snapshot HTML handoff — 2026-11-20
+
+Acceptance section 131 documents the presentation mapping defects and scoped
+fixes. Main overview candidates come only from existing priority_candidates;
+complete HEALTHY is worded as current-snapshot activity, with no domain status
+or diagnosis rule change. D and blocked source snapshots replay into independent
+HTML with unchanged JSON, unique IDs and valid session-detail targets. Historical
+856 report hashes match. Focused 183 and full 2255 tests passed (3 skips), as did
+Ruff, Strict MyPy (89 files), Registry and diff checks. Browser human review is
+pending. Section 130 VERIFIED evidence and its SPID reuse/coordinator failure
+remain intact. No database connection, credential access, Git publication or
+next-task execution. Parent state remains governed by Backlog.
+
+
+### External Chromium record and fresh Baseline failure — 2026-11-20
+
+Section 132 separates user-provided external Chromium review from Windows local
+Chrome and real database evidence. Core browser interactions passed; repeated
+severity wording remains an existing UI note. Original validation/quality flags
+stay unchanged. Windows Desktop 5.1.26100.9818 and project Python were verified;
+the existing sqlserver2022 test/master/dba_monitor Preflight was READY. Only one
+no-load Baseline ran. Complete JSON/HTML were saved, but the embedded comparator
+still expects the old HEALTHY wording and exited 1. No verification.json exists.
+The formal Baseline remains FAILED and must pass before advancing. No source,
+permission, configuration or workload changes, no later scenarios or Git writes.
+Await review of the minimal comparator-contract correction; Backlog remains the
+state authority and Sleeping/rollback evidence remains VERIFIED.
+
+
+### Minimal comparator correction and formal Baseline pass — 2026-11-20
+
+Acceptance section 133 completes the section 114 gate: 149 focused tests,
+PowerShell syntax, full offline replay, then READY Preflight and one genuine
+no-load Baseline with PASSED verification.json. COMPLETE and BEST_EFFORT are
+kept distinct. JSON/HTML/verification identities, paths and single-invocation
+time provenance match. Script status mapping and tests alone changed; all
+product/permission/configuration behavior and failed history remain intact.
+Await human review before any further P5 scenario; parent state stays in Backlog.
+
+
+### Slow HTML localization handoff — 2026-11-20
+
+Section 134 records shared configuration labels/units/provenance, advanced raw
+keys, corrected visible table/detail/brand/search labels and product-only lock
+resolution state translation. Native names, SQL, JSON, original metadata and
+all diagnosis/configuration behavior remain intact. Final 575 focused and
+2318 full tests passed (3 skipped), plus Ruff, Strict MyPy (89 files), Registry
+and diff checks. Independent Baseline/blocked HTML and audit are archived;
+real browser/mobile/PDF visual review is NOT_EXECUTED. Section 133 original
+formal Baseline remains VERIFIED. No live database action or Git publication;
+stop for human review without advancing P5.
+
+### Windows desktop Slow report and SQL Server source-port handoff — 2026-11-21
+
+Acceptance section 135 records the four desktop changes on the authorized dirty
+workspace baseline. The offline Blocked replay gives session 51 blocking, 55
+blocked and 56 idle. Windows Chrome confirmed all five filter controls, search,
+the session drawers and TOP 3. Replayed JSON is byte-identical to its source.
+The read-only sqlserver2022 capture resolved idle session 55 to DMV port 49804
+in the raw connection, exported JSON and the HTML drawer. Windows saw port
+14535 for the probe process before and after capture, so independent port
+verification remains NOT_VERIFIED. Artifacts are under
+`D:\DBA\DBAToolKit\reports\slow-desktop-20261121-4e677ccf`.
+Sections 133 and 134 and their original artifacts are preserved. Await human review.
+
+### Summary clipboard and Docker Desktop TCP path handoff — 2026-11-21
+
+Section 136 records 403 focused passes and eight complete Windows Chrome
+clipboard reads, including the duplicate-label correction in the Blocked replay.
+The one new sqlserver2022 probe identified its own request and physical connection
+through the same ODBC handle. Windows client port 14669 reached the Docker Desktop
+backend, and the container socket and SQL Server independently agreed on its
+peer port 39400. The new probe path is verified. The section 135 port pair and
+historical verification result are preserved. Artifacts are under
+`D:\DBA\DBAToolKit\reports\slow-summary-20261121-7a4f09e2`.
+Await human review before further P5 work.

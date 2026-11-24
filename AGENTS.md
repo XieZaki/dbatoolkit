@@ -6,6 +6,8 @@
 
   在修改项目任何文件之前，必须完成以下工作：
 
+  开发、验收、发布、历史证据复查及会话交接前，必须阅读[验收证据归档指南](docs/EVIDENCE_ARCHIVE.md)，按指南定位原件、受控副本与清单。
+
   1. 阅读 `docs/PROJECT_RULES.md`，了解项目已有的技术规范、安全约束和开发要求。
   2. 阅读 `docs/roadmap/` 下的 Roadmap、Backlog、Progress 和 Acceptance 文件，了解项目规划、任务状态、当前进度和验收情况。
   3. 检查 Git 状态，确认当前是否存在未提交修改，避免覆盖或影响已有工作。

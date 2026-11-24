@@ -205,3 +205,7 @@
 - Slow diagnosis resolves SQL, parser contract, support state, runtime variant, and collector slots atomically through `DiagnosticProfileResolver`. Slow SQL changes must update version/profile metadata, the deployment permission guide where needed, and consistency tests; no Collector may branch on server version.
 - DBA Toolkit must never automatically promote, fail over, restart, reset, reconfigure, resynchronize, or repair database replication.
 - Replication lag must not be converted between bytes and time unless supported by explicit reliable rate evidence; a single snapshot cannot establish a trend.
+
+## 验收证据归档
+
+正式项目文档进入 Git。原始敏感实机证据进入受控归档。未经授权不得删除、移动、覆盖原件或归档副本，也不得对外上传。新验收阶段按[权威归档指南](EVIDENCE_ARCHIVE.md)统一归档并登记任务 ID、Acceptance 节次、证据相对路径、代码版本、采集时间、哈希清单及证据范围与限制。同盘归档仅为同卷副本，不得描述为独立备份。

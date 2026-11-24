@@ -100,8 +100,10 @@ Phase 2 sequencing decision (user-confirmed 2026-10-21): all four database Top S
 | `V091-P4-SCENARIO-SELECT-001` | Phase 4 | Select one bounded database-specific production incident to extend existing Disk/Replication foundations. | Input: operational priority and safe environment. Output: one approved task, not a four-database batch. | Registry/Profile/Permission/Preflight changes remain atomic; no remediation. | User selected and approved SQL Server current Memory Grant Queue diagnosis as the single Phase 4 scenario. Selection is complete; implementation is tracked separately. | `DONE` | 2026-10-25 |
 | `V091-P4-MEMORY-GRANT-SQLSERVER-001` | Phase 4 | SQL Server current Memory Grant Queue diagnosis. | Bounded waiting/granted samples and same-query request association; reviewed Registry, version-aware permissions and shared reporting. | No automatic remediation; scoped E2E and offline evidence in Acceptance §26. | User accepted conditional closure on 2026-10-28: implementation complete and SQL Server 2022 empty-sample baseline passed; nonempty live collection, identity, report parity, permission failure, timeout, truncation and other-version E2E remain deferred under the linked Acceptance §26 checklist. These are not PASS and are production-release gates requiring completion or separate explicit risk approval. The actual plan grant is not a Toolkit live sample. PostgreSQL WAL/slot planning is allowed next; implementation requires separate approval. | `DONE` | 2026-10-28 |
 | `V091-P4-WAL-RETENTION-POSTGRESQL-001` | Phase 4 | Extend PostgreSQL disk-growth with WAL retention and slot evidence. | Reuse reviewed bounded slots and archiver; add role/LSN/settings evidence and shared report. | No write, slot manipulation, file scan or automatic permissions. | PG16 empty-slot real E2E and offline evidence in Acceptance §27; live nonempty slots, other versions, denial/timeout/truncation and live nonempty JSON/HTML parity remain unverified; user approved conditional closure on 2026-10-28, with production-release gates in Acceptance §27. The last HTML unavailable-state fix has offline evidence only. | `DONE` | 2026-10-28 |
-| `V091-P5-WORKBENCH-001` | Phase 5 | Reorganize the existing offline HTML into a DBA-facing conclusion, operational evidence, and deep technical evidence workbench while retaining database-specific modules. Present only Analyzer-supplied evidence-backed findings; do not implement causal inference in templates. | Input: stable Phase 1–4 domain contracts and accepted finding/evidence models when available. Output: shared workbench information architecture with Chinese human-readable summaries, explicit uncertainty, priority next checks, and linked evidence. | Reuse existing ReportModel/Presenter/Renderer and budgets; no CDN, trend without history, raw dynamic dumps, duplicate report framework, or unsupported root-cause inference. Preserve source, native identity, scope, time, quality, permission and version details in the technical layer. | First layer distinguishes confirmed facts, suspected causes, insufficient evidence, and next safe checks; second layer presents SQL/session/transaction/wait/plan/resource evidence with exact identity and scope; third layer retains bounded technical/source/quality/version/permission detail. Internal Collector names/Registry paths are not primary labels. Offline interaction coverage (§55), local Chrome narrow-viewport visual acceptance (§56), and four-engine synthetic JSON/HTML parity (§57) are recorded. Real database report generation and parity on real reports remain NOT_EXECUTED. SQL Server session query and four-engine error propagation offline evidence is recorded in Acceptance §66. SQL Server Slow WAITFOR classification offline evidence and the live retest requirement are recorded in Acceptance §67. Mixed WAITFOR report consistency and the pending post-fix lab verification are recorded in Acceptance §68. SQL Server Baseline collection ran, but the saved JSON failed parsing. Acceptance Sec. 113 records the reproduced stdout encoding mismatch and the offline direct-file fix. Acceptance section 114 records successful offline comparison of the newer archived idle pair after the verifier fix. Full live Baseline acceptance still requires a run that produces verification.json. | `IN_PROGRESS` | 2026-11-10 |
-| `V091-P5-LOCK-OBJECT-SQLSERVER-001` | Phase 5 (child of `V091-P5-WORKBENCH-001`) | Resolve SQL Server contended lock resources to database, schema, object, index and partition, and show the native lock mode and status of the holder separately from those of the waiters. | Input: existing SQL Server Slow profile, Registry, blocking graph and the six-page workbench. Output: one reviewed read-only `lock_resources` Registry script, routed as the last optional Slow collector for 2008 R2–2022. Its result is `details.lock_resources` together with `roots[].held_lock_resource_ids`, shared by JSON, HTML and CLI. | Resolve objects only through native DMV identity. HoBT and allocation-unit IDs are resolved only in the connection database: no dynamic SQL, database switching, instance scan or new grants. Unresolvable resources keep the raw values and a reason. Lock evidence has its own completeness and does not change the existing blocking, transaction or root conclusions. No other engine, no plan work. | Offline evidence is in Acceptance §83, covering T1–T14, HTML/JSON/CLI parity, failure isolation, routing and static SQL guards. Real SQL Server 2022 E2E (a resolved table and index, holder versus waiter, and a cross-database or invisible-metadata degradation) is `NOT_EXECUTED`. Other versions are syntax-level compatibility targets only. | `E2E_PENDING` | 2026-11-12 |
+| `V091-P5-WORKBENCH-001` | Phase 5 | Reorganize the existing offline HTML into a DBA-facing conclusion, operational evidence, and deep technical evidence workbench while retaining database-specific modules. Present only Analyzer-supplied evidence-backed findings; do not implement causal inference in templates. | Input: stable Phase 1–4 domain contracts and accepted finding/evidence models when available. Output: shared workbench information architecture with Chinese human-readable summaries, explicit uncertainty, priority next checks, and linked evidence. | Reuse existing ReportModel/Presenter/Renderer and budgets; no CDN, trend without history, raw dynamic dumps, duplicate report framework, or unsupported root-cause inference. Preserve source, native identity, scope, time, quality, permission and version details in the technical layer. | First layer distinguishes confirmed facts, suspected causes, insufficient evidence, and next safe checks; second layer presents SQL/session/transaction/wait/plan/resource evidence with exact identity and scope; third layer retains bounded technical/source/quality/version/permission detail. Internal Collector names/Registry paths are not primary labels. Offline interaction coverage (§55), local Chrome narrow-viewport visual acceptance (§56), and four-engine synthetic JSON/HTML parity (§57) are recorded. Real database report generation and parity on real reports remain NOT_EXECUTED. SQL Server session query and four-engine error propagation offline evidence is recorded in Acceptance §66. SQL Server Slow WAITFOR classification offline evidence and the live retest requirement are recorded in Acceptance §67. Mixed WAITFOR report consistency and the pending post-fix lab verification are recorded in Acceptance §68. SQL Server Baseline collection ran, but the saved JSON failed parsing. Acceptance Sec. 113 records the reproduced stdout encoding mismatch and the offline direct-file fix. Acceptance section 114 records successful offline comparison of the newer archived idle pair after the verifier fix. Acceptance section 133 records fresh no-load SQL Server 2022 Baseline VERIFIED with a genuine PASSED verification.json; section 132 FAILED evidence remains preserved. Acceptance section 123 records the archived Scenario A concurrency run (81 requests) and the Chinese status-count comparator fix: complete offline replay passes all existing A checks without a new load run. P5 remains IN_PROGRESS; this replay does not supply missing workload cleanup or other scenarios. Acceptance section 135 records desktop filter/title/header and SQL Server connection-port delivery. Windows Chrome replays and offline gates passed. SQL Server 2022 idle DMV/JSON/HTML agree, with independent Windows TCP source-port verification NOT_VERIFIED. Await human review of this scope. Acceptance section 136 records unified copied-status labels and complete Windows Chrome clipboard reads. One scoped SQL Server 2022 Docker Desktop probe verified the host-to-container TCP path and the DMV peer port. The section 135 historical probe retains its NOT_VERIFIED result. Await human review of the new scope. Section 137 records human approval of section 136 and the unexecuted section 75 C mixed scenario, pending an unlocked Credential Session and READY Preflight. Section 138 records READY Preflight and one bounded live observation. The simultaneous SELECT did not meet the slow threshold; section 75 C remains NOT_OBSERVED and awaits human review. Section 139 reviews the existing candidates and records Scenario B NOT_EXECUTED pending approval of a bounded business SELECT with a credible above-threshold runtime. Section 140 records one bounded draft and live catalog evidence. The user accepted the review and withdrew the draft as an execution candidate. Section 141 verifies a standalone normal WAITFOR using a new Windows-local Slow report, with no abnormal-wait, slow SQL, blocking or transaction Finding. Historical human acceptance of the standalone normal WAITFOR subcase is recorded in §141. Section 144 preserves the original SQL Server 2022 SQL-text evidence. Section 145 corrects the collection method and records three PASS cases under bounded observation; multi-active-session live coverage remains INCONCLUSIVE. Await human review of the scoped evidence. The full §75 C / Scenario B remains E2E_PENDING. User approved scoped closure and retained all deferrals in Acceptance §157. | `DONE` | 2026-11-24 |
+| `V091-P5-LOCK-OBJECT-SQLSERVER-001` | Phase 5 (child of `V091-P5-WORKBENCH-001`) | Resolve SQL Server contended lock resources to database, schema, object, index and partition, and show the native lock mode and status of the holder separately from those of the waiters. | Input: existing Slow profile and workbench. Output: instance raw lock DMV records plus a fixed reviewed resource-database catalog template; Inventory remains master. User authorized resource-database resolution on 2026-11-19, superseding the original connection-database-only scope retained in historical Acceptance section 83. | Resolve only native IDs, with quoted database identifiers, runtime ID/name binding and per-database batches. No USE, arbitrary SQL, user SQL replay or grants. Keep raw evidence and per-database errors; metadata gaps or unmatched lock waits make the final snapshot PARTIAL without removing the blocking graph. No other engine or plan work. | Acceptance section 124 records the nullable lock-partition filter root cause, offline regression and two Windows-local SQL Server 2022 dual-session passes from master: database/object/index/partition IDs, native address linkage, exact JSON/HTML table checks and cleanup. Acceptance section 125 adds one master Slow capture with simultaneous AdventureWorks2022 and AdventureWorksDW2022 blocking, exact identities, 18-row JSON/HTML parity and four-session cleanup. This multi-database subcase is VERIFIED. Acceptance section 128 records the local two-database VIEW DEFINITION metadata-visibility failure subcase as VERIFIED, with exact permission restoration and empty cleanup. Acceptance section 129 adds PAGE and RID native-resource E2E as VERIFIED with physical page truth and same-capture JSON/HTML/CLI checks. HOBT and ALLOCATION_UNIT are NOT_OBSERVED in the safe existing-object scenarios; their E2E remains pending. CONNECT/native query-denial cases and older-version E2E also remain unverified; no blanket P5 closure. | `E2E_PENDING` | 2026-11-20 |
+
+| `V091-P5-SQL-TEXT-LIMIT-001` | Phase 5 (child of `V091-P5-WORKBENCH-001`) | Add optional global `diagnostics.max_sql_text_chars` in 1..16384 across four relational engines. | Global settings validation, configured policy evidence and database-side caps on reviewed SQL text projections. | Preserve per-source hard limits, default behavior, MySQL recent-statement redaction, identity and existing truncation indicators. | User accepted the `ISOLATED_OFFLINE_TEST` scope on 2026-11-22 (Acceptance §§146–147). Full offline pytest: 2420 passed, 0 failed, 2 skipped, 1 deselected. All 23 ACL cases passed on rerun under the existing security contract. User accepted the scoped SQL Server 2022 single-session live evidence in Acceptance §148. PostgreSQL §149 stopped at formal preflight. User accepted the offline budget analysis in Acceptance §150; PostgreSQL SQL-text E2E remains `NOT_EXECUTED`. User accepted the scoped MySQL 8.4.11 evidence in §151, retaining the 16384 hard-boundary and D transaction gaps. Oracle §152 records the connection refusal before sampling. Section 153 correlates it with the stopped container and records a successful formal connection preflight after the container was running again. User accepted §153 for connectivity only. Oracle 26ai Free current and long-running samples passed for all four settings in §154. Independent >1000-character cutoff remains `INCONCLUSIVE`; previous blocker SQL was `NOT_EXECUTED`. User accepted the observed Oracle current and long-running scope in §154. Section 155 records the single pg16 retry stopped at the preflight budget guard; PostgreSQL A–D remain `NOT_EXECUTED`. | `VERIFIED` | 2026-11-24 |
 
 ### Long-term safety, deployment, compatibility, and extension tasks
 
@@ -220,6 +222,10 @@ There are no open Bugs registered at this baseline. New Bugs must be added here 
 
 | `BUG-P1-TRIAGE-CLI-FINAL-PARITY-001` | `V091-P1-TRIAGE-001` | Phase 1 | P2 | Human CLI prints its first emergency summary before supplemental collectors finish and does not refresh it when final triage classifications change. | CLI can omit or understate labels/status present in the completed JSON and HTML report for the same diagnostic run. | `VERIFIED` | Added a final human-summary refresh only when final labels/status differ from the early emergency summary. Regression covers fingerprint change detection; PostgreSQL CLI timing regression asserts the initial summary precedes and final summary follows supplemental collection. Full suite 772 passed, 2 skipped; Ruff/MyPy pass. Current SQL Server 2022 A→B→C E2E showed matching Root/Victim/Intermediate/Independent/Long-transaction labels in final CLI, JSON and offline HTML; empty baseline remained UNKNOWN across channels. (2026-10-21) | `V091-P1-TRIAGE-001` |
 | `BUG-WINDOWS-CI-FAILURES-001` | `PORTABLE-UPDATE-001` | Deployment stabilization | P1 | Windows Server 2025 / CPython 3.13.17 Actions run at `6ff0fba0f7b629b5fb347c6c5fdad515b618b471` reported 198 failures across Registry-backed Fake Drivers, SQLite Credential Store ACL initialization, Portable Update hashing, IANA timezone data, and a test-only local Inventory dependency. | The package workflow could not pass its test gate, while cascaded preflight errors obscured the shared CRLF fixture mismatch. Production Preflight, ACL/Owner enforcement, SHA256 validation, Registry review, and permission boundaries were not themselves bypassed or disabled. | `VERIFIED` | Acceptance §47 records the five root-cause classes and scoped fixes. The follow-up Windows Actions run for v0.9.1 (`42345786728`, commit `790c0196cb8ecce2e21725dec65d0a452f6b9047`) passed: 1325 passed, 2 skipped; Ruff and strict MyPy (78 source files) passed. Acceptance §60 records this run. This verifies the Windows CI failure fix; it does not complete the separate Python-absent or cross-version Update acceptance. | `PORTABLE-UPDATE-001` |
+| `BUG-P5-MYSQL-CLI-DURATION-001` | `V091-P5-WORKBENCH-001` | Phase 5 | P2 | MySQL Slow CLI candidate line omits existing request duration when printing Connection ID, THREAD_ID and transaction ID. | A DBA using the console alone cannot see the measured time for that candidate. | `VERIFIED` | Acceptance §142 (2026-11-21): shared CLI seconds and N/A display, 358 focused offline passes, four archived samples replayed, static/Registry gates pass. Historical MySQL report stays PARTIAL; new database E2E NOT_EXECUTED. User accepted ISOLATED_OFFLINE_TEST only (2026-11-21). See §142. | `V091-P5-WORKBENCH-001` |
+| `BUG-P5-SQLSERVER-HTML-SQL-TEXT-REASON-001` | `V091-P5-WORKBENCH-001` | Phase 5 | P2 | SQL Server Slow HTML can mislabel missing statement text at valid sampled offsets as invalid offsets. | The DBA can investigate the wrong evidence gap when the current statement is unavailable. | `VERIFIED` | Acceptance §143 (2026-11-21): exact HTML mapping; 550 focused offline passes, four archived normal reports replayed, and static/Registry gates passed. PowerShell replay entry and new database E2E NOT_EXECUTED. User accepted the offline fix only (2026-11-21). See §143. | `V091-P5-WORKBENCH-001` |
+
+| `BUG-P5-PG-PREFLIGHT-BUDGET-001` | `V091-P5-WORKBENCH-001` | Phase 5 | P1 | PostgreSQL's shared pre-send budget guard can reject preflight or a regular Registry query after the timeout setup round trip, even with several seconds left. | A valid monitoring connection can fail before the first diagnostic SELECT, preventing a usable report. | `VERIFIED` | Acceptance §156 records the PostgreSQL-only fix, deterministic offline regressions, Windows-local pg16 READY and one matching nonempty Slow report, user accepted this scope only (2026-11-24); high latency, older versions and other standalone modules remain unverified on real databases. PostgreSQL global text-limit A/B/C/D remain NOT_EXECUTED. | `V091-P5-WORKBENCH-001` |
 
 Bug rules:
 
@@ -228,3 +234,109 @@ Bug rules:
 3. Progress records the paused main task and the Bug ID. `resume_task_id` is mandatory.
 4. Fix verification must name automated regression and real E2E requirements separately.
 5. Closing a Bug restores `resume_task_id`; it does not select a new product direction.
+
+
+## P5 report optimization follow-up — 2026-11-19
+
+Scope remains under V091-P5-WORKBENCH-001 (IN_PROGRESS), not a duplicate task.
+Acceptance section 126 records offline implementation of unique direct/downstream
+blocking influence, intermediate blockers, independent HIGH_CONCURRENCY,
+recent-batch semantics and text-only native plan guidance. This bounded report
+change is CODE_COMPLETE / OFFLINE_VERIFIED evidence; post-change real reports
+are E2E_PENDING. CONFIG-003 remains DONE; its no-auto-plan contract is retained.
+
+Client TCP source port remains TODO under this parent: sys.dm_exec_connections
+exposes nullable client_tcp_port, but safe adoption needs the reviewed connection
+SQL/Registry metadata, exact connection identity propagation and report tests.
+No new column was collected in this report-only change; absence is disclosed.
+Do not modify the already-verified lock pipeline for this follow-up.
+
+The user's current brief describes additional resource types as live-verified;
+the available sections 124–125 only establish KEY single-/multi-database cases.
+Until corresponding artifact identities are archived, keep the other live
+matrix cells unverified; no historical evidence is overwritten or promoted.
+
+
+P5 scoped report retest update (2026-11-19): Acceptance section 127 records
+WINDOWS_LOCAL_REAL_E2E verification of propagation counts/ranking, concurrent
+BLOCKING + HIGH_CONCURRENCY and recent-batch context using one master Slow
+capture over 52 bounded workload sessions. Native extra intermediate nodes
+were preserved; all owners rolled back and independent cleanup was empty.
+These three report subcases are VERIFIED within that scope, awaiting human
+review. The original 100-request HTML lacks raw JSON and was not replayed.
+Parent P5 stays IN_PROGRESS; other scenarios, engines, plan guidance live review,
+source port and remaining lock/version evidence retain their existing gaps.
+
+
+P5 permission-isolation subcase (2026-11-20): VERIFIED for local SQL Server
+2022 metadata visibility under temporary DW2022 VIEW DEFINITION DENY only.
+Acceptance section 128 proves AW2022 resolution retained, both native blocking
+chains/raw locks retained, distinct DMV COMPLETE/object PARTIAL states, exact
+JSON/HTML parity, original direct GRANT restoration and zero residual workload.
+The broader lock child remains E2E_PENDING and parent P5 remains IN_PROGRESS.
+No new Task ID or production permission policy is introduced.
+
+
+P5 resource matrix update (2026-11-20), same existing lock child: PAGE and RID
+are VERIFIED for the selected SQL Server 2022 native snapshots in section 129.
+HOBT and ALLOCATION_UNIT remain NOT_OBSERVED evidence outcomes, not new task
+state enums or claims of unsupported implementation. Four-type coverage is
+PARTIAL; the broader child remains E2E_PENDING and P5 remains IN_PROGRESS.
+No separate Sleeping/old-version/four-engine acceptance was started.
+
+
+P5 Sleeping-root subcase (2026-11-20), existing V091-P5-WORKBENCH-001 only:
+Acceptance section 130 records VERIFIED for the section 75 D Sleeping
+uncommitted-transaction root and normal rollback-release subcase. One master
+monitor capture confirmed SPID 51 / transaction 153272, no current root request,
+unique login-time transaction ownership, KEY X GRANT / X WAIT and direct/total
+impact 1. The paired existing D check confirmed release. Native cleanup was
+revalidated by full session identity after a monitor reused the old SPID;
+original failed SPID-only coordinator evidence remains retained. No product
+change, new task ID or wider A/B/C/D completion claim. Parent remains
+IN_PROGRESS; other lock-type/version/cross-engine evidence remains pending.
+
+
+P5 D-snapshot HTML correction (2026-11-20), existing parent only:
+CODE_COMPLETE with OFFLINE_VERIFIED evidence in Acceptance section 131.
+Overview TOP 3 uses only existing triage candidates in their order; ordinary
+idle sessions remain in appendices. Complete HEALTHY HTML describes only the
+current activity snapshot and never changes Incident/Triage domain values.
+Focused 183 passed; full 2255 passed / 3 skipped; static/Registry gates pass.
+Await human presentation review. Parent V091-P5-WORKBENCH-001 remains
+IN_PROGRESS; section 130 Sleeping/rollback subcase remains VERIFIED, including
+its retained initial SPID-only cleanup failure and identity-aware revalidation.
+No new task ID, database E2E or wider Phase 5 completion claim.
+
+
+P5 browser review and true Baseline attempt (2026-11-20): section 132 records
+user-provided external Chromium review of the two section 131 replay HTMLs;
+it is not Windows local Chrome or new database E2E. Repeated severity wording
+is retained as an existing UI follow-up, with no new Task ID or product change.
+The real no-load SQL Server 2022 Baseline Preflight was READY, and one master /
+dba_monitor capture produced complete parseable JSON and HTML. Formal Baseline
+FAILED because the unchanged acceptance comparator still expects the old
+HEALTHY display label; no verification.json was produced. Section 114's gate
+remains unsatisfied. Parent stays IN_PROGRESS; section 130 VERIFIED is unchanged.
+Next scope requires human review of a minimal comparator contract correction;
+do not start other scenarios or promote the failed capture to verified.
+
+
+P5 Baseline comparator and formal retry (2026-11-20): section 133 records the
+minimal acceptance-only display mapping correction and 19 added regressions.
+149 focused tests and the original failed directory's full offline replay pass.
+After a new READY Preflight, exactly one fresh no-load master/dba_monitor
+Baseline passed all checks and generated genuine WINDOWS_LOCAL_REAL_E2E
+verification.json (PASSED, COMPLETE, BEST_EFFORT). The section 114 Baseline gate
+is now satisfied within this exact SQL Server 2022 scope. Parent remains
+IN_PROGRESS; no new task ID, wider scenario claim or automatic next run.
+
+
+P5 Slow HTML localization (2026-11-20), existing parent only: section 134
+records CODE_COMPLETE with OFFLINE_VERIFIED evidence for configuration labels,
+units/provenance, shared UI labels/placeholders and field-specific lock resolution
+states. Original metadata keys, configuration schema, JSON and native evidence
+remain unchanged. Final 575 focused / 2318 full passes (3 skips) and static /
+Registry gates pass. Fresh browser/mobile/PDF visual acceptance is NOT_EXECUTED.
+Parent remains IN_PROGRESS; section 133 formal Baseline remains VERIFIED and
+unmodified. Await human review; no new task ID or broader live acceptance claim.

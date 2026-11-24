@@ -254,6 +254,8 @@ Improve navigation and incident-response clarity after core evidence is stable, 
 
 Core diagnosis contracts from earlier phases are stable. The final report remains offline, bounded, escaped, safe, and independently useful for each supported database.
 
+On 2026-11-24 the user formally closed Phase 5 within the scope of Acceptance §157. Delivery covers the six-page desktop workbench, three evidence layers and the recorded representative engine samples. The plan page provides textual guidance. Deferred scenarios retain their original evidence status and recovery conditions in the [final delivery matrix](../acceptance/p5-final-delivery-20261124.md).
+
 ## 12. Long-term backlog outside Phase 0–5
 
 Oracle Net recovery traces and PING relay experiments remain optional acceptance research outside the V0.9.1 mainline. Oracle product reliability covers bounded connection establishment, Execute and Fetch timeout handling, unsafe connection discard and fresh Preflight. Server-side query stop remains a distinct evidence requirement under `SQL-TIMEOUT-CANCEL-VERIFY-009`.

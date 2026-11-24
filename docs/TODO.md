@@ -1,7 +1,7 @@
 # DBA Toolkit TODO
 ## 当前待办与行动入口
 
-> 更新日期：2026-11-18
+> 更新日期：2026-11-24
 >
 > **状态权威来源：** [V0.9.1 Backlog](roadmap/DBA_TOOLKIT_V0.9.1_BACKLOG.md)。本文件是面向日常工作的精简待办视图，不创建第二套任务状态。若本文件与 Backlog 不一致，以 Backlog 为准，并在下次维护时同步。
 >
@@ -12,22 +12,24 @@
 
 # 1. 当前优先事项
 
-CONFIG-003 已于 2026-11-18 经用户正式验收，关闭依据见 Acceptance §122（引用 §§118–121）。配置与阈值已完成事项不再作为待办；历史证据保留，主线恢复 P5。
+Phase 5 已于 2026-11-24 经用户正式关闭。认可范围见 Acceptance §157。下一阶段尚未指定。
 
-## 保留的 Phase 5 HTML Incident Workbench 实机待办
+## 已批准延期的验收事项
 
-**正式任务：** V091-P5-WORKBENCH-001
-**Backlog 状态：** IN_PROGRESS
-**当前阶段：** Phase 5
+以下为既有任务的追踪入口。各项的原始证据、支持限制和恢复条件见 [P5 最终交付清单](acceptance/p5-final-delivery-20261124.md)。
 
-### 待办
-
-- [ ] 按下方续跑计划执行 SQL Server A/B/C/D。独立 WAITFOR、同次报告比对、DMV 偏移及长文本边界都纳入对应场景。
-- [ ] 补齐 `V091-P5-LOCK-OBJECT-SQLSERVER-001` 的锁对象实机证据，覆盖同库解析、持有方与等待方，以及跨库或元数据不可见时的降级。
-- [ ] 分别生成 MySQL、PostgreSQL、Oracle 实机报告，再核对四库同次采集的 JSON/HTML。
-- [ ] 将实际运行的版本、命令、报告、限制和清理结果写入 Acceptance，交用户审阅后再决定是否关闭 P5。
+- V091-P5-WORKBENCH-001 的完整 §75 C / Scenario B 保持 E2E_PENDING。历史样本缺少的解除、清理及非空阻塞关联仅按同轮证据核对。
+- V091-P5-LOCK-OBJECT-SQLSERVER-001 保留 HOBT、ALLOCATION_UNIT 未观测及 CONNECT 拒绝、原生目录错误实机缺口。恢复需合格原生锁或对应受限环境。
+- V091-P5-SQL-TEXT-LIMIT-001 已认可离线及限定实机范围。PG A/B/C/D 未执行；MySQL、Oracle 原生极限及缺失来源、SQL Server 多活动会话同帧、阻塞双方与新参数组合及 plan_cached 缺口见 §§145–155。恢复需可绑定身份的有界原生样本。
+- VP-OLDVERSIONS-001 按版本追踪，另行选定可用实验环境。SQL-TIMEOUT-CANCEL-VERIFY-009 等独立任务沿用 Backlog。
 
 ### 已有证据与边界
+
+- Acceptance §125：AdventureWorks2022 与 AdventureWorksDW2022 同时阻塞，仅从 master 执行一次 Slow，26 条锁/18 个资源及 18 行 JSON/HTML 一致性通过。四个 sa 会话自行 ROLLBACK，残留事务/锁/测试会话均为 0；§124 当时保留的多库缺口已补齐。其他资源与旧版本继续待办。
+
+- Acceptance §124：保持 master 的双会话 KEY 锁实机解析、原生 ID 对照、地址关联、JSON/HTML 和自然回滚已通过两轮。零行根因为旧谓词比较两个 NULL 锁分区；新实例级采集已移除此依赖。多库同时阻塞及 PAGE/RID/HOBT/ALLOCATION_UNIT 等其他资源的实机矩阵仍待验证，不关闭 P5 或锁对象子任务。
+
+- Acceptance §123：脚本 Scenario A 高并发归档（81 请求）的完整离线复验通过，状态为可运行 68、运行中 13、挂起/未知 0。使用 `-Scenario A -ReplayDirectory <归档目录>` 可重放全部 A 断言，无需重跑压测；原始报告不改写，其他场景和清理验收仍保留。
 
 - Acceptance §55：HTML inline interaction 离线回归。
 - Acceptance §56：本地 Chrome 窄视口视觉验收。
@@ -151,7 +153,7 @@ $null = Get-Content -Raw -Encoding UTF8 -LiteralPath $jsonPath | ConvertFrom-Jso
 
 # 4. 已登记的后续 Backlog
 
-当前 P5 未完成前，不自动启动以下任务。具体依赖、进入条件和验收标准见 Backlog/Roadmap。
+P5 已关闭，以下任务等待另行安排。具体依赖、进入条件和验收标准见 Backlog/Roadmap。
 
 ## Phase 2 / 性能根因分析
 
@@ -169,7 +171,8 @@ $null = Get-Content -Raw -Encoding UTF8 -LiteralPath $jsonPath | ConvertFrom-Jso
 - [ ] PostgreSQL（pg_locks）、MySQL（performance_schema.data_locks）、Oracle（V$LOCK）的锁对象与锁模式展示仍待开发。SQL Server 已实现部分的实机缺口见 §1。
 - [ ] Slow 报告内嵌 TOP 5 当前 SQL 的真实执行计划：目标是在报告中展示与当前请求按原生标识关联的计划树；依赖现有独立 `plan` 命令的结果契约，不重新执行 SQL，不使用模拟计划。PostgreSQL/MySQL 当前无可关联的计划标识，标记为不支持。
 - [ ] 执行计划运行时统计：目标是展示实际行数、执行次数等算子运行统计（如 SQL Server 实际计划/查询分析、Oracle ALLSTATS LAST）；依赖内嵌计划能力及额外只读权限评估。
-- [ ] SQL Server 与 Oracle 客户端源端口：目标是采集 client_tcp_port / V$SESSION 端口信息；依赖 Slow Registry SQL 字段变更（当前约定不修改 Registry，需单独授权）。
+- [x] §136 在 SQL Server 2022 Docker Desktop 上核验一条新探针的转发链及数据库侧 TCP 对端。§135 原探针保持 `NOT_VERIFIED`。
+- [ ] Oracle 客户端源端口（V$SESSION）仍需单独确认数据源与采集范围。
 - [ ] Oracle 与 MySQL 当前执行的 CPU/读取计数：Oracle 需单次执行级统计（V$SQL 子游标累计值不可替代），MySQL 需 events_statements_current CPU_TIME（8.0.28+）；依赖 Registry 字段契约和版本门槛。
 
 **资源指标边界（2026-11-12 确认）。** Slow 报告只展示数据库内部资源证据，包括 CPU 调度等待、内存授予等待、I/O 等待和并发。主机 CPU、MEM、IO 不在 Toolkit 范围：不开发 Zabbix API、操作系统 Agent 或主机资源采集，报告中也不将其显示为待开发。数据库侧存在明确资源竞争证据时，报告提示 DBA 结合 Zabbix 或主机监控人工核实；证据不足时不给出资源瓶颈结论，也不建议扩容。
@@ -227,3 +230,108 @@ $null = Get-Content -Raw -Encoding UTF8 -LiteralPath $jsonPath | ConvertFrom-Jso
 7. 发现本文件与 Backlog 冲突时，以 Backlog 为准并修正本文件。
 
 文档结束。
+
+
+## P5 report optimization handoff — 2026-11-19
+
+- Offline report corrections are recorded in Acceptance §126: middle blocker
+  influence, unique descendant counts, independent concurrency, recent batch
+  context and native plan reference text. No new database capture occurred.
+- [x] Acceptance section 127 records the post-change live JSON/HTML check using
+  52 bounded sessions and the real native graph; the old 100-request HTML has
+  no matching JSON and was not replayed. Await human review; P5 remains open.
+- [x] §135 extends reviewed SQL Server collection with nullable client_tcp_port
+  and binds request and session ports to physical connection evidence.
+- [ ] Archive precise report/identity references for any additional resource-type
+  live claims before updating the remaining lock matrix in Backlog.
+- Keep the existing P5 scenario, cross-engine report and lock compatibility
+  follow-ups above. CONFIG-003 stays closed; no automatic plan collection or
+  unified plan visualization work is opened by this handoff.
+
+
+## P5 permission isolation evidence — 2026-11-20
+
+- [x] Acceptance §128: only local DW2022 VIEW DEFINITION was temporarily denied;
+  one master Slow retained both chains, all 28 raw rows and AW2022 object
+  resolution, while DW2022 metadata and overall evidence degraded correctly.
+  All 21 JSON/HTML resource rows matched. Original grants/roles/SIDs were
+  restored exactly; four sessions rolled back, no residual transaction/lock.
+- Backlog records this bounded subcase VERIFIED. Await human review; parent P5
+  stays IN_PROGRESS and the broader lock child retains other E2E gaps.
+- [ ] Retain separate CONNECT-refusal/native query-error isolation and remaining
+  resource/version matrices; silent metadata filtering is not those tests.
+
+
+## P5 lock-resource matrix handoff — 2026-11-20
+
+- [x] Acceptance §129: PAGE and RID have native waiting/holding resource evidence,
+  exact object/index/partition/page checks, same-capture JSON/HTML/actual CLI,
+  rollback cleanup and unchanged permission snapshots. Do not repeat KEY/OBJECT
+  baseline or PAGE workload merely to repair an offline comparator.
+- [ ] HOBT and ALLOCATION_UNIT remain NOT_OBSERVED in the safe existing-object
+  experiment. Review a safe opportunity before any further real test; do not
+  use IDs in catalog/page headers as proof of those native lock types.
+- Keep the broader lock child E2E_PENDING and P5 IN_PROGRESS per Backlog. The
+  current four-type coverage is PARTIAL; this is not four-engine acceptance.
+- Do not automatically start Sleeping-transaction, old-version, structural-change
+  or allocation-pressure tests. Await review of the retained original reports.
+
+
+## P5 Sleeping transaction / rollback evidence — 2026-11-20
+
+- [x] Acceptance §130: real sleeping root SPID 51, unique native transaction
+  153272 and matching login_time, no current request, waiter 55 / KEY X WAIT,
+  direct and total influence 1. Same-capture JSON/HTML and existing CLI verifier
+  passed; separate console replay is explicitly offline. Both owners rolled
+  back, D recheck passed and original permissions remain exact.
+- [x] Preserve the first cleanup coordinator failure: SPID 51 was reused by a
+  new monitor connection. Identity-aware follow-up proves old sessions,
+  transactions and locks absent; no product defect or forced cleanup.
+- [ ] Await human review; retain the remaining existing §75 A/B/C/D evidence
+  gaps, HOBT/ALLOCATION_UNIT NOT_OBSERVED, older versions and cross-engine final
+  reports separately. P5 stays IN_PROGRESS. Do not repeat this Sleeping load
+  merely to repair an offline checker or automatically start another task.
+- This run uses master for cross-database resolution. The earlier §83 paragraph
+  about requiring a business-database Inventory is historical, superseded by
+  the later instance-level implementation and §§128–130; do not change Inventory.
+
+
+## P5 D-snapshot HTML presentation handoff — 2026-11-20
+
+- [x] Acceptance §131: TOP 3 is strictly existing triage candidates; empty
+  candidates show the explicit empty state without removing ordinary sessions.
+  Complete HEALTHY is displayed as current-snapshot activity, not overall health.
+- [x] Offline D/blocked replays preserve JSON/statuses, candidate order, impacts,
+  unique IDs and valid detail targets. Historical evidence hashes are unchanged.
+- [ ] Human-review the new replay HTML. Do not promote offline proof to database
+  E2E or close P5. §130 Sleeping/rollback stays VERIFIED; preserve its original
+  cleanup failure and later identity-aware confirmation.
+
+
+## P5 external browser review and true Baseline — 2026-11-20
+
+- [x] Acceptance §132 records user-provided external Chromium review of section
+  131 D/Blocked replay HTML at desktop/mobile sizes. Core interactions passed;
+  this is neither Windows local Chrome nor a new database E2E. Preserve original
+  validation.json and quality_gates.json, including NOT_EXECUTED where present.
+- [x] §135 resolves the repeated “严重 · 严重” header under the existing P5 task.
+- [x] Acceptance §133: minimal comparator correction and 149 focused passes,
+  complete offline replay, then one new formal Baseline with genuine PASSED
+  verification.json. §114 gate satisfied. The historical §132 FAILED pair and
+  its missing verification.json remain unchanged; P5 is not closed.
+- Do not start later scenarios, repeat load or close P5. Retain §130 VERIFIED,
+  SPID reuse and cleanup coordinator failure/revalidation history unchanged.
+
+
+## P5 Slow HTML localization handoff — 2026-11-20
+
+- [x] Acceptance §134: configuration names/units/sources, field labels, workbench
+  subtitle, search/accessibility text, lock collector/product states and plan/
+  engine hints localized. Native evidence and JSON/metadata keys unchanged.
+- [x] Independent Baseline/blocked replay and audit, 575 focused and 2318 full
+  tests (3 skips), static/Registry gates pass. §133 original evidence preserved.
+- [x] §136 修复复制摘要同值去重，Windows Chrome 实际点击并读取完整剪贴板。
+- [x] §136 已获人工认可。§135 原探针保持 NOT_VERIFIED。
+- [x] §141 独立正常 WAITFOR 已实机验证，历史人工认可已补录。超阈值 WAITFOR 保留在当前请求中，无异常 WAITING_SQL、慢 SQL、锁阻塞或长事务 Finding。
+- [ ] §75 C / Scenario B 长 SQL 与正常 WAITFOR 完整混合场景 E2E_PENDING。§138 保留 NOT_OBSERVED，§139 保留 NOT_EXECUTED。§140 设计审阅已获认可，原 SQL 保留，停止将其用作执行候选。
+- §134 的移动端、打印和 PDF 视觉审阅已按用户确认撤销（OUT_OF_SCOPE），从 P5 活动待办排除。
