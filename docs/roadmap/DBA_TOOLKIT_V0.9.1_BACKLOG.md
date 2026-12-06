@@ -371,6 +371,8 @@ unmodified. Await human review; no new task ID or broader live acceptance claim.
 | `RC6-BLOCKING-DIAGNOSTICS-001 / RC6-P0-06-FIX2 / P2-1` | MySQL / PostgreSQL SQL 完整性门禁及计划参考保护。 | `VERIFIED` | 2026-12-03 用户批准。§179 登记独立复审、377 项定向回归和五份历史回放。 |
 | `RC6-BLOCKING-DIAGNOSTICS-001 / RC6-P0-06-FIX2 / P2-2` | PostgreSQL 主动等待 SQL 完整性证据投影及 CLI 多请求展示。 | `VERIFIED` | 2026-12-03 用户批准。§179 登记独立复审及 123 项节点完全一致的 JUnit 证据。 |
 
+V0.9.1 最终公开交付按 Acceptance §187 补齐。[`v0.9.1-delivery`](https://github.com/XieZaki/dbatoolkit/releases/tag/v0.9.1-delivery) 为 Latest，旧 Release 保留。独立 Windows 断网、浏览器及历史实机覆盖事项延续现有状态。Stage 2 为 `PARTIAL`，P0-06 为 `CODE_COMPLETE`，P0-07 为 `NOT_STARTED`。
+
 V0.9.1 正式发布事项已完成。用户批准 `rc6-ab1cf3017128`，GitHub [Release](https://github.com/XieZaki/dbatoolkit/releases/tag/v0.9.1-final) 为 Latest，远端源码及资产核验见 Acceptance §186。独立 Windows 断网及浏览器交互待验收，历史实机覆盖限制继续按 §186 跟踪。Stage 2 保持 `PARTIAL`，P0-06 保持 `CODE_COMPLETE`，P0-07 保持 `NOT_STARTED`。
 
 2026-12-05 RC6 Stage 2 仍为 `PARTIAL`，P0-06 保持 `CODE_COMPLETE`，P0-07 保持 `NOT_STARTED`。Acceptance §180 登记四库 Workbench 独立静态复审 PASS，功能、布局及展示范围冻结。实际浏览器操作与剪贴板待在获准环境执行，历史状态 `BLOCKED / NOT_EXECUTED`。Oracle TM 为 `BLOCKED / ROOT_CAUSE_UNKNOWN`，Oracle 多层链等待第二条获准夹具记录。SQL Server 长当前语句同次采集验收尚未完成，已有来源 `last_sql` 的单渠道证据。PostgreSQL `pg_sleep` 以 §180 的独立实机证据为准。§181 记录默认配对报告已补齐和定向通过。§182 登记原 65 项失败全部复验通过及完整 Windows 离线回归通过。候选 Full／Update 交付及独立离线验收见该节证据。

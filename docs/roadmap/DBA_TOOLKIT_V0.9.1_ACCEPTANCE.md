@@ -5948,3 +5948,11 @@ Stage 2 保持 **PARTIAL**，P0-06 保持 **CODE_COMPLETE**，P0-07 为 **NOT_ST
 - 交付一致性核验于 `2026-12-06T18:24:48+08:00` 完成。从 GitHub 下载的 603 个源码文件与冻结快照逐字节一致，Tag 提交另外包含中文发布说明。分别从公开下载地址重新下载 Full、Update、SHA256SUMS 和中文手册。四个文件的 SHA-256 均与原交付清单及 GitHub 值一致，文件内 SHA256SUMS 校验通过。Full、Update 及更新包载荷内的版本清单均确认版本 0.9.1、x64、Build ID `rc6-ab1cf3017128`。
 - 受控归档清单位于 `V0.9.1/RC6/RC6-BLOCKING-DIAGNOSTICS-001/20261206-v0.9.1-final-a66b194/manifest.json`，SHA-256 `ed976b5750cfb73e2612fa840d3b5292d63f03a1a7eb037e6b02b97418982645`，共 19 项。包含冻结源码清单、归档、四项远端下载、GitHub Release 与 Tag 元数据及核验结果。原证据见 §185。本轮只执行发布与交付一致性核验，未修改产品源码、重新构建或追加测试。
 - 独立 Windows 物理断网及浏览器交互均为 `NOT_EXECUTED`。历史受管浏览器曾阻断本地 HTML。Oracle TM 的历史定向证据为 `BLOCKED / ROOT_CAUSE_UNKNOWN`，Oracle 多层阻塞链证据不足，SQL Server 新长当前语句完整验收为 `NOT_EXECUTED`。Oracle TX 与 SQL Server 多层链保留既有手工结果。MySQL 2,000 行阻塞采集限制按 §§184–185 和发布说明登记。任务状态见 Backlog。
+
+
+## 187. RC6-BLOCKING-DIAGNOSTICS-001 / RC6-P0-06 — V0.9.1 最终公开交付补齐 — 2026-12-06
+
+- [正式交付](https://github.com/XieZaki/dbatoolkit/releases/tag/v0.9.1-delivery) 于 `2026-12-06T18:30:10+08:00` 设为 GitHub Latest。新 Tag `v0.9.1-delivery` 与 §186 使用同一冻结源码提交 `a66b194ba6db2690af3f0f91f451f27491c05978`、Build ID `rc6-ab1cf3017128`。原 `v0.9.1`、[`v0.9.1-final`](https://github.com/XieZaki/dbatoolkit/releases/tag/v0.9.1-final) 的 Tag、Release 及附件均保留。
+- 六项远端资产的 SHA-256 和大小与冻结制品一致。新交付的 SHA256SUMS、中文手册及两项 ZIP 旁车文件已从公开地址下载复核。两个 ZIP 的 GitHub SHA-256 与冻结制品及 §186 公开下载记录一致。源码树核对通过。仓库敏感信息扫描通过，基线外的本地材料、真实 Inventory、运行报告与日志均未纳入提交。
+- 补充证据清单 `V0.9.1/RC6/RC6-BLOCKING-DIAGNOSTICS-001/20261206-v0.9.1-delivery-471091379/manifest.json`，SHA-256 `b71aea5e5c2bf964e5af909078ae7a8badc6e5ff6cb9d8858dba13f55521dac5`，共 14 项。发布说明和仓库文档补充了交付下载与校验入口。产品源码、安装包和嵌入手册沿用冻结版本。
+- 独立 Windows 断网验收和浏览器交互仍为 `NOT_EXECUTED`。MySQL 2,000 行上限，以及 Oracle TM、Oracle 多层阻塞链和 SQL Server 新长当前语句的实机覆盖限制延续 §186。本轮未追加测试。任务状态见 Backlog。

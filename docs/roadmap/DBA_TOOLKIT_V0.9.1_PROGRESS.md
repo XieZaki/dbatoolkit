@@ -20,6 +20,10 @@ WAITING_FOR_USER_ACTION: Independent Windows offline and browser acceptance. See
 FOLLOWING_ORDER: Keep Backlog as the status authority. SQL-TIMEOUT-CANCEL-VERIFY-009 remains E2E_PENDING and does not block Phase 5. Oracle Net recovery remains optional research. OFFLINE-RUNTIME-001 and PORTABLE-UPDATE-001 retain their separate acceptance gaps.
 ```
 
+### RC6-P0-06 — V0.9.1 最终公开交付补齐 — 2026-12-06
+
+新交付 Tag `v0.9.1-delivery` 绑定冻结基线 `rc6-ab1cf3017128`。六项资产的远端 SHA-256 已核对，新增的两份旁车与发布清单及中文手册均完成公开下载核验。Acceptance §187 登记本轮证据，剩余验收以 Backlog 为准。[GitHub Release](https://github.com/XieZaki/dbatoolkit/releases/tag/v0.9.1-delivery)
+
 ### RC6-P0-06 — V0.9.1 正式发布 — 2026-12-06
 
 `rc6-ab1cf3017128` 已通过交付一致性核验并正式发布。新 Tag `v0.9.1-final` 绑定冻结源码提交 `a66b194ba6db2690af3f0f91f451f27491c05978`，四项发布资产已从 GitHub 下载并校验。Acceptance §186 登记证据和仍待人工验收的项目。[GitHub Release](https://github.com/XieZaki/dbatoolkit/releases/tag/v0.9.1-final)

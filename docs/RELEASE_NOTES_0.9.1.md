@@ -1,6 +1,6 @@
 # DBA Toolkit V0.9.1
 
-Windows x64 绿色便携版。发布制品使用冻结构建 `rc6-ab1cf3017128`，包含 Full、Update、SHA256SUMS 和中文用户手册。
+Windows x64 绿色便携版。发布制品使用冻结构建 `rc6-ab1cf3017128`，包含 Full、Update、SHA256SUMS、中文用户手册和两个 ZIP 的旁车 SHA-256 文件。此交付沿用同一冻结构建。
 
 ## 版本变更
 
@@ -13,7 +13,7 @@ Windows x64 绿色便携版。发布制品使用冻结构建 `rc6-ab1cf3017128`�
 
 - 全新部署请下载 Full，解压后运行 `dba.bat --help`。
 - 从 0.9.0 升级请下载 Update，按中文手册备份用户数据并执行更新；回滚步骤见手册。
-- 下载后用 PowerShell 的 `Get-FileHash -Algorithm SHA256` 核对文件，并与 `DBAToolkit-0.9.1-SHA256SUMS.txt` 比较。
+- 下载后用 PowerShell 的 `Get-FileHash -Algorithm SHA256` 核对文件，并与 `DBAToolkit-0.9.1-SHA256SUMS.txt` 比较。两个 ZIP 也可分别对照随附的 `.zip.sha256`。
 - SQL Server 连接需要 Windows 已安装 Microsoft ODBC Driver 17 或 18。独立断网部署前请按手册准备所需驱动。
 
 ## 验收状态与已知限制
