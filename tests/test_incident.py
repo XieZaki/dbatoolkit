@@ -61,7 +61,13 @@ def report(*, block: bool = False, incomplete: bool = False,
 
 
 def test_blocking_incident_summary_has_impact_timing_source_and_safe_action() -> None:
-    value = build_incident_summary(report(block=True), "reports/slow.md")
+    evidence_report = report(block=True)
+    legacy = build_incident_summary(evidence_report)
+    assert legacy.root_cause_candidate is not None
+    assert legacy.root_cause_candidate["open_transaction"] == "UNKNOWN"
+    assert "verified open transaction" not in legacy.root_cause_candidate["reason"]
+    evidence_report.details["roots"][0].update(transaction_observed=True, transaction_identity_verified=True)
+    value = build_incident_summary(evidence_report, "reports/slow.md")
     assert value.data_completeness == "COMPLETE"
     assert value.status == "DEGRADED" and value.severity == "HIGH"
     assert value.primary_problem == "BLOCKING" and value.observed_now == "ACTIVE"
@@ -69,7 +75,8 @@ def test_blocking_incident_summary_has_impact_timing_source_and_safe_action() ->
     assert value.timing == {"oldest_transaction": "01:00:00", "longest_request": "00:02:00",
                             "longest_block": "00:00:45"}
     assert value.wait == {"category": "LOCK", "event": "LCK_M_X"}
-    assert value.root_cause_candidate and "open transaction" in value.root_cause_candidate["reason"]
+    assert value.root_cause_candidate and "verified open transaction" in value.root_cause_candidate["reason"]
+    assert value.root_cause_candidate["open_transaction"] == "YES"
     assert value.source == {"login": "app", "host": "APP01", "client_ip": "10.0.0.4",
                             "program": "MES"}
     assert len(value.recovery_actions) == 1
@@ -78,7 +85,7 @@ def test_blocking_incident_summary_has_impact_timing_source_and_safe_action() ->
     assert action.reference_command == "KILL 11;"
     assert action.rollback_risk == "UNKNOWN" and action.rollback_duration == "UNKNOWN"
     assert action.approval_required and not action.toolkit_executed
-    evidence = render_markdown(report(block=True))
+    evidence = render_markdown(evidence_report)
     assert "KILL 11;" in evidence and '"session_id": 11' in evidence
     assert "Root Blocker Details" in evidence and "Toolkit 未执行任何 KILL 操作" in evidence
     assert "## All Sessions" in evidence and "## All Active Requests" in evidence

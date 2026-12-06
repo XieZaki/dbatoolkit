@@ -150,13 +150,13 @@ def session(pid: int, command: str = "Query") -> dict[str, Any]:
             "state_name": None, "sql_text": None if command == "Sleep" else "SELECT 1"}
 
 
-@pytest.mark.parametrize("settings,read_timeout", [
-    (MySQLSettings(ssl_enabled=False), 5),
-    (MySQLSettings(ssl_enabled=False, diagnostic_sql_timeout_seconds=3), 3),
-    (MySQLSettings(ssl_enabled=False, diagnostic_sql_timeout_seconds=20, query_timeout=4), 4),
+@pytest.mark.parametrize("settings,read_timeout,blocking_timeout", [
+    (MySQLSettings(ssl_enabled=False), 5, 10),
+    (MySQLSettings(ssl_enabled=False, diagnostic_sql_timeout_seconds=3), 3, 3),
+    (MySQLSettings(ssl_enabled=False, diagnostic_sql_timeout_seconds=20, query_timeout=7), 5, 7),
 ])
 def test_read_timeout_uses_global_effective_timeout_and_audits_enforced_value(
-    monkeypatch: pytest.MonkeyPatch, settings: MySQLSettings, read_timeout: int,
+    monkeypatch: pytest.MonkeyPatch, settings: MySQLSettings, read_timeout: int, blocking_timeout: int,
 ) -> None:
     target, driver = adapter(settings=settings)
     audits: list[tuple[str, dict[str, Any]]] = []
@@ -164,9 +164,14 @@ def test_read_timeout_uses_global_effective_timeout_and_audits_enforced_value(
                         audits.append((script, details or {})))
     with target:
         assert driver.options["read_timeout"] == read_timeout
+        assert target.execute_readonly(target.registry.get("blocking", DatabaseType.MYSQL)).success
     preflight = next(details for script, details in audits if script == "preflight")
     assert preflight["timeout_seconds"] == read_timeout
     assert preflight["effective_timeout_seconds"] == settings.effective_sql_timeout(5)
+    blocking = next(details for script, details in audits if script == "blocking")
+    assert blocking["timeout_seconds"] == blocking["effective_timeout_seconds"] == blocking_timeout
+    assert blocking["script_timeout_seconds"] == 10
+    assert 0 < blocking["server_execution_limit_ms"] <= blocking_timeout * 1000 - 500
 
 
 @pytest.mark.parametrize("version,comment,expected", [
@@ -874,16 +879,16 @@ def test_replica_status_zero_or_multiple_channel_rows_are_consumed_without_strea
 
 def test_sleep_transaction_multilevel_roots_references_and_markdown() -> None:
     rows = (result("active_sessions", [session(1, "Sleep"), session(2), session(3),
-                                       session(4, "Sleep")]),
+                                       session(4, "Sleep"), session(5)]),
             result("active_requests", [{**session(2), "duration_ms": 120000,
                                         "current_wait": "wait/lock", "rows_examined": 2},
                                        {**session(3), "duration_ms": 1000}]),
-            result("transactions", [{"trx_mysql_thread_id": 1, "trx_id": "123",
+            result("transactions", [{"trx_mysql_thread_id": 1, "thread_id": 101, "trx_id": "123",
                                      "trx_started": "2026-01-01", "transaction_age_seconds": 90,
                                      "trx_rows_locked": 1, "trx_rows_modified": 1}]),
-            result("blocking", [{"blocked_pid": 2, "blocker_pid": 1},
-                                {"blocked_pid": 3, "blocker_pid": 2},
-                                {"blocked_pid": 5, "blocker_pid": 4}]))
+            result("blocking", [{"blocked_pid": 2, "blocker_pid": 1, "blocked_thread_id": 102, "blocker_thread_id": 101},
+                                {"blocked_pid": 3, "blocker_pid": 2, "blocked_thread_id": 103, "blocker_thread_id": 102},
+                                {"blocked_pid": 5, "blocker_pid": 4, "blocked_thread_id": 105, "blocker_thread_id": 104}]))
     report = build_slow_report(INSTANCE, rows, MySQLSettings(), "8.0.44")
     titles = {item.title for item in report.findings}
     assert titles >= {"BLOCKING", "ROOT_BLOCKER", "IDLE_TRANSACTION", "LONG_RUNNING_SQL",
@@ -906,14 +911,14 @@ def test_mysql_processlist_id_is_reference_target_when_optional_wait_detail_is_p
     session_row = {**session(26, "Sleep"), "thread_id": 68}
     now = datetime.now(timezone.utc)
     report = build_slow_report(INSTANCE, (
-        result("active_sessions", [session_row]),
+        result("active_sessions", [session_row, session(30), session(31)]),
         CollectorResult("my", "active_requests", now, now, 1.0, (), 0, False, False,
                         error_type="CapabilityUnavailable"),
         result("transactions", [{"trx_mysql_thread_id": 26, "thread_id": 68,
                                  "trx_id": "4272", "trx_started": None,
                                  "transaction_age_seconds": None}]),
-        result("blocking", [{"blocked_pid": 30, "blocker_pid": 26},
-                             {"blocked_pid": 31, "blocker_pid": 30}]),
+        result("blocking", [{"blocked_pid": 30, "blocker_pid": 26, "blocked_thread_id": 130, "blocker_thread_id": 68},
+                             {"blocked_pid": 31, "blocker_pid": 30, "blocked_thread_id": 131, "blocker_thread_id": 130}]),
     ), MySQLSettings(), "8.4.0", statement_script="active_requests_no_waits",
         required_collectors=("active_sessions", "transactions", "blocking"))
     root = next(item for item in report.findings
@@ -929,11 +934,11 @@ def test_mysql_processlist_id_is_reference_target_when_optional_wait_detail_is_p
 
 def test_mysql_suppresses_reference_for_transaction_identity_conflict() -> None:
     report = build_slow_report(INSTANCE, (
-        result("active_sessions", [{**session(26, "Sleep"), "thread_id": 68}]),
+        result("active_sessions", [{**session(26, "Sleep"), "thread_id": 68}, session(30)]),
         result("active_requests", []),
         result("transactions", [{"trx_mysql_thread_id": 26, "thread_id": 99,
                                  "trx_id": "4272", "trx_started": "2026-10-18"}]),
-        result("blocking", [{"blocked_pid": 30, "blocker_pid": 26}]),
+        result("blocking", [{"blocked_pid": 30, "blocker_pid": 26, "blocked_thread_id": 130, "blocker_thread_id": 68}]),
     ), MySQLSettings(), "8.4.0")
     root = next(item for item in report.findings
                 if item.title == "ROOT_BLOCKER" and item.session == "26")
@@ -967,8 +972,8 @@ def test_mysql_realistic_blocking_chain_threshold_sleep_and_transaction_identity
         result("transactions", [{"trx_mysql_thread_id": 29, "thread_id": 72,
                                  "trx_id": "4282", "trx_started": "2026-10-18 23:14:32",
                                  "transaction_age_seconds": 6, "trx_state": "LOCK WAIT"}]),
-        result("blocking", [{"blocked_pid": 30, "blocker_pid": 29},
-                             {"blocked_pid": 32, "blocker_pid": 30}]),
+        result("blocking", [{"blocked_pid": 30, "blocker_pid": 29, "blocked_thread_id": 130, "blocker_thread_id": 72},
+                             {"blocked_pid": 32, "blocker_pid": 30, "blocked_thread_id": 132, "blocker_thread_id": 130}]),
     )
     report = build_slow_report(INSTANCE, rows, MySQLSettings(long_running_seconds=10),
                                "8.4.11", statement_script="active_requests_no_waits")
@@ -989,7 +994,9 @@ def test_mysql_realistic_blocking_chain_threshold_sleep_and_transaction_identity
     html = HtmlReportRenderer().render(build_report_model(report, summary))
     json_report = render_json(report)
     assert "4282" in html and "事务关联已核验" in html
-    assert "被阻塞会话" in html and "主动等待语句" in html
+    assert 'data-blocking-parent="29" data-blocking-child="30"' in html
+    assert 'data-blocking-parent="30" data-blocking-child="32"' in html
+    assert "<dt>请求类型</dt><dd>主动等待</dd>" in html
     assert "KILL CONNECTION 29;" in html
     assert '"trx_id": "4282"' in json_report and '"transaction_identity_quality": "VERIFIED"' in json_report
     assert '"target": 29' in json_report and '"trx_id": 29' not in json_report
@@ -1078,10 +1085,12 @@ def test_mysql_cli(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     assert main([*common, "collect", "my", "active-sessions", "--json"], provider=provider,
                 driver=driver) == 0
     assert json.loads(capsys.readouterr().out)["rows"][0]["processlist_id"] == 1
-    report = tmp_path / "slow.html"
+    report = tmp_path / "会话 报告" / "slow.html"
     assert main([*common, "diagnose", "my", "slow", "--format", "json",
                  "--report", str(report)], provider=provider, driver=FakeDriver()) == 0
-    assert json.loads(capsys.readouterr().out)["success"] and report.exists()
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["success"] and report.exists()
+    assert json.loads(report.with_suffix(".json").read_text(encoding="utf-8")) == payload
 
 
 @pytest.mark.integration
@@ -1114,3 +1123,7 @@ def test_replication_cli_explains_missing_replication_client_without_traceback(
     assert "docs/DATABASE_PERMISSIONS.md" in diagnostic_output.out
     assert not diagnostic_output.err
     assert report.exists()
+    failed = json.loads(report.with_suffix(".json").read_bytes().decode("utf-8"))
+    assert failed["success"] is False and "SHOW command denied" in json.dumps(failed)
+    assert "SHOW command denied" in report.read_text(encoding="utf-8")
+    assert diagnostic_driver.connection.executed.count("replication_status") == 1

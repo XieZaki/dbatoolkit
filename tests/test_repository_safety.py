@@ -1,10 +1,20 @@
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
+from conftest import (
+    cleanup_registered_artifacts_if_passed,
+    ensure_external_process_temp,
+    measure_directory_artifacts,
+    register_cleanup_path,
+    resolve_external_temp_dir,
+)
 
 from scripts.check_repository_secrets import _line_findings, _python_findings, scan_repository
 
@@ -177,6 +187,23 @@ def test_secret_scanner_uses_staged_python_content_and_ignores_dynamic_inputs(tm
     assert "real-looking-secret-value" not in repr(findings)
 
 
+def test_secret_scanner_checks_untracked_source_tests_and_configuration(tmp_path: Path) -> None:
+    if shutil.which("git") is None:
+        pytest.skip("git is unavailable")
+    _git(["init", "-q"], tmp_path)
+    tracked = tmp_path / "README.md"
+    tracked.write_text("safe tracked text\n", encoding="utf-8")
+    _git(["add", "README.md"], tmp_path)
+    literal = "pass" + "word = " + '"' + "real-looking-secret-value" + '"\n'
+    (tmp_path / "untracked_check.py").write_text(literal, encoding="utf-8")
+    findings = scan_repository(tmp_path)
+    assert any(item.path == "untracked_check.py" and item.reason == "credential literal assignment"
+               for item in findings)
+    assert "real-looking-secret-value" not in repr(findings)
+    (tmp_path / "untracked_check.py").write_text("password = \"<TEST_ONLY>\"\n", encoding="utf-8")
+    assert scan_repository(tmp_path) == []
+
+
 def test_secret_scanner_flags_tracked_runtime_artifact(tmp_path: Path) -> None:
     if shutil.which("git") is None:
         pytest.skip("git is unavailable")
@@ -237,3 +264,149 @@ def test_secret_scanner_scoped_redaction_fixture_exception() -> None:
     assert _python_findings("tests/other.py", fixture)
     assert _python_findings(path, fixture.replace("must-not-appear", "different-sensitive-value"))
     assert _python_findings(path, fixture.replace("test_evidence_references_never_copy_captured_sql_or_credentials", "test_other"))
+
+
+def _is_relative_to(path: Path, parent: Path) -> bool:
+    try:
+        path.resolve().relative_to(parent.resolve())
+        return True
+    except ValueError:
+        return False
+
+
+def test_pytest_temp_directories_stay_outside_repository_root(
+    tmp_path: Path,
+    tmp_path_factory: pytest.TempPathFactory,
+) -> None:
+    basetemp = tmp_path_factory.getbasetemp().resolve()
+    resolved_tmp = tmp_path.resolve()
+    assert not _is_relative_to(basetemp, ROOT)
+    assert not _is_relative_to(resolved_tmp, ROOT)
+    for forbidden in (".venv", ".tmp", "dist", "reports"):
+        assert not _is_relative_to(resolved_tmp, ROOT / forbidden)
+
+
+def test_no_test_script_or_config_points_temp_into_project_dirs() -> None:
+    targets = [
+        ROOT / "pyproject.toml",
+        ROOT / "tests" / "conftest.py",
+        ROOT / ".github" / "workflows" / "build-portable-windows.yml",
+        *sorted((ROOT / "deployment").glob("*.ps1")),
+    ]
+    forbidden_patterns = (
+        "--basetemp=.tmp",
+        "--basetemp=.venv",
+        "--basetemp=dist",
+        "--basetemp=reports",
+        "TEMP='.venv",
+        'TEMP=".venv',
+        "TMP='.venv",
+        'TMP=".venv',
+        "TEMP='.tmp",
+        'TEMP=".tmp',
+        "TMP='.tmp",
+        'TMP=".tmp',
+    )
+    for path in targets:
+        text = path.read_text(encoding="utf-8")
+        for pattern in forbidden_patterns:
+            assert pattern not in text, f"Forbidden temp redirect {pattern!r} in {path}"
+
+
+def test_conftest_redirects_in_repo_temp_env_for_current_process_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    in_repo_tmp = str(ROOT / ".tmp" / "forbidden-pytest-temp")
+    in_repo_venv = str(ROOT / ".venv" / "forbidden-test-tmp")
+    monkeypatch.setenv("TEMP", in_repo_tmp)
+    monkeypatch.setenv("TMP", in_repo_venv)
+    monkeypatch.setenv("TMPDIR", in_repo_tmp)
+    monkeypatch.setattr(tempfile, "tempdir", in_repo_tmp)
+
+    resolved = resolve_external_temp_dir(ROOT)
+    assert not _is_relative_to(resolved, ROOT)
+
+    redirected = ensure_external_process_temp(ROOT)
+    assert not _is_relative_to(redirected, ROOT)
+    assert not _is_relative_to(Path(os.environ["TEMP"]), ROOT)
+    assert not _is_relative_to(Path(os.environ["TMP"]), ROOT)
+    assert not _is_relative_to(Path(tempfile.gettempdir()), ROOT)
+    assert not (ROOT / ".tmp" / "forbidden-pytest-temp").exists()
+    assert not (ROOT / ".venv" / "forbidden-test-tmp").exists()
+
+
+def test_pass_clean_fail_retain_cleanup_contract(tmp_path: Path) -> None:
+    passed_dir = tmp_path / "passed-artifacts"
+    passed_dir.mkdir()
+    (passed_dir / "python312.dll").write_bytes(b"synthetic dll bytes")
+    (passed_dir / "nested").mkdir()
+    (passed_dir / "nested" / "update.zip").write_bytes(b"zip")
+    stats = measure_directory_artifacts(passed_dir)
+    assert stats == {
+        "files": 2,
+        "bytes": len(b"synthetic dll bytes") + len(b"zip"),
+        "python_dlls": 1,
+        "runtime_bins": 1,
+    }
+
+    outside = tmp_path / "sibling-preserved"
+    outside.mkdir()
+    (outside / "keep.txt").write_text("keep", encoding="utf-8")
+
+    # Reject registering tmp_path itself or sibling outside allowed_root.
+    node_fail = SimpleNamespace(
+        _rep_setup=SimpleNamespace(passed=True),
+        _rep_call=SimpleNamespace(passed=False),
+        _rep_teardown=SimpleNamespace(passed=True),
+    )
+    register_cleanup_path(node_fail, passed_dir, allowed_root=tmp_path)  # type: ignore[arg-type]
+    assert cleanup_registered_artifacts_if_passed(node_fail) is False
+    assert passed_dir.exists()
+
+    node_setup_fail = SimpleNamespace(
+        _rep_setup=SimpleNamespace(passed=False),
+        _rep_call=None,
+        _rep_teardown=SimpleNamespace(passed=True),
+    )
+    register_cleanup_path(node_setup_fail, passed_dir, allowed_root=tmp_path)  # type: ignore[arg-type]
+    assert cleanup_registered_artifacts_if_passed(node_setup_fail) is False
+    assert passed_dir.exists()
+
+    node_teardown_fail = SimpleNamespace(
+        _rep_setup=SimpleNamespace(passed=True),
+        _rep_call=SimpleNamespace(passed=True),
+        _rep_teardown=SimpleNamespace(passed=False),
+    )
+    register_cleanup_path(node_teardown_fail, passed_dir, allowed_root=tmp_path)  # type: ignore[arg-type]
+    assert cleanup_registered_artifacts_if_passed(node_teardown_fail) is False
+    assert passed_dir.exists()
+
+    with pytest.raises(ValueError):
+        register_cleanup_path(node_fail, tmp_path, allowed_root=tmp_path)  # type: ignore[arg-type]
+
+    node_pass = SimpleNamespace(
+        _rep_setup=SimpleNamespace(passed=True),
+        _rep_call=SimpleNamespace(passed=True),
+        _rep_teardown=SimpleNamespace(passed=True),
+    )
+    register_cleanup_path(node_pass, passed_dir, allowed_root=tmp_path)  # type: ignore[arg-type]
+    assert cleanup_registered_artifacts_if_passed(node_pass) is True
+    assert not passed_dir.exists()
+    assert (outside / "keep.txt").read_text(encoding="utf-8") == "keep"
+
+
+def test_system_scripts_write_bounded_fixed_summary_paths_only() -> None:
+    system_scripts = [
+        ROOT / "tests" / "test_system_cli.py",
+        ROOT / "tests" / "integration" / "run_disk_growth_verification.py",
+        ROOT / "tests" / "integration" / "run_docker_verification.ps1",
+        ROOT / "tests" / "integration" / "run_mysql_verification.ps1",
+        ROOT / "tests" / "integration" / "run_oracle_verification.ps1",
+        ROOT / "tests" / "integration" / "run_postgresql_verification.ps1",
+    ]
+    for script in system_scripts:
+        text = script.read_text(encoding="utf-8")
+        assert ".tmp" in text
+        assert "--basetemp" not in text
+        assert "mkdtemp" not in text
+        assert "NewGuid" not in text

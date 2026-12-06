@@ -4,8 +4,7 @@ risk: READ_ONLY
 timeout_seconds: 10
 max_rows: 2000
 reviewed: true
-description: MySQL 5.7 InnoDB lock wait evidence using legacy INFORMATION_SCHEMA lock
-  views.
+description: MySQL 5.7 wait and holder lock identifiers, object names and modes from legacy InnoDB views.
 feature: slow
 version_families:
 - '5.7'

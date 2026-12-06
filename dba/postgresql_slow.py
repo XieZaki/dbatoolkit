@@ -1,20 +1,39 @@
 """Evidence-only PostgreSQL slow diagnosis over bounded, non-atomic snapshots."""
 
 import re
+from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
 
+from dba.blocking import (
+    NativeEdge,
+    asset_samples,
+    numeric_blocking_graph,
+    project_topology,
+    reachable,
+    shared_graph,
+    shared_root_eligible,
+)
 from dba.collectors import CollectorResult
 from dba.core import DatabaseInstance, DiagnosticReport, Finding, ReferenceCommand, Severity
 from dba.errors import ToolkitError
+from dba.inventory import ValidationError
 from dba.logging import redact
 from dba.postgresql import PostgreSQLAdapter
+from dba.postgresql_blocking import (
+    IdentityStatus,
+    backend_identity,
+    edge_identity,
+    lock_evidence,
+    lock_wait_summary,
+)
 from dba.postgresql_collectors import (
     ActiveSessionsCollector,
     BlockingCollector,
     LongRunningCollector,
     TransactionsCollector,
+    collect_blocking_locks,
 )
 from dba.settings import PostgreSQLSettings
 from dba.slow_profiles import (
@@ -25,6 +44,7 @@ from dba.slow_profiles import (
     required_collectors_for_adapter,
     slow_reconnect_failure,
 )
+from dba.sql_text_evidence import record_sql_text_evidence
 
 
 @dataclass(frozen=True)
@@ -37,6 +57,35 @@ def _pid(value: Any) -> int | None:
 
 
 _PG_SLEEP_QUERY = re.compile(r"^\s*SELECT\s+(?:pg_catalog\.)?pg_sleep\s*\(\s*(?:\d+(?:\.\d*)?|\.\d+|\$[1-9]\d*)\s*\)\s*;?\s*$", re.IGNORECASE)
+_SESSION_SOURCE_FIELDS = ("pid", "backend_start", "datid", "datname", "usename", "application_name",
+                          "client_addr", "client_port", "client_hostname", "xact_start")
+
+
+def _pg_sleep_sql_complete(row: dict[str, Any], query: str) -> bool:
+    source_truncated = row.get("source_text_truncated")
+    if (row.get("source_text_view") != "pg_stat_activity.query"
+            or row.get("source_text_setting") != "track_activity_query_size"
+            or row.get("source_same_database") is not True
+            or not row.get("datname")
+            or row.get("source_text_encoding") != "UTF8"
+            or row.get("query_truncated") is not False
+            or (source_truncated is not None and source_truncated is not False)):
+        return False
+    limit = row.get("source_text_limit_bytes")
+    size = row.get("source_text_bytes")
+    # PostgreSQL 16.15 reserves one byte for NUL and can drop up to three
+    # more bytes when the remaining buffer ends within a UTF-8 character.
+    if (type(limit) is not int or not 100 <= limit <= 1048576
+            or type(size) is not int or not 0 < size < limit - 4):
+        return False
+    try:
+        return len(query.encode("utf-8")) == size
+    except UnicodeEncodeError:
+        return False
+
+
+def _session_source(session: dict[str, Any]) -> dict[str, Any]:
+    return {key: session.get(key) for key in _SESSION_SOURCE_FIELDS}
 
 
 def _collector_complete(by_name: dict[str, CollectorResult], name: str) -> bool:
@@ -45,18 +94,24 @@ def _collector_complete(by_name: dict[str, CollectorResult], name: str) -> bool:
 
 
 def _transaction_match(session: dict[str, Any], transactions: list[dict[str, Any]],
-                       transaction_counts: dict[int, int]) -> tuple[dict[str, Any] | None, str | None]:
+                       transaction_counts: dict[int, int]
+                       ) -> tuple[dict[str, Any] | None, IdentityStatus, str | None]:
     pid = _pid(session.get("pid"))
-    if pid is None:
-        return None, "missing valid PostgreSQL PID"
-    if not session.get("xact_start"):
-        return None, "session xact_start is unavailable"
-    if transaction_counts.get(pid, 0) != 1:
-        return None, "transaction evidence is missing or ambiguous for this PID"
-    tx = next((row for row in transactions if _pid(row.get("pid")) == pid), None)
-    if tx is None or tx.get("xact_start") != session.get("xact_start"):
-        return None, "session and transaction xact_start do not match"
-    return tx, None
+    if pid is None or not session.get("xact_start"):
+        return None, IdentityStatus.INCOMPLETE, "session xact_start is unavailable or PID is invalid"
+    count = transaction_counts.get(pid, 0)
+    if count != 1:
+        status = IdentityStatus.AMBIGUOUS if count > 1 else IdentityStatus.NOT_OBSERVED
+        return None, status, "transaction evidence is missing or ambiguous for this PID"
+    tx = next((row for row in transactions if _pid(row.get("pid")) == pid), {})
+    status = backend_identity(session, tx)
+    if status != IdentityStatus.MATCHED:
+        return None, status, "session and transaction backend_start or database identity do not match or is missing"
+    if not tx.get("xact_start"):
+        return None, IdentityStatus.INCOMPLETE, "transaction xact_start is unavailable"
+    if tx["xact_start"] != session["xact_start"]:
+        return None, IdentityStatus.CONFLICT, "session and transaction xact_start do not match"
+    return tx, IdentityStatus.MATCHED, None
 
 
 def _manual_action(session: dict[str, Any] | None, root_pid: int,
@@ -66,21 +121,23 @@ def _manual_action(session: dict[str, Any] | None, root_pid: int,
     reason: str | None = None
     command: str | None = None
     transaction_confirmed: bool | None = None
-    identity = {key: session.get(key) for key in (
-        "pid", "backend_start", "xact_start", "usename", "application_name", "client_addr",
-        "state", "query_start", "query_truncated")} if session else {}
-    if graph["anomalies"]:
+    identity = {**_session_source(session), **{key: session.get(key) for key in (
+        "state", "query_start", "query_truncated")}} if session else _session_source({})
+    identity["pid"] = root_pid
+    if str(root_pid) in graph.get("identity_status", {}):
+        reason = "backend_start or datid is missing or conflicts with the native blocking sample"
+    elif graph["anomalies"]:
         reason = "blocking graph contains invalid or cyclic edges"
     elif session_counts.get(root_pid, 0) != 1 or session is None:
         reason = "root PID does not map to exactly one session sample"
     elif not all(_collector_complete(by_name, name) for name in ("active_sessions", "blocking", "transactions")):
         reason = "session, transaction, or blocking evidence is failed or truncated"
-    elif session.get("backend_start") is None or not session.get("usename"):
-        reason = "backend_start or database user is unavailable"
+    elif not session.get("backend_start") or session.get("datid") is None or not session.get("usename"):
+        reason = "backend_start, datid or database user is unavailable"
     else:
         state = str(session.get("state") or "").lower()
         if state in {"idle in transaction", "idle in transaction (aborted)"}:
-            matched_transaction, transaction_reason = _transaction_match(
+            matched_transaction, _, transaction_reason = _transaction_match(
                 session, transactions, transaction_counts)
             reason = transaction_reason
             if transaction_reason is None:
@@ -94,7 +151,7 @@ def _manual_action(session: dict[str, Any] | None, root_pid: int,
             elif session.get("query_truncated") is True:
                 reason = "active root query identity is truncated"
             elif session.get("xact_start"):
-                matched_transaction, transaction_reason = _transaction_match(
+                matched_transaction, _, transaction_reason = _transaction_match(
                     session, transactions, transaction_counts)
                 reason = transaction_reason
                 if transaction_reason is None:
@@ -116,50 +173,10 @@ def _manual_action(session: dict[str, Any] | None, root_pid: int,
 
 
 def _descendants(root: int, children: dict[int, set[int]]) -> set[int]:
-    seen: set[int] = set()
-    pending = list(children.get(root, ()))
-    while pending:
-        pid = pending.pop()
-        if pid == root or pid in seen:
-            continue
-        seen.add(pid)
-        pending.extend(children.get(pid, ()))
-    return seen
+    return reachable(root, children)
 
 
-def blocking_graph(rows: list[dict[str, Any]]) -> dict[str, Any]:
-    children: dict[int, set[int]] = {}
-    parents: dict[int, set[int]] = {}
-    anomalies: list[dict[str, Any]] = []
-    for row in rows:
-        blocked, blocker = _pid(row.get("blocked_pid")), _pid(row.get("blocker_pid"))
-        if blocked is None or blocker is None or blocked == blocker:
-            anomalies.append({"blocked_pid": blocked, "blocker_pid": blocker,
-                              "reason": "invalid or self blocking edge"})
-            continue
-        children.setdefault(blocker, set()).add(blocked)
-        parents.setdefault(blocked, set()).add(blocker)
-    all_nodes = set(children) | set(parents)
-    roots = sorted(pid for pid in children if pid not in parents)
-    reached: set[int] = set()
-    for root in roots:
-        reached.add(root)
-        reached.update(_descendants(root, children))
-    indegree = {pid: len(parents.get(pid, ())) for pid in all_nodes}
-    pending = [pid for pid, degree in indegree.items() if degree == 0]
-    while pending:
-        pid = pending.pop()
-        for child in children.get(pid, ()):
-            indegree[child] -= 1
-            if indegree[child] == 0:
-                pending.append(child)
-    unresolved = sorted((all_nodes - reached) | {pid for pid, degree in indegree.items()
-                                                  if degree > 0})
-    if unresolved:
-        anomalies.append({"pids": unresolved, "reason": "cycle or unresolved blocking component"})
-    return {"roots": roots, "children": {str(pid): sorted(links) for pid, links in children.items()},
-            "parents": {str(pid): sorted(links) for pid, links in parents.items()},
-            "unresolved": unresolved, "anomalies": anomalies}
+blocking_graph = numeric_blocking_graph
 
 
 def build_slow_report(instance: DatabaseInstance, results: tuple[CollectorResult, ...],
@@ -167,6 +184,7 @@ def build_slow_report(instance: DatabaseInstance, results: tuple[CollectorResult
                       required_collectors: tuple[str, ...] =
                       ("active_sessions", "long_running", "transactions", "blocking"),
                       optional_collectors: tuple[str, ...] = ()) -> PostgreSQLSlowReport:
+    results = asset_samples(instance, results)
     by_name = {result.collector_name: result for result in results}
 
     def rows(name: str) -> list[dict[str, Any]]:
@@ -174,6 +192,8 @@ def build_slow_report(instance: DatabaseInstance, results: tuple[CollectorResult
         return [dict(row) for row in result.rows] if result and result.success else []
 
     sessions = rows("active_sessions")
+    for session_row in sessions:
+        record_sql_text_evidence(session_row, "query_truncated")
     transactions = rows("transactions")
     long = rows("long_running")
     blocking = rows("blocking")
@@ -189,38 +209,110 @@ def build_slow_report(instance: DatabaseInstance, results: tuple[CollectorResult
             transaction_counts[pid] = transaction_counts.get(pid, 0) + 1
     session_map = {pid: row for row in sessions if (pid := _pid(row.get("pid"))) is not None
                    and session_counts[pid] == 1}
-    transaction_map = {pid: row for row in transactions
-                       if (pid := _pid(row.get("pid"))) is not None
-                       and transaction_counts[pid] == 1}
-    graph = blocking_graph(blocking)
+    matched_transactions = {pid: _transaction_match(row, transactions, transaction_counts)
+                            for pid, row in session_map.items() if row.get("xact_start")}
+    transaction_map = {pid: row for pid, (row, _, _) in matched_transactions.items() if row is not None}
+    prepared_waiters = sorted({row["blocked_pid"] for row in blocking
+                               if row.get("blocker_pid") == 0 and _pid(row.get("blocked_pid")) is not None})
+    graph = blocking_graph([row for row in blocking if row.get("blocker_pid") != 0])
+    if prepared_waiters:
+        graph["prepared_transaction_waiters"] = prepared_waiters
+        graph["roots"] = [pid for pid in graph["roots"] if pid not in prepared_waiters]
+        graph["anomalies"].append({"reason": "Prepared transaction blocker has no backend PID."})
+    observed_identities: set[int] = set()
+    identity_issues: dict[int, IdentityStatus] = {}
+    for row in blocking:
+        for key in ("blocked", "blocker"):
+            pid = _pid(row.get(f"{key}_pid"))
+            if pid is None:
+                continue
+            status = edge_identity(row, key, session_map.get(pid, {}))
+            if status == IdentityStatus.MATCHED:
+                observed_identities.add(pid)
+            elif identity_issues.get(pid) != IdentityStatus.CONFLICT:
+                identity_issues[pid] = status
+    if identity_issues:
+        graph["identity_conflicts"] = sorted(pid for pid, status in identity_issues.items()
+                                             if status == IdentityStatus.CONFLICT)
+        graph["identity_status"] = {str(pid): status for pid, status in identity_issues.items()}
+        graph["anomalies"].append({"reason": "Blocking backend identity changed or was not observable."})
+    graph["native_edges_complete"] = (_collector_complete(by_name, "blocking")
+                                      and _collector_complete(by_name, "active_sessions")
+                                      and not graph["anomalies"] and not graph["unresolved"])
+    pg_evidence = lock_evidence(blocking, session_map, by_name.get("blocking_locks"),
+                                _collector_complete(by_name, "blocking") and _collector_complete(by_name, "active_sessions"),
+                                version.isdecimal() and int(version) >= 140000)
+    pg_evidence["session_identities"] = {
+        str(pid): _session_source(session_map[pid]) for pid in sorted(observed_identities - identity_issues.keys())}
+    pg_evidence["wait_summary"] = lock_wait_summary(pg_evidence)
+    shared = shared_graph(
+        instance, results, ((str(pid), row) for row in sessions if (pid := _pid(row.get("pid"))) is not None),
+        (NativeEdge(str(blocker) if (blocker := _pid(edge.get("blocker_pid"))) else None,
+                    str(waiter) if (waiter := _pid(edge.get("blocked_pid"))) else None,
+                    "pg_blocking_pids", {**native, "lock_evidence": edge},
+                    "PREPARED_TRANSACTION" if native.get("blocker_pid") == 0 else
+                    "IDENTITY_CONFLICT" if IdentityStatus.CONFLICT in
+                    (edge["blocker_identity_status"], edge["blocked_identity_status"]) else
+                    "IDENTITY_INCOMPLETE" if any(edge[name] != IdentityStatus.MATCHED for name in
+                                                ("blocker_identity_status", "blocked_identity_status"))
+                    else "OBSERVED")
+         for native, edge in zip(blocking, pg_evidence["edges"], strict=True)),
+        conflicted=map(str, graph.get("identity_conflicts", [])),
+        identity_unverified=map(str, identity_issues.keys() - observed_identities),
+        limited=not graph["native_edges_complete"],
+        limits=graph["anomalies"],
+    )
+    project_topology(graph, shared)
     children = {int(pid): set(links) for pid, links in graph["children"].items()}
-    blocked_pids = {pid for links in children.values() for pid in links}
+    blocked_pids = {int(edge["blocked"]) for edge in shared["edges"] if edge["status"] in {"OBSERVED", "CYCLE"}}
+    native_observations = shared["native_edges"]
+    shared["blocking_counts"] = {
+        "native_observation_count": len(native_observations),
+        "confirmed_session_blocked_count": len(blocked_pids),
+        "prepared_transaction_blocking_count": sum(
+            row["status"] == "PREPARED_TRANSACTION" for row in native_observations),
+        "unverified_blocking_count": sum(row["status"] not in {"OBSERVED", "PREPARED_TRANSACTION"}
+                                         for row in native_observations),
+    }
+    observed_waiters = {_pid(row.get("blocked_pid")) for row in blocking}
     active = [row for row in sessions if row.get("state") == "active"]
     waiting = [row for row in active if row.get("wait_event_type")]
+    lock_wait_events = Counter(
+        str(row.get("wait_event") or "UNKNOWN")
+        for row in session_map.values() if row.get("wait_event_type") == "Lock"
+    )
     active_waits = []
     sleep_pids: set[int] = set()
     for row in active:
-        pid = _pid(row.get("pid"))
         query = row.get("query")
-        if (pid is not None and pid not in blocked_pids and
+        if version != "160015" or not isinstance(query, str) or not _pg_sleep_sql_complete(row, query):
+            continue
+        pid = _pid(row.get("pid"))
+        if (pid is not None and pid not in observed_waiters and
                 row.get("wait_event_type") == "Timeout" and row.get("wait_event") == "PgSleep" and
-                row.get("query_truncated") is not True and isinstance(query, str) and
                 _PG_SLEEP_QUERY.fullmatch(query)):
             sleep_pids.add(pid)
-            active_waits.append({"pid": pid, "state": row.get("state"),
+            active_waits.append({**_session_source(row), "state": row.get("state"),
                                  "duration_ms": row.get("duration_ms"),
                                  "wait_event_type": row.get("wait_event_type"),
                                  "wait_event": row.get("wait_event"), "sql": query,
+                                 "sql_text_evidence": row["sql_text_evidence"],
+                                 "plan_reference_skip_reason": row["plan_reference_skip_reason"],
                                  "request_kind": "ACTIVE_WAIT",
                                  "request_interpretation": "standalone PostgreSQL pg_sleep; no lock blocker observed"})
     idle = [row for row in sessions if str(row.get("state") or "").startswith("idle in transaction")]
     concurrency = {"total_sessions": len(sessions), "active_sessions": len(active),
                    "active_queries": len(active), "waiting_sessions": len(waiting),
-                   "blocked_sessions": len(blocked_pids),
+                   "blocked_sessions": (len(blocked_pids)
+                                        if native_observations or shared["completeness"] == "COMPLETE" else None),
+                   "lock_wait_sessions": sum(lock_wait_events.values()),
                    "idle_in_transaction_sessions": len(idle)}
     quality = [f"{r.collector_name}: {'failed' if not r.success else 'truncated' if r.truncated else 'ok'}"
                for r in results]
     incomplete, visibility = collection_completeness(results, required_collectors, optional_collectors)
+    if blocking and (pg_evidence["status"] != "AVAILABLE" or identity_issues):
+        incomplete = True
+        visibility = "PARTIAL"
     findings: list[Finding] = []
     if blocked_pids:
         findings.append(Finding("BLOCKING", Severity.CRITICAL,
@@ -231,37 +323,34 @@ def build_slow_report(instance: DatabaseInstance, results: tuple[CollectorResult
             {"anomalies": graph["anomalies"]},
             "阻塞链存在循环或无效边；重新采样，不推断缺失 Root。"))
     roots: list[dict[str, Any]] = []
+    impact_by_node = {row["node"]: row for row in shared["impact"]}
     for root_pid in graph["roots"]:
-        session = session_map.get(root_pid)
+        impact = impact_by_node[str(root_pid)]
+        session = session_map.get(root_pid) if root_pid not in identity_issues else None
         manual_action = _manual_action(session, root_pid, session_counts, transactions,
                                         transaction_counts, by_name, graph)
+        if not shared_root_eligible(shared, str(root_pid)) and manual_action["commands"]:
+            manual_action.update(status="SUPPRESSED", commands=(),
+                                 reason="Shared blocking graph lacks complete core root evidence.")
         affected = sorted(_descendants(root_pid, children))
         state = session.get("state") if session else None
         query = session.get("query") if session else None
-        matched_tx = transaction_map.get(root_pid)
-        is_idle_transaction = bool(session and str(session.get("state") or "").lower().startswith(
-            "idle in transaction"))
-        if manual_action["transaction_confirmed"] is not None:
-            transaction_confirmed = manual_action["transaction_confirmed"]
-        elif is_idle_transaction:
-            transaction_confirmed = None
-        elif session and session.get("xact_start"):
-            transaction_confirmed = (True if matched_tx and matched_tx.get("xact_start") ==
-                                     session.get("xact_start") else None)
-        else:
-            transaction_confirmed = False
-        root = {"pid": root_pid, "datname": session.get("datname") if session else None,
-                "usename": session.get("usename") if session else None,
-                "application_name": session.get("application_name") if session else None,
-                "client_addr": session.get("client_addr") if session else None,
-                "client_hostname": session.get("client_hostname") if session else None,
-                "backend_start": session.get("backend_start") if session else None,
+        matched_tx = transaction_map.get(root_pid) if session else None
+        _, tx_status, tx_reason = matched_transactions.get(root_pid, (None, IdentityStatus.NOT_OBSERVED, None))
+        if root_pid in identity_issues:
+            tx_status = identity_issues[root_pid]
+            tx_reason = "blocking backend identity changed or was not observable"
+        transaction_confirmed = (True if matched_tx else False if session and not session.get("xact_start")
+                                 and not str(state or "").lower().startswith("idle in transaction") else None)
+        root = {**_session_source(session or {}), "pid": root_pid,
                 "client_hostname_reason": (None if session and session.get("client_hostname") else
-                                           "unavailable; reverse DNS may be disabled"),
-                "state": state, "xact_start": session.get("xact_start") if session else None,
-                "transaction_age_seconds": (matched_tx or {}).get("transaction_age_seconds",
-                                                     session.get("transaction_age_seconds") if session else None),
+                                           "client hostname unresolved or not provided"),
+                "state": state,
+                "transaction_age_seconds": (matched_tx or {}).get("transaction_age_seconds"),
+                "transaction_reason": tx_reason, "transaction_match_status": tx_status,
                 "unfinished_transaction_confirmed": transaction_confirmed,
+                "transaction_observed": True if matched_tx else "UNKNOWN",
+                "transaction_identity_verified": True if matched_tx and tx_status == IdentityStatus.MATCHED else "UNKNOWN",
                 "identity_quality": ("SAMPLED_IDENTITY_VERIFIED_RECHECK_REQUIRED"
                                      if session and session_counts.get(root_pid) == 1
                                      and session.get("backend_start") is not None
@@ -269,9 +358,7 @@ def build_slow_report(instance: DatabaseInstance, results: tuple[CollectorResult
                                      "AMBIGUOUS" if session_counts.get(root_pid, 0) > 1 else
                                      "INCOMPLETE"),
                 "transaction_identity_quality": ("CONFIRMED" if transaction_confirmed is True else
-                                                  "CONFLICT" if session and session.get("xact_start")
-                                                  and matched_tx and matched_tx.get("xact_start") !=
-                                                  session.get("xact_start") else
+                                                  "CONFLICT" if tx_status == IdentityStatus.CONFLICT else
                                                   "UNKNOWN" if transaction_confirmed is None else
                                                   "NO_OPEN_TRANSACTION"),
                 "query_start": session.get("query_start") if session else None,
@@ -280,10 +367,15 @@ def build_slow_report(instance: DatabaseInstance, results: tuple[CollectorResult
                 "current_query": query if state == "active" else None,
                 "last_query": query if state != "active" else None,
                 "query_reason": None if query else "unavailable or not visible",
-                "direct_blocked_count": len(children.get(root_pid, set())),
-                "indirect_blocked_count": max(0, len(affected) - len(children.get(root_pid, set()))),
-                "blocked_count": len(affected), "blocked_pids": affected,
+                "direct_blocked_count": impact["direct"],
+                "indirect_blocked_count": impact["indirect"],
+                "blocked_count": impact["total"], "blocked_pids": affected,
                 "session_available": session is not None, "manual_action": manual_action}
+        manual_action["read_only_checks"] = (
+            "复核 pg_stat_activity 的 PID、backend_start、数据库和事务起点。",
+            "核对 pg_blocking_pids() 与 pg_locks 中同一资源上的请求及授予状态。",
+        )
+        manual_action["transaction_risk"] = "终止连接可能使未提交事务回滚，并中断应用请求。"
         roots.append(root)
         references = tuple(ReferenceCommand(
             command,
@@ -295,21 +387,19 @@ def build_slow_report(instance: DatabaseInstance, results: tuple[CollectorResult
     idle_details: list[dict[str, Any]] = []
     for row in idle:
         pid = _pid(row.get("pid"))
-        if pid is None:
+        if pid is None or pid not in session_map:
             continue
-        matched_tx_row, tx_reason = _transaction_match(row, transactions, transaction_counts)
+        matched_tx_row, _, tx_reason = _transaction_match(row, transactions, transaction_counts)
         if matched_tx_row is None or tx_reason is not None:
             continue
         age = matched_tx_row.get("transaction_age_seconds", row.get("transaction_age_seconds"))
         if not row.get("xact_start") or type(age) is not int:
             continue
-        affected = sorted(_descendants(pid, children))
-        detail = {"pid": pid, "transaction_age_seconds": age,
-                  "last_query": row.get("query"), "client_addr": row.get("client_addr"),
-                  "application_name": row.get("application_name"), "usename": row.get("usename"),
-                  "datname": row.get("datname"), "blocked_pids": affected}
+        affected = sorted(_descendants(pid, children)) if pid not in identity_issues else []
+        detail = {**_session_source(row), "transaction_age_seconds": age,
+                  "last_query": row.get("query"), "blocked_pids": affected}
         idle_details.append(detail)
-        if pid in graph["roots"] or age >= settings.idle_transaction_seconds:
+        if affected or age >= settings.idle_transaction_seconds:
             findings.append(Finding("IDLE_IN_TRANSACTION",
                 Severity.CRITICAL if affected else Severity.WARNING, detail,
                 "事务空闲且未结束；若无当前查询，cancel 可能无作用。联系所属应用确认提交或回滚。"))
@@ -331,7 +421,7 @@ def build_slow_report(instance: DatabaseInstance, results: tuple[CollectorResult
         findings.append(Finding("LONG_RUNNING_SQL", Severity.WARNING,
             {"threshold_seconds": settings.long_running_seconds, "queries": long[:settings.slow_top_n]},
             "核对业务预期耗时及等待，不单凭耗时判断 CPU/IO 根因。"))
-    if concurrency["active_queries"] >= settings.high_concurrency_threshold:
+    if len(active) >= settings.high_concurrency_threshold:
         findings.append(Finding("HIGH_CONCURRENCY", Severity.WARNING,
             {"active_queries": len(active), "threshold": settings.high_concurrency_threshold},
             "核对应用并发基线；总连接数不是活动 SQL 并发。"))
@@ -345,12 +435,17 @@ def build_slow_report(instance: DatabaseInstance, results: tuple[CollectorResult
             {"quality": quality}, "采集失败或截断，不能将未发现的问题视为完整结论。"))
     return PostgreSQLSlowReport(instance, datetime.now(timezone.utc), "slow", tuple(findings),
         redact({"version": version, "concurrency": concurrency,
+                "postgresql_idle_transaction_seconds": settings.idle_transaction_seconds,
                 "top_queries": top_queries, "long_running": long[:settings.slow_top_n],
                 "active_waits": active_waits,
-                "blocking_graph": graph, "roots": roots, "idle_transactions": idle_details,
+                "blocking_graph": graph, "shared_blocking_graph": shared, "roots": roots, "idle_transactions": idle_details,
                 "sessions": sessions,
                 "active_requests": [row for row in active if _pid(row.get("pid")) not in sleep_pids],
                 "transactions": transactions,
+                "pg_transaction_evidence": {str(pid): row for pid, row in transaction_map.items()},
+                "pg_transaction_reasons": {str(pid): reason for pid, (_, _, reason) in matched_transactions.items()
+                                           if reason is not None},
+                "pg_blocking_evidence": pg_evidence, "pg_lock_wait_events": dict(lock_wait_events),
                 "quality": quality, "incomplete": incomplete, "data_visibility": visibility,
                 "samples": [{"collector": r.collector_name, "started_at": r.started_at,
                              "finished_at": r.finished_at, "row_count": r.row_count,
@@ -377,6 +472,7 @@ def diagnose_slow(adapter: PostgreSQLAdapter) -> PostgreSQLSlowReport:
                                database_error=result.database_error)
         if not result.success:
             break
+    _append_lock_evidence(adapter, results)
     return build_slow_report(adapter.instance, tuple(results), adapter.settings,
                              version, tuple(required), optional_collectors_for_adapter(adapter))
 
@@ -387,6 +483,32 @@ _STAGED_COLLECTORS = {
     "transactions": TransactionsCollector,
     "blocking": BlockingCollector,
 }
+
+
+def _append_lock_evidence(adapter: PostgreSQLAdapter, results: list[CollectorResult]) -> None:
+    blocking = next((result for result in results if result.collector_name == "blocking"), None)
+    if blocking is None or any(result.collector_name == "blocking_locks" for result in results):
+        return
+    if not blocking.success or not blocking.rows:
+        return
+    started_at = datetime.now(timezone.utc)
+    try:
+        evidence = collect_blocking_locks(adapter, blocking)
+    except (ToolkitError, ValidationError, OSError) as exc:
+        error_type, reason = (
+            ("REGISTRY_MISSING", "The scoped PostgreSQL lock SQL or metadata file is missing.")
+            if isinstance(exc, FileNotFoundError) else
+            ("REGISTRY_INVALID", str(exc))
+            if isinstance(exc, ValidationError) else
+            (exc.error_type, str(exc)) if isinstance(exc, ToolkitError) else
+            ("QUERY_FAILED", "The scoped PostgreSQL lock evidence could not be collected.")
+        )
+        evidence = CollectorResult(adapter.instance.id, "blocking_locks", started_at,
+                                   datetime.now(timezone.utc), 0.0, (), 0, False, False,
+                                   error_type, reason,
+                                   exc.database_error_payload() if isinstance(exc, ToolkitError) else None)
+    if evidence is not None:
+        results.append(evidence)
 
 
 def collect_slow_phase(adapter: PostgreSQLAdapter, names: tuple[str, ...],
@@ -414,11 +536,14 @@ def collect_slow_phase(adapter: PostgreSQLAdapter, names: tuple[str, ...],
                 reconnect_pending = True
             else:
                 break
+    if "blocking" in names:
+        _append_lock_evidence(adapter, results)
     return tuple(results)
 
 
 def build_slow_phase_report(adapter: PostgreSQLAdapter, results: tuple[CollectorResult, ...],
                             *, emergency: bool, version: str) -> PostgreSQLSlowReport:
+    results = asset_samples(adapter.instance, results)
     required = (emergency_collectors_for_adapter(adapter) if emergency else
                 required_collectors_for_adapter(adapter, ("active_sessions", "long_running", "transactions", "blocking")))
     optional = () if emergency else optional_collectors_for_adapter(adapter)
@@ -430,6 +555,8 @@ def build_slow_phase_report(adapter: PostgreSQLAdapter, results: tuple[Collector
                    for name in core)
     full_complete = all(name in by_name and by_name[name].success and not by_name[name].truncated
                         for name in required + optional)
+    if "blocking_locks" in by_name:
+        full_complete = full_complete and _collector_complete(by_name, "blocking_locks")
     report.details.update({"diagnostic_phase": "EMERGENCY" if emergency else "FINAL",
                            "emergency_evidence_complete": complete,
                            "emergency_evidence_status": "COMPLETE" if complete else "INCOMPLETE",

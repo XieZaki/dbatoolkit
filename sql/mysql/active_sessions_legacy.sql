@@ -1,4 +1,4 @@
-SELECT p.ID AS processlist_id, t.THREAD_ID AS thread_id,
+SELECT 'PROCESSLIST' AS client_host_source, p.ID AS processlist_id, t.THREAD_ID AS thread_id,
     p.USER AS processlist_user, p.USER AS user_name,
     p.HOST AS processlist_host, p.HOST AS host_raw,
     p.DB AS processlist_db, p.DB AS database_name,
@@ -9,7 +9,7 @@ SELECT p.ID AS processlist_id, t.THREAD_ID AS thread_id,
     LEFT(p.INFO, 16384/*dba_text_chars*/) AS sql_text,
     CHAR_LENGTH(p.INFO) > 16384/*dba_text_chars*/ AS sql_text_truncated,
     e.EVENT_NAME AS current_event, x.TRX_STATE AS transaction_state,
-    x.TRX_ID AS transaction_id
+    x.TRX_ID AS transaction_id, x.TRX_STARTED AS transaction_started_at
 FROM information_schema.PROCESSLIST AS p
 LEFT JOIN performance_schema.threads AS t ON t.PROCESSLIST_ID = p.ID
 LEFT JOIN performance_schema.events_statements_current AS e

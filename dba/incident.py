@@ -5,8 +5,16 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+from dba.blocking import (
+    blocking_view,
+    shared_impact,
+    shared_root_eligible,
+    sqlserver_blocking_requests,
+    sqlserver_request_key,
+)
 from dba.core import DatabaseType, DiagnosticReport
-from dba.settings import SQLSERVER_LONG_TRANSACTION_SECONDS
+from dba.postgresql_blocking import IdentityStatus, backend_identity
+from dba.settings import SQLSERVER_LONG_TRANSACTION_SECONDS, PostgreSQLSettings
 from dba.sqlserver_locks import LOCK_COLLECTOR
 
 _TRIAGE_RULE_IDS = {
@@ -64,6 +72,8 @@ class IncidentSummary:
     report_path: str | None
     secondary_signals: dict[str, int]
     collector_summary: tuple[dict[str, Any], ...]
+    blocking_evidence_completeness: str = "NOT_APPLICABLE"
+    blocking_counts: dict[str, int] | None = None
 
 
 def _int(value: Any) -> int | None:
@@ -81,6 +91,8 @@ def _slow_sample_index(details: dict[str, Any]) -> dict[str, dict[str, Any]]:
 
 def _blocking_evidence_complete(details: dict[str, Any], graph_sample: dict[str, Any] | None,
                                 graph: Any) -> bool:
+    if isinstance(graph, dict) and "native_edges_complete" in graph:
+        return graph["native_edges_complete"] is True
     full_profile_status = details.get("full_profile_evidence_status")
     if (details.get("data_visibility") in {"PARTIAL", "UNKNOWN"}
             or full_profile_status in {"PARTIAL", "INCOMPLETE", "PENDING", "UNKNOWN", "FAILED"}):
@@ -120,11 +132,17 @@ def _duration(value: Any) -> tuple[int, str] | None:
     return value, f"{hours:02d}:{minutes:02d}:{seconds:02d}"
 
 
-def _is_open_transaction(root: dict[str, Any]) -> bool | None:
-    if root.get("unfinished_transaction_confirmed") is True:
-        return True
-    if root.get("unfinished_transaction_confirmed") is False:
+def _is_open_transaction(root: dict[str, Any], *, sqlserver_slow: bool) -> bool | None:
+    confirmed = root.get("unfinished_transaction_confirmed")
+    if confirmed is False:
         return False
+    if sqlserver_slow:
+        if (confirmed is True and root.get("transaction_observed") is True
+                and root.get("transaction_identity_verified") is True):
+            return True
+        return None
+    if confirmed is True:
+        return True
     if "transaction_observed" in root:
         if (root.get("transaction_observed") is True
                 and root.get("transaction_identity_verified") is True):
@@ -192,7 +210,7 @@ def _quality(details: dict[str, Any], scenario: str) -> tuple[str, tuple[str, ..
     if (details.get("data_visibility") == "PARTIAL"
             or details.get("full_profile_evidence_status") == "PARTIAL"):
         return "PARTIAL", ()
-    graph = details.get("blocking_graph", {})
+    graph = blocking_view(details)
     graph_anomaly = isinstance(graph, dict) and bool(graph.get("anomalies"))
     if not details.get("incomplete") and not bad_samples and not graph_anomaly:
         return "COMPLETE", ()
@@ -249,6 +267,8 @@ def build_incident_summary(report: DiagnosticReport, report_path: str | None = N
                  or details.get("full_profile_evidence_status") in {"INCOMPLETE", "UNKNOWN", "FAILED"})):
         completeness, missing = "INCOMPLETE", ("Required diagnostic samples",)
     findings = list(report.findings)
+    shared = details.get("shared_blocking_graph")
+    blocking_completeness = shared["completeness"] if isinstance(shared, dict) else "NOT_APPLICABLE"
     title_map = {
         "BLOCKING": "BLOCKING", "ROOT_BLOCKER": "BLOCKING",
         "IDLE_TRANSACTION_BLOCKER": "IDLE_TRANSACTION", "IDLE_TRANSACTION": "IDLE_TRANSACTION",
@@ -261,7 +281,10 @@ def build_incident_summary(report: DiagnosticReport, report_path: str | None = N
         "WAL_RETENTION": "REPLICATION_LAG", "LARGE_RETAINED_WAL": "REPLICATION_LAG",
         "RELAY_LOG_BACKLOG": "REPLICATION_LAG", "INACTIVE_PHYSICAL_SLOT": "REPLICATION_LAG",
     }
-    problem_candidates = [title_map[f.title] for f in findings if f.title in title_map]
+    problem_candidates = [title_map[f.title] for f in findings if f.title in title_map
+                          and (not isinstance(shared, dict) or title_map[f.title] != "BLOCKING"
+                               or (details.get("concurrency", {}).get("blocked_requests", 0) if sqlserver_slow
+                                   else any(edge["status"] in {"OBSERVED", "CYCLE"} for edge in shared["edges"])))]
     if report.scenario == "disk-growth":
         for finding in findings:
             title = finding.title.upper()
@@ -275,6 +298,16 @@ def build_incident_summary(report: DiagnosticReport, report_path: str | None = N
     primary = next((name for name in ("BLOCKING", "LONG_RUNNING_SQL", "HIGH_CONCURRENCY",
                                       "IDLE_TRANSACTION", "LOG_PRESSURE", "SPACE_PRESSURE",
                                       "REPLICATION_LAG") if name in problem_candidates), "UNKNOWN")
+    mysql_slow = report.scenario == "slow" and report.instance.db_type == DatabaseType.MYSQL
+    postgresql_slow = report.scenario == "slow" and report.instance.db_type == DatabaseType.POSTGRESQL
+    pg_blocking_incomplete = postgresql_slow and blocking_completeness in {"FAILED", "PARTIAL", "UNKNOWN"}
+    pg_lock_waits = details.get("concurrency", {}).get("lock_wait_sessions", 0) if postgresql_slow else 0
+    mysql_lock_waits = (sum(tx.get("trx_state") == "LOCK WAIT"
+                            for tx in details.get("mysql_session_transactions", {}).values()) if mysql_slow else 0)
+    if primary != "BLOCKING" and mysql_lock_waits:
+        primary = "INNODB_LOCK_WAIT"
+    if primary != "BLOCKING" and pg_blocking_incomplete and pg_lock_waits:
+        primary = "LOCK_WAIT"
     wait_finding = next((f for f in findings if f.title == "WAITING_SQL"), None) if sqlserver_slow else None
     if primary == "UNKNOWN" and wait_finding is not None:
         primary = "WAITING_SQL"
@@ -330,31 +363,81 @@ def build_incident_summary(report: DiagnosticReport, report_path: str | None = N
         impact["long_running"] = count if count is not None else len(long_rows)
 
     roots = details.get("roots", [])
-    root = max((r for r in roots if isinstance(r, dict)),
-               key=lambda r: _int(_first(r, "blocked_count", "blocked_session_count")) or 0,
+    graph_impact = shared_impact(details)
+    if isinstance(shared, dict):
+        impact["root_blockers"] = sum(row.get("root_status") == "OBSERVED_ROOT" for row in graph_impact.values())
+        impact["root_candidates"] = sum(row.get("root_status") == "ROOT_CANDIDATE" for row in graph_impact.values())
+    mysql_blocking_incomplete = mysql_slow and (
+        blocking_completeness in {"FAILED", "PARTIAL", "UNKNOWN"}
+        or details.get("mysql_blocking_evidence", {}).get("status") in {
+            "QUERY_FAILED", "PERMISSION_DENIED", "NOT_COLLECTED", "TRUNCATED", "AMBIGUOUS", "PARTIAL"
+        }
+    )
+    blocking_totals_unknown = mysql_blocking_incomplete or (
+        pg_blocking_incomplete and not (isinstance(shared, dict) and shared.get("native_edges"))
+    )
+    if blocking_totals_unknown:
+        for key in ("blocked_requests", "root_blockers", "root_candidates"):
+            if impact.get(key) == 0:
+                impact.pop(key)
+    if mysql_lock_waits:
+        impact["innodb_lock_wait_sessions"] = mysql_lock_waits
+    if pg_lock_waits:
+        impact["lock_wait_sessions"] = pg_lock_waits
+
+    def root_impact(row: dict[str, Any]) -> int:
+        if "shared_blocking_graph" in details:
+            native = _first(row, "session_key", "session_id", "pid", "processlist_id", "sid")
+            observed = graph_impact.get(str(native), {})
+            return int(observed["total"]) if observed.get("root_status") else 0
+        return _int(_first(row, "blocked_count", "blocked_session_count")) or 0
+
+    root = max((r for r in roots if isinstance(r, dict)), key=root_impact,
                default=None) if isinstance(roots, list) else None
-    root_count = _int(_first(root or {}, "blocked_count", "blocked_session_count")) or 0
+    root_count = root_impact(root or {})
     root_session = _first(root or {}, "session_id", "pid", "processlist_id", "sid")
-    transaction = _is_open_transaction(root or {})
+    transaction = _is_open_transaction(root or {}, sqlserver_slow=sqlserver_slow)
     root_candidate: dict[str, Any] | None = None
     source: dict[str, Any] | None = None
     if root and root_count > 0:
+        observed = graph_impact.get(str(_first(root, "session_key", "session_id", "pid", "processlist_id", "sid")))
         root_candidate = {
             "session": root_session,
-            "reason": "Root blocker with confirmed downstream blocked sessions" +
+            "reason": ("Candidate root with observed downstream sessions"
+                       if details.get("shared_blocking_graph", {}).get("completeness") in {"PARTIAL", "FAILED", "UNKNOWN"}
+                       else "Root blocker with confirmed downstream blocked sessions") +
                       (" and verified open transaction" if transaction else
                        " and observed transaction with unverified identity"
                        if root.get("transaction_observed") is True else ""),
             "status": _first(root, "status", "state", "state_name", "command_name"),
             "blocked_sessions": root_count,
+            **({"direct_blocked_sessions": observed["direct"], "indirect_blocked_sessions": observed["indirect"],
+                "root_status": observed["root_status"], "impact_scope": "OBSERVED_SUBGRAPH"} if observed else {}),
             "open_transaction": "YES" if transaction else "NO" if transaction is False else "UNKNOWN",
-            "transaction_observed": root.get("transaction_observed", "UNKNOWN"),
-            "transaction_identity_verified": root.get("transaction_identity_verified", "UNKNOWN"),
+            "transaction_observed": root.get("transaction_observed",
+                True if root.get("transaction_match_status") == IdentityStatus.MATCHED else "UNKNOWN"),
+            "transaction_identity_verified": root.get("transaction_identity_verified",
+                True if root.get("transaction_match_status") == IdentityStatus.MATCHED
+                and root.get("unfinished_transaction_confirmed") is True else "UNKNOWN"),
             "transaction_age_seconds": _int(root.get("transaction_age_seconds")),
             "transaction_id": _first(root, "transaction_id", "trx_id"),
             "transaction_start_time": root.get("transaction_start_time"),
             "transaction_start_time_source": root.get("transaction_start_time_source"),
             "transaction_identity_quality": root.get("transaction_identity_quality", "UNKNOWN"),
+            **({"last_sql": root.get("last_sql"),
+                "last_sql_source": root.get("last_sql_source"),
+                "last_sql_thread_id": root.get("last_sql_thread_id"),
+                "last_sql_event_id": root.get("last_sql_event_id"),
+                "last_sql_identity_status": root.get("last_sql_identity_status")}
+               if root.get("last_sql") and (
+                   not root.get("current_sql") or isinstance(root.get("last_sql"), str)) else
+               {"last_sql": None,
+                "last_sql_source": root.get("last_sql_source"),
+                "last_sql_thread_id": root.get("last_sql_thread_id"),
+                "last_sql_event_id": root.get("last_sql_event_id"),
+                "last_sql_identity_status": "AMBIGUOUS_EVENT_ID",
+                "last_sql_reason": root.get("last_sql_reason")}
+               if root.get("last_sql_identity_status") == "AMBIGUOUS_EVENT_ID" else {}),
         }
         source = {key: value for key, value in {
             "login": _first(root, "login_name", "usename", "user_name", "username"),
@@ -384,7 +467,19 @@ def build_incident_summary(report: DiagnosticReport, report_path: str | None = N
             timing["oldest_transaction"] = oldest_tx_duration[1]
     if duration_values:
         timing["longest_request"] = max(duration_values, key=lambda item: item[0])[1]
-    if sqlserver_slow:
+    if report.instance.db_type == DatabaseType.POSTGRESQL:
+        pg_wait = details.get("pg_blocking_evidence", {}).get("wait_summary", {})
+        longest_block = None
+        longest_ms = pg_wait.get("longest_ms")
+        if type(longest_ms) is int:
+            timing["longest_lock_wait"] = f"{longest_ms:,} ms"
+            timing["lock_wait_scope"] = "部分采样" if pg_wait.get("status") == "PARTIAL" else "本次采样"
+    elif report.instance.db_type == DatabaseType.ORACLE and "oracle_longest_lock_wait_us" in details:
+        longest_block = None
+        longest_us = details["oracle_longest_lock_wait_us"]
+        if type(longest_us) is int:
+            timing["longest_lock_wait"] = f"{longest_us / 1000:,.3f} ms"
+    elif sqlserver_slow:
         longest_block = _duration(details.get("longest_blocked_lock_wait_ms"))
     else:
         blocked_durations = []
@@ -403,8 +498,11 @@ def build_incident_summary(report: DiagnosticReport, report_path: str | None = N
         wait_rows = [row for row in wait_rows if isinstance(row, dict) and row.get("request_kind") != "ACTIVE_WAIT"]
         all_requests = details.get("all_requests")
         if primary == "BLOCKING" and isinstance(all_requests, list):
-            blocked_waits = [row for row in all_requests
-                             if isinstance(row, dict) and (_int(row.get("blocking_session_id")) or 0) > 0]
+            observed_requests = sqlserver_blocking_requests(shared) if isinstance(shared, dict) else {}
+            blocked_waits = [row for row in all_requests if isinstance(row, dict) and
+                             (sqlserver_request_key(row) in observed_requests and
+                              row.get("blocking_attribution_status") in {"OBSERVED", "CYCLE"}
+                              if isinstance(shared, dict) else (_int(row.get("blocking_session_id")) or 0) > 0)]
             wait_rows = blocked_waits or wait_rows
     wait = _wait_summary(wait_rows)
 
@@ -420,11 +518,11 @@ def build_incident_summary(report: DiagnosticReport, report_path: str | None = N
         if root_finding is None:
             continue
         finding_root = root_finding.evidence
-        finding_impact = _int(_first(finding_root, "blocked_count", "blocked_session_count")) or 0
+        finding_impact = root_impact(finding_root)
         if not finding_impact or finding_session in (None, ""):
             continue
         allowed_commands = set(decision.get("commands", ()))
-        open_transaction = _is_open_transaction(finding_root)
+        open_transaction = _is_open_transaction(finding_root, sqlserver_slow=sqlserver_slow)
         for command in root_finding.reference_commands:
             if command.text not in allowed_commands:
                 continue
@@ -449,6 +547,10 @@ def build_incident_summary(report: DiagnosticReport, report_path: str | None = N
                                 if report.scenario == "replication" else
                                 f"Contact the owning application and review blocker session {root_session}."
                                 if primary == "BLOCKING" and root_session is not None else
+                                "Review the InnoDB lock-wait sessions and verify the blocking chain before intervention."
+                                if primary == "INNODB_LOCK_WAIT" else
+                                "Review the observed PostgreSQL lock waits and verify the blocking chain before intervention."
+                                if primary == "LOCK_WAIT" else
                                 "Review the detailed report and validate the observed database impact."),
                      "approval_required": True}
     elif completeness == "COMPLETE" and not not_assessed_only and not (sqlserver_slow and has_warning_finding):
@@ -497,7 +599,9 @@ def build_incident_summary(report: DiagnosticReport, report_path: str | None = N
         impact=impact, timing=timing, wait=wait, root_cause_candidate=root_candidate,
         source=source, immediate_action=immediate, recovery_actions=tuple(actions),
         termination_risk=risk, report_path=report_path, secondary_signals=secondary,
-        collector_summary=collector_summary)
+        collector_summary=collector_summary, blocking_evidence_completeness=blocking_completeness,
+        blocking_counts=(shared.get("blocking_counts") if isinstance(shared, dict)
+                         and (not blocking_totals_unknown or impact.get("blocked_requests")) else None))
 
 
 def manual_action_decisions(report: DiagnosticReport) -> tuple[dict[str, Any], ...]:
@@ -516,19 +620,23 @@ def manual_action_decisions(report: DiagnosticReport) -> tuple[dict[str, Any], .
         emergency_complete = report_details.get(
             "emergency_evidence_complete", not report_details.get("incomplete", False))
         producer_gated = report.instance.db_type.value in {"postgresql", "oracle"}
-        graph = report_details.get("blocking_graph", {})
+        graph = blocking_view(report_details)
         graph_reliable = not isinstance(graph, dict) or not graph.get("anomalies")
         # PostgreSQL and Oracle producers validate session/transaction identity;
         # snapshot completeness must never override an explicit suppression.
         available = (bool(commands) and producer_approved and graph_reliable if producer_gated else
                      bool(commands) and (producer_approved or emergency_complete) and graph_reliable)
-        unavailable_reason = ("blocking graph contains invalid or cyclic edges" if not graph_reliable else
+        shared = report_details.get("shared_blocking_graph")
+        target = finding.session or _first(evidence, "session_id", "pid", "processlist_id", "sid")
+        shared_eligible = not isinstance(shared, dict) or shared_root_eligible(shared, str(target))
+        available = available and shared_eligible
+        unavailable_reason = ("Shared blocking graph lacks complete core root evidence." if not shared_eligible else
+                              "blocking graph contains invalid or cyclic edges" if not graph_reliable else
                               detail.get("reason",
                                          "Emergency root-blocker evidence is incomplete or identity evidence is insufficient."))
         decisions.append({
             "status": "AVAILABLE" if available else "SUPPRESSED",
-            "target_session": finding.session or _first(
-                evidence, "session_id", "pid", "processlist_id", "sid"),
+            "target_session": target,
             "target_type": detail.get("target_type", "SESSION_ID"),
             "commands": commands if available else (),
             "reason": None if available else unavailable_reason,
@@ -537,6 +645,7 @@ def manual_action_decisions(report: DiagnosticReport) -> tuple[dict[str, Any], .
             "transaction_confirmed": detail.get("transaction_confirmed"),
             "recheck_required": True,
             "toolkit_executed": False,
+            **{key: detail[key] for key in ("read_only_checks", "transaction_risk") if key in detail},
         })
     return tuple(decisions)
 
@@ -549,12 +658,13 @@ def build_priority_candidates(report: DiagnosticReport, *, include_blocking_vict
     details = getattr(report, "details", {})
     db_type = report.instance.db_type.value
     samples = _slow_sample_index(details)
-    graph = details.get("blocking_graph", {})
+    graph = blocking_view(details)
     graph = graph if isinstance(graph, dict) else {}
     graph_source = ("active_requests" if db_type == "sqlserver" else
                     "active_sessions" if db_type == "oracle" else "blocking")
     graph_sample = samples.get(graph_source)
     graph_complete = _blocking_evidence_complete(details, graph_sample, graph)
+    observed_impact = shared_impact(details)
     graph_children = graph.get("children", {})
     graph_children = graph_children if isinstance(graph_children, dict) else {}
     graph_roots = {str(value) for value in graph.get("roots", [])}
@@ -622,7 +732,25 @@ def build_priority_candidates(report: DiagnosticReport, *, include_blocking_vict
             return
         inst_id = row.get("inst_id")
         identity_key = f"{inst_id}:{sid}" if inst_id is not None else str(sid)
-        previous = selected.get(identity_key)
+        pg_source: dict[str, Any] = {}
+        selection_key = identity_key
+        if db_type == "postgresql":
+            if kind in {"BLOCKED_VICTIM", "INTERMEDIATE_BLOCKER"}:
+                pg_source = details.get("pg_blocking_evidence", {}).get("session_identities", {}).get(str(sid), {})
+                if not pg_source or any(row.get(field) != pg_source.get(field) for field in ("backend_start", "datid")):
+                    row = {}
+            elif row.get("backend_start") and row.get("datid") is not None:
+                pg_source = row
+            if pg_source:
+                selection_key = f"{sid}:{pg_source['backend_start']}:{pg_source['datid']}"
+            else:
+                # Unknown identities stay distinct from verified backends, including a reused PID.
+                selection_key = f"{sid}:unverified:{kind}"
+        if db_type == "mysql" and row.get("request_session_identity") not in (None, "MATCHED"):
+            selection_key = f"{identity_key}:unbound:{row.get('thread_id')}:{kind}"
+            label = None
+            uncertainty_reasons = (*uncertainty_reasons, "Native request thread is not bound to this session sample.")
+        previous = selected.get(selection_key)
         if previous is not None:
             categories = list(previous.get("categories", (previous.get("category"),)))
             if add_signal and kind not in categories:
@@ -659,9 +787,30 @@ def build_priority_candidates(report: DiagnosticReport, *, include_blocking_vict
         request = next((item for item in request_rows if isinstance(item, dict)
                         and str(_first(item, "session_id", "pid", "processlist_id", "sid")) == str(sid)
                         and (item.get("inst_id") == inst_id if inst_id is not None
-                             else item.get("inst_id") is None)), {}) \
+                             else item.get("inst_id") is None)
+                        and (db_type != "mysql" or (item.get("request_session_identity") in (None, "MATCHED")
+                             and (kind != "ROOT_BLOCKER" or "shared_blocking_graph" not in details
+                                  or bool(row.get("current_sql")) and row["current_sql"] == item.get("sql_text"))))), {}) \
             if isinstance(request_rows, list) else {}
+        if db_type == "postgresql":
+            session = {}
+            request = {}
+        if db_type in {"sqlserver", "mysql"}:
+            if row.get("request_session_identity") not in (None, "MATCHED"):
+                session = {}
+                if db_type == "mysql":
+                    request = {}
+            if request.get("request_session_identity") not in (None, "MATCHED"):
+                request = {}
+        oracle_unbound = {str(item) for item in details.get("oracle_unbound_blocker_keys") or []}
+        if db_type == "oracle" and session_key in oracle_unbound:
+            # INST_ID and SID alone do not identify a reused Oracle session.
+            session = {}
+            request = {}
         blocked = row.get("blocked_count", row.get("blocked_session_count", 0))
+        if "shared_blocking_graph" in details:
+            blocked = (0 if db_type == "mysql" and row.get("request_session_identity") not in (None, "MATCHED")
+                       else observed_impact.get(session_key, {}).get("total", 0))
         running = _first(row, "duration_seconds", "time_seconds")
         if running is None:
             elapsed = _first(row, "elapsed_ms", "duration_ms")
@@ -695,7 +844,7 @@ def build_priority_candidates(report: DiagnosticReport, *, include_blocking_vict
                             if row.get(key) is not None), None) or \
             next((key for key in ("sql_id", "sql_handle", "query_id", "digest")
                   if request.get(key) is not None), None)
-        selected[identity_key] = {
+        selected[selection_key] = {
             "session_id": (f"{inst_id}:{sid}" if report.instance.db_type.value == "oracle"
                            and inst_id is not None else sid),
             "category": kind, "categories": [kind],
@@ -753,7 +902,14 @@ def build_priority_candidates(report: DiagnosticReport, *, include_blocking_vict
             "identity_quality": identity_quality,
             "identity_reuse_note": "会话 ID 可能已复用；必须在人工操作前重新核对当前会话身份。",
         }
-        record_classification(selected[identity_key], kind, label,
+        if db_type == "postgresql":
+            candidate = selected[selection_key]
+            candidate["session_source"] = {
+                key: pg_source.get(key) for key in ("pid", "backend_start", "datid", "datname", "usename", "application_name",
+                                                    "client_addr", "client_port", "client_hostname", "xact_start")
+            }
+            candidate["session_source"]["pid"] = sid
+        record_classification(selected[selection_key], kind, label,
                               evidence_references, uncertainty_reasons, not_triggered=not_triggered)
 
     roots = [row for row in details.get("roots", []) if isinstance(row, dict)]
@@ -761,7 +917,8 @@ def build_priority_candidates(report: DiagnosticReport, *, include_blocking_vict
     sessions_list = [row for row in sessions_list if isinstance(row, dict)] \
         if isinstance(sessions_list, list) else []
     request_rows = details.get("all_requests", details.get("active_requests", []))
-    request_rows = [row for row in request_rows if isinstance(row, dict)] \
+    request_rows = [row for row in request_rows if isinstance(row, dict) and
+                    (db_type != "mysql" or row.get("request_session_identity") in (None, "MATCHED"))] \
         if isinstance(request_rows, list) else []
 
     oracle_serials: dict[str, set[str]] = {}
@@ -783,10 +940,11 @@ def build_priority_candidates(report: DiagnosticReport, *, include_blocking_vict
     def oracle_identity_complete(key: str, row: dict[str, Any]) -> bool:
         if db_type != "oracle":
             return True
-        session = session_map.get(key, {})
-        return (row.get("inst_id") is not None and row.get("sid") is not None
-                and (row.get("serial_number") is not None
-                     or session.get("serial_number") is not None))
+        if key in {str(item) for item in details.get("oracle_unbound_blocker_keys") or []}:
+            return False
+        return (row.get("inst_id") not in (None, "") and row.get("sid") not in (None, "")
+                and row.get("serial_number") not in (None, "")
+                and row.get("logon_time") not in (None, ""))
 
     def native_key(row: dict[str, Any]) -> str | None:
         if db_type == "oracle":
@@ -803,6 +961,10 @@ def build_priority_candidates(report: DiagnosticReport, *, include_blocking_vict
     tx_samples_complete = all(samples.get(name, {}).get("success") is True and
                               not samples.get(name, {}).get("truncated")
                               for name in ("active_sessions", "transactions"))
+    pg_tx_threshold = (_int(details.get("postgresql_idle_transaction_seconds"))
+                       or _int(details.get("diagnostic_configuration", {})
+                               .get("transactions.idle_threshold_seconds", {}).get("value"))
+                       or PostgreSQLSettings.idle_transaction_seconds)
 
     def has_transaction_finding(row: dict[str, Any]) -> bool:
         key = native_key(row)
@@ -810,6 +972,11 @@ def build_priority_candidates(report: DiagnosticReport, *, include_blocking_vict
             return False
         for finding in tx_findings:
             evidence = finding.evidence
+            if db_type == "postgresql":
+                if (backend_identity(row, evidence) == IdentityStatus.MATCHED
+                        and row.get("xact_start") and row["xact_start"] == evidence.get("xact_start")):
+                    return True
+                continue
             candidate_key = native_key(evidence)
             if candidate_key == key:
                 return True
@@ -840,7 +1007,8 @@ def build_priority_candidates(report: DiagnosticReport, *, include_blocking_vict
                              ("Root attribution is incomplete, anomalous, or not backed by a complete blocking sample.",)))
         root_refs = [root_ref]
         age = row.get("transaction_age_seconds")
-        tx_label = (db_type != "sqlserver" and root_complete and not identity_conflict and has_transaction_finding(row)
+        tx_label = (db_type not in {"sqlserver", "postgresql"} and root_complete and not identity_conflict
+                    and has_transaction_finding(row)
                     and type(age) is int and age > 0
                     and row.get("unfinished_transaction_confirmed") is not False)
         if tx_label:
@@ -852,6 +1020,20 @@ def build_priority_candidates(report: DiagnosticReport, *, include_blocking_vict
         add(row, "ROOT_BLOCKER", "已采样阻塞关系表明该会话为根阻塞候选。",
             label="ROOT_BLOCKER" if root_confirmed else None,
             evidence_references=tuple(root_refs), uncertainty_reasons=root_uncertainty)
+        if db_type == "postgresql":
+            age_seconds = _int(age)
+            verified = (row.get("unfinished_transaction_confirmed") is True and (
+                row.get("transaction_identity_verified") is True or row.get("transaction_match_status") == "MATCHED"))
+            assessed = tx_samples_complete and verified and age_seconds is not None
+            triggered = assessed and age_seconds is not None and age_seconds >= pg_tx_threshold
+            tx_ref = _slow_sample_reference(details, "transactions", "details.roots[session].transaction_age_seconds", {
+                "transaction_age_seconds": age_seconds, "threshold_seconds": pg_tx_threshold,
+            })
+            add(row, "LONG_RUNNING_TRANSACTION", "对照已核验事务时长与空闲事务阈值。",
+                label="LONG_RUNNING_TRANSACTION" if triggered else None, evidence_references=(tx_ref,),
+                uncertainty_reasons=() if assessed else ("事务采样、身份或时长证据不足。",),
+                add_signal=False, not_triggered=assessed and not triggered)
+            continue
         if db_type == "sqlserver":
             if tx_samples_complete and row.get("unfinished_transaction_confirmed") is False:
                 continue
@@ -898,6 +1080,20 @@ def build_priority_candidates(report: DiagnosticReport, *, include_blocking_vict
             continue
         age = row.get("transaction_age_seconds")
         tx_label = has_transaction_finding(row) and type(age) is int and age > 0
+        if db_type == "postgresql":
+            tx = details.get("pg_transaction_evidence", {}).get(native_key(row), {})
+            assessed = (tx_samples_complete and type(age) is int
+                        and backend_identity(row, tx) == IdentityStatus.MATCHED
+                        and row.get("xact_start") is not None and row["xact_start"] == tx.get("xact_start"))
+            triggered = assessed and type(age) is int and age >= pg_tx_threshold
+            add(row, "IDLE_OPEN_TRANSACTION", "会话与未结束事务证据关联。",
+                label="LONG_RUNNING_TRANSACTION" if triggered else None,
+                evidence_references=(_slow_sample_reference(
+                    details, "transactions", "details.idle_transactions[session].transaction_age_seconds",
+                    {"transaction_age_seconds": age, "threshold_seconds": pg_tx_threshold}),),
+                uncertainty_reasons=() if assessed else ("事务采样、身份或时长证据不足。",),
+                not_triggered=assessed and not triggered)
+            continue
         add(row, "IDLE_OPEN_TRANSACTION", "会话与未结束事务证据关联。",
             label="LONG_RUNNING_TRANSACTION" if tx_label else None,
             evidence_references=(_slow_sample_reference(
@@ -965,7 +1161,7 @@ def build_priority_candidates(report: DiagnosticReport, *, include_blocking_vict
     requests = details.get("all_requests", details.get("active_requests", details.get("top_queries", [])))
     long_finding = next((item for item in report.findings if item.title == "LONG_RUNNING_SQL"), None)
     threshold = long_finding.evidence.get("threshold_seconds") if long_finding else None
-    graph = details.get("blocking_graph", {})
+    graph = blocking_view(details)
     blocked_ids: set[str] = set()
     if isinstance(graph, dict) and isinstance(graph.get("children"), dict):
         blocked_ids = {str(child) for children in graph["children"].values()
@@ -1026,8 +1222,13 @@ def build_priority_candidates(report: DiagnosticReport, *, include_blocking_vict
                 {"wait_type": row.get("wait_type"), "wait_ms": row.get("wait_ms")})
             add(row, "WAITING_SQL", "已观测到请求等待，根因仍需复核。",
                 evidence_references=(wait_ref,))
+    shared_nodes = details.get("shared_blocking_graph", {}).get("nodes", {})
     ordered = sorted(selected.values(), key=lambda row: (
         -int(row["blocked_session_count"] or 0),
+        # Keep unresolved blocking observations ahead of any independent
+        # candidate that reuses the same session ID. Preserve both records.
+        not (row["category"] in {"ROOT_BLOCKER", "BLOCKED_VICTIM", "INTERMEDIATE_BLOCKER"}
+             and shared_nodes.get(row["session_key"], {}).get("identity_status") == "CONFLICT"),
         -int(row["transaction_age_seconds"] or 0)
         if type(row.get("transaction_age_seconds")) is int else 0,
         -float(row["running_seconds"] or 0)
@@ -1072,8 +1273,9 @@ def build_performance_triage(report: DiagnosticReport) -> dict[str, Any]:
                 ("trx_id", "transaction_id")) if candidate.get(source) is not None}
         elif report.instance.db_type.value == "postgresql":
             identity = {"pid": candidate.get("session_id")}
-            if candidate.get("login_time") is not None:
-                identity["backend_start"] = candidate["login_time"]
+            source = candidate.get("session_source", {})
+            identity.update({key: source[key] for key in ("backend_start", "datid", "datname")
+                             if source.get(key) is not None})
         elif report.instance.db_type.value == "sqlserver":
             identity = {"session_id": candidate.get("session_id")}
             if candidate.get("request_id") is not None:
@@ -1106,7 +1308,7 @@ def build_performance_triage(report: DiagnosticReport) -> dict[str, Any]:
     graph_source = ("active_requests" if db_type == "sqlserver" else
                     "active_sessions" if db_type == "oracle" else "blocking")
     graph_sample = samples.get(graph_source)
-    graph = details.get("blocking_graph", {})
+    graph = blocking_view(details)
     graph_complete = _blocking_evidence_complete(details, graph_sample, graph)
     unknown_reasons: list[str] = []
     if not graph_complete:

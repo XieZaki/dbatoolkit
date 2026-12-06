@@ -4,10 +4,9 @@ risk: READ_ONLY
 timeout_seconds: 10
 max_rows: 1000
 reviewed: true
-description: Reviewed bounded Oracle blocking monitoring query.
+description: Reviewed bounded Oracle local lock evidence for observed blocking sessions.
 feature: slow
 version_families:
-- 11gr2
 - 12c
 - 18c
 - 19c

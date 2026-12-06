@@ -5548,3 +5548,387 @@ Preflight 账号结论 NON_PRIVILEGED。建立一个普通空闲探针连接，�
 本地受控归档逻辑路径为 `V0.9.1/P5/manifest.json`，SHA-256 为 `b120a59f0b0c3bc03424219d666a91dbeb05daee6203ebe18561631720060731`。367 个证据文件、9,466,706 字节，逐文件复核原件和副本。清单内含本次离线日志、候选文件摘要以及选定的历史原件。只有源文件明确提供时才记录采集时间，文件修改时间另列。访问限当前用户、SYSTEM 和本地管理员。归档与工作区位于同一卷。
 
 归档位置、字段及迁移后的校验方法统一见[验收证据归档指南](../EVIDENCE_ARCHIVE.md)。
+
+## 159. PORTABLE-UPDATE-001 / OFFLINE-RUNTIME-001 — Windows x64 P5 RC3 本地候选 — 2026-11-25
+
+§§44–45 的打包、驱动与升级机制及 §§59–60 的历史发布按各自构建保留。此次使用 622cc199468f957fec8da9f12c3aaf251fbe101c 加工作区内三处修订（升级批处理、驱动 ZIP 写入器、独立中文手册）。build-context.json 保存输入修订与依赖锁哈希。Windows 10.0.26200、PowerShell 7.6.9、构建 Python 3.12.14，目标为哈希固定的 CPython 3.13.17 x64，使用本地 wheelhouse 离线构建。产物位于 dist/release-0.9.1-p5-rc3；实际名称、大小、SHA-256、驱动版本和已知限制见[独立发布说明](../RELEASE_NOTES_0.9.1_P5_RC3.md)。正式三项 SHA256SUMS 和包内完整性验证通过。
+
+开发机上解压 Full 后从带中文和空格的路径启动，四库 driver check 为 READY，空 Inventory 校验 120 个 SQL 脚本。限制 PATH 为 System32 的独立 smoke 通过。SQL Server 使用本机系统 ODBC，Oracle 默认 Thin。基于 §45 可核验的原始 0.9.0 r4 Full，以独立安装目录运行真实 0.9.0 → 0.9.1 升级。旧版入口采用正式 PowerShell 引导脚本。升级后 Registry 正常，手动回退至 0.9.0。合成数据及自定义 MySQL 驱动状态等七个文件哈希在升级和回退后完全一致。对启动失败后自动回滚、损坏包、进程占用及用户数据保护采用现有 Windows 故障夹具验证。未访问真实凭据或数据库。未做整机注册表差异采集。
+
+构建及升级过程中发现两项发行缺陷。历史 r4 MySQL 驱动 ZIP 含 285 个缓存成员；本轮驱动 ZIP 写入时排除字节码缓存。旧批处理为带尾反斜线的根目录加引号，Windows PowerShell 5.1 接收到非法路径；RC2 的默认参数也在该入口解析失败。RC3 显式传入以点结尾的目录，实际触达空 updates 目录安全拒绝门禁。RC1/RC2 与历史发行资产保留原件。
+
+RC3 Full/Update 外层检查 5513/1375 个成员，递归 ZIP 条目访问 8747/4644 次。检查禁入路径、空配置、用户数据目录、包内文本密钥及 Token 特征、第一方代码和文档凭据规则、手册一致性；无未解释命中。cryptography SSH 序列化代码中的格式标识与锁定 wheel 对应文件逐字节一致。二进制按构建输入及包摘要验证。13 个排除的历史文件未入包。ISOLATED_OFFLINE_TEST：升级与驱动定向 41 passed，全仓 2422 passed、0 failed、2 skipped、1 deselected。Ruff、strict MyPy（89 文件）、索引 Secret Scanner 与 diff --check 通过。
+
+受控清单为 V0.9.1/Release/PORTABLE-UPDATE-001/20261125-rc3/manifest.json，SHA-256 为 4e1a1a796678738af65f8664984254deee2ede75e3d2a90091d5757dc1595b72；21 份、41,525 字节已核验。按[归档指南](../EVIDENCE_ARCHIVE.md)定位。无系统 Python、物理断网与该独立主机的正式跨版本验收为 NOT_EXECUTED。两个发布任务保留 E2E_PENDING，P5 已关闭。未发布远程资产。
+
+## 160. PORTABLE-UPDATE-001 / OFFLINE-RUNTIME-001 — RC4 诊断证据修正及候选构建 — 2026-11-26
+
+用户授权行内修正并保留 Phase 5 的限定关闭决定。BUG-RC4-MYSQL-WAIT-FALSE-ZERO-001 按等待来源与语句关联判断数值，分别覆盖真实非零、完整观察下的零、部分观察、权限拒绝、截断、失败和 consumer 关闭。SQL Registry 保留原有等待事件，另用原生 nesting type 和 ID 标明直接语句关联。无法确认 instrument 覆盖时保留未知。BUG-RC4-PG-WORKBENCH-SOURCES-001 对活动/I/O 使用 active_sessions，事务信号结合 transactions 和有效事务身份，阻塞沿用 blocking。PROBE 不增加权限或数据库设置。SQL Server 的请求级资源列与截断处理保留。
+
+**§78 追加勘误。** MySQL 现代 performance_schema.threads.PROCESSLIST_HOST 不包含客户端 TCP 源端口。旧版 INFORMATION_SCHEMA.PROCESSLIST.HOST 按来源保留原值。RC4 显示已校验的 host_ip，不从孤立主机名、空值或无端口的 IPv6 推测端口。MySQL 8.0.28 和 8.4.11 有 CPU_TIME，核对两版均在语句结束路径写入；当前未结束语句不接此计数。Oracle 查询仍使用既有 V$SESSION，新增 PORT 和 PROCESS，另展示 MODULE、ACTION、OSUSER。Oracle 11gR2、12.1、12.2 和现代文档均定义这两个列，12.2 SE2 不需要付费诊断来源。新列的实机验证为 NOT_EXECUTED。Oracle STATE 控制当前等待，LAST_CALL_ET 仅为活动调用估计。子游标累计放详情。
+
+**ISOLATED_OFFLINE_TEST。** Windows 主机离线全量 2436 passed、2 skipped、1 deselected。Ruff、Strict MyPy（82 个 dba 文件）、Registry（120 脚本）、索引 Secret Scanner 与 git diff --check 通过。以 §§148、151、154、156 原始 JSON 重放四份 HTML，原件和采集时间保留。MySQL §151 的 I/O 显示未知并说明 consumer 关闭；PG §156 显示适用范围内真实 0，Oracle 回放以历史 WAITING 采样展示，其他状态及新字段用合成回归核对。
+
+Build ID p5-rc4-20261126 于 2026-11-26 从 622cc199468f957fec8da9f12c3aaf251fbe101c 加工作区修订构建，Full 和 Update 各 335 个产品/Registry 源文件逐文件核对。发布物在 dist/release-0.9.1-p5-rc4-final，摘要见[发布说明](../RELEASE_NOTES_0.9.1_P5_RC4.md)。ZIP 外层成员 5513/1375，递归条目 8747/4644，安全扫描无命中。已通过全新解压、双入口、驱动、内置依赖、可信 0.9.0 r4 至 RC4 更新、手工回退与七个合成数据标记核对。第一次隔离构建可列举驱动元数据目录但读不到分发元数据，采用既有 Windows 主机方式在新目录重建成功。历史故障目录缺少可归因信息。可信 0.9.0 r4 全新解压能从 app/vendor 导入 PyYAML 6.0.3 并通过启动。
+
+受控清单 V0.9.1/Release/PORTABLE-UPDATE-001/20261126-rc4/manifest.json，SHA-256 为 aca84bdaf2474aae99aef81b01d811674431df28419fedf29d7cdec6ce2175c6。25 份、477153 字节逐文件校验，受保护 ACL，同盘副本。回放清单记录实际时点及各输入、输出 SHA-256。独立无系统 Python、物理断网及该环境真实升级仍 NOT_EXECUTED。
+
+## 161. BUG-RC5-MYSQL-STREAM-DISCARD-001 / PORTABLE-UPDATE-001 — RC5 清理与报告配对 — 2026-11-26
+
+现场原件 reports/mysql84_slow_20261126_190840.html（SHA-256 097a445775489dbbd8998d86c9415f4d151b2275ffbd85ab00ae43ecf113582c）与同秒审计记录表明 blocking 达到 2,000 行并截断，其他采集完成。报告标记部分完整。同次 JSON、CLI 退出码和服务端会话清理不可追溯。离线以实际 PyMySQL 1.1.3 对象复现结果在 socket 关闭后仍活动。RC5 使用发行版元数据和实际类型、对象归属检查，先隔离被放弃的已验证活动结果，再丢弃连接。正常 EOF 走公开关闭。不受支持的 streaming 路径在提交 SQL 前拒绝。未增加 Fetch、超时预算、权限、KILL 或第三方改动。
+
+Slow 由同次对象生成 HTML 与 UTF-8 原子 JSON，显式 JSON 路径优先。保留结构化 stdout 和 quiet；JSON 失败返回非零且不重采集，保留已完成 HTML。其他诊断的显式输出模式沿用原路径。四库合成离线示例验证 HTML 与 JSON 的实例、采集起点、摘要与凭据别名脱敏。
+
+ISOLATED_OFFLINE_TEST：Windows 全仓 2447 passed、2 skipped、1 deselected，比 §160 增加 11 项真实驱动对象注入测试。四库定向 336 passed。Ruff、Strict MyPy、Registry 120 项、Secret Scanner 与 diff --check 通过。Full / Update 的 335 个产品、Registry 文件逐项与构建工作区匹配，内置 PyMySQL 1.1.3 对应连接和游标文件与测试安装字节一致。递归包内容安全扫描无命中。构建基于 HEAD 622cc199468f957fec8da9f12c3aaf251fbe101c 加未提交修订，Build ID p5-rc5-20261126。产物和摘要见[发布说明](../RELEASE_NOTES_0.9.1_P5_RC5.md)。RC4 两个 ZIP 摘要与 §160 一致。
+
+开发机全新启动、包内依赖与四库驱动通过。可信 0.9.0 r4 到 RC5 的跨版本升级和回退通过。独立使用 RC4 Full 到 RC5 的同版本候选升级并回退通过，标记与驱动状态相符。真实数据库 E2E、无系统 Python、物理断网以及该主机正式跨版本门禁为 NOT_EXECUTED。P5 沿用 §157 已关闭范围。
+
+受控清单 V0.9.1/Release/PORTABLE-UPDATE-001/20261126-rc5/manifest.json，SHA-256 为 88a5bdbcc8d9511c1b15ea7e166dff1776e32d95631893833fef255063be1c28。共 38 份、485381 字节，复制前后逐文件校验及受控 ACL 通过。归档为同盘副本。
+
+## 162. RC6-BLOCKING-DIAGNOSTICS-001 / RC6-P0-02 — MySQL 阻塞整改 — 2026-11-26
+
+从 §161 的 RC5 工作区增量实施，HEAD 622cc199468f957fec8da9f12c3aaf251fbe101c。P0-01 原始四库样本见 RC6/RC6-BLOCKING-DIAGNOSTICS-001/20261126-p0-01。MySQL 8.x 以 ENGINE 与 ENGINE_LOCK_ID 关联双方锁，保留各锁对象、索引、分区、类型、模式和状态，省略 LOCK_DATA。MySQL 5.7 使用 REQUESTING_TRX_ID/BLOCKING_TRX_ID 和 legacy 资源列，独立 route 未改。事务校验连接、线程、事务号及可见起点。直接父节点及会话数去重，逐锁证据独立保留。截断时标候选根，抑制终止参考。历史为已完成的连接级事件上下文，事务归属未证实。
+
+**ISOLATED_OFFLINE_TEST。** 全仓 2454 passed、2 skipped、1 deselected、0 failed，比 RC5 增 7。两项既有跳过不变，排除真实 system 用例。31 项专项复核包含 RC5 PyMySQL 1.1.3 析构回归。Ruff、Strict MyPy、Registry 120 项和 git diff --check 通过。离线覆盖多父、多锁去重、2000 行截断、对象不可得、权限失败、连接复用、历史身份和版本投影。
+
+**WINDOWS_LOCAL_REAL_E2E。** 正式预检通过后仅使用已核验 mysql84 / MySQL 8.4.11 Docker 实例。独立实验室工作连接通过两个短时 SELECT FOR UPDATE 锁定同一 Sakila 样例行，Toolkit 使用既有非高权限监控账号。未修改数据库参数、对象、权限或 consumer。第二次同次 JSON/HTML 样本开始于 2026-11-26T15:29:42.129805+00:00，323 为 Sleep 根，324 等待。根事务年龄 2 秒，InnoDB 等待 2151 ms，资源 sakila.language / PRIMARY / RECORD，等待模式 X,REC_NOT_GAP，双方锁状态 WAITING/GRANTED。Performance Schema waits consumer 关闭，报告整体 PARTIAL，InnoDB 阻塞证据仍可用。历史 consumer 取得 4 条会话事件并核对连接、线程、事件身份，未归因成持锁 SQL。原始 JSON 重渲染 HTML 验证上述核心字段、时长和历史限定，两次都确认测试线程、事务、锁为零。MySQL 5.7 实机 NOT_EXECUTED。
+
+P0-02 受控清单 V0.9.1/RC6/RC6-BLOCKING-DIAGNOSTICS-001/20261126-p0-02/manifest.json，SHA-256 2217d9e1fcb91777434f8242c4f06ee5b04ccee106aa6cb896b0135fdcbd73c0，20 文件共 528769 字节，受保护 ACL，复制前后逐文件验证。source-context.json 包含产品修改及验收夹具摘要。原始 RC5 Full/Update 摘要与 §161 一致。
+
+最终展示复核补录：关系视图中的截断根节点也统一标为候选根。修改后 147 项定向及全仓 2454 passed、2 skipped、1 deselected 再通过。以现有 8.4.11 原始 JSON 在最终工作区重新渲染，核验核心锁、时长、历史归属限定及凭据别名脱敏。采集和分析源文件在实机之后未变动。补充清单 V0.9.1/RC6/RC6-BLOCKING-DIAGNOSTICS-001/20261126-p0-02-final/manifest.json，SHA-256 cfc898337ca39919c11ba30026f3bed04ba879c3513ba847f743dd5bf290e338，3 份共 106751 字节。原同次实机 JSON/HTML 保留。
+
+## 163. RC6-BLOCKING-DIAGNOSTICS-001 / RC6-P0-03 — PostgreSQL 阻塞整改 — 2026-11-27
+
+基于 HEAD `622cc199468f957fec8da9f12c3aaf251fbe101c` 及现有工作区增量。原生边保留返回序号、重复、PID 0、采样时间与双方身份。统计按唯一 PID 计算。按观察到的 PID 绑定有界 `pg_locks` 查询。持锁阻塞需要同一原生资源和已授予冲突锁，队列阻挡需要同资源冲突请求和可佐证的等待次序。身份、时间、权限或采集不完整的情况保留未知。事务年龄按 PID、backend_start、xact_start 和可取得的数据库身份关联，ClientRead 独立于锁等待展示。
+
+PG13 查询不引用原生 waitstart，锁等待时长保持未知，缺少队列时间依据时保留未知关系。PG14–18 使用 waitstart，NULL 保留未知。跨数据库关系显示原生 OID，目录解析仅限当前数据库。顺序快照会受锁状态变化影响，采集截断时根标记为候选，人工处置仅供复核。查询与报告未修改 MySQL 或 Oracle 专有采集实现。
+
+**ISOLATED_OFFLINE_TEST**。16 项新增，167 项定向通过，包含 RC5 PyMySQL 1.1.3 清理与 P0-02 回归。全仓 2470 passed、0 failed、2 skipped、1 deselected。跳过项为 Windows 无 POSIX 权限位和当前令牌不能创建符号链接，取消选中为 system 实机用例。Ruff、Strict MyPy、122 条 Registry、Secret Scanner（含 P0-03 未跟踪文件补扫）及 git diff --check 通过。历史 RC5 JSON SHA-256 `6379d5c244b41fcd1c83f4c8b4a379cb1e0ff604e738f50112b50f04a259f962` 的导出邻接图保留 3082 条边，根 556 重算直接 1、间接 78、总 79。原件未归档原生序号及重复，新增离线夹具另行验证。模拟 JSON、HTML、CLI 的硬锁、原生资源、时间和 ClientRead 已核对。
+
+**WINDOWS_LOCAL_REAL_E2E，仅预检**。PowerShell Desktop 和项目虚拟环境通过 Docker 及目标门禁，`pg16` 正式预检为 READY，16.15，监控账号 NON_PRIVILEGED。2026-11-27T11:36:05.918271Z，独立实验室负载配置在权限核验时识别为特权角色，门禁终止。两组负载未建立锁和测试事务，实机 `transactionid`、`relation`、ClientRead、同次报告及独立清理观察均为 NOT_EXECUTED。PG13、实机软阻塞、预备事务和并行重复 PID 仍未验证。恢复需已授权的非特权 `pagila` 负载角色，具备目标夹具所需权限，无需调整监控权限或数据库设置。
+
+受控清单 `V0.9.1/RC6/RC6-BLOCKING-DIAGNOSTICS-001/P0-03/manifest.json`（[验收证据归档指南](../EVIDENCE_ARCHIVE.md)），SHA-256 `830627e64ffeb5da7db6bf128a2333bbaad73154d3e43855cd75fc7030147d6a`。18 份共 185699 字节，受限 ACL，逐文件校验通过。清单包括采集版本范围、脱敏预检、停止记录、离线三件套、Registry SQL 和代码文件摘要。同盘归档。RC5 Full/Update 原始 ZIP 摘要分别为 `2480cf3d5ca10a06d1eadaf34713b6caf49a806f85721c7369ad2d5bc2936540`、`42ef3e6e08f9aea52ed4b8ef3643433a36ba2f177de27d0ef5b8c49a32758f2a`，与历史一致。
+
+**客户端来源补充验收，ISOLATED_OFFLINE_TEST。** 复用 PostgreSQL 16.15 历史同次报告 `reports/pg16_slow_20261127_195527.json` 和 `reports/pg16_slow_20261127_195527.html`（采集开始 2026-11-27T11:55:25.447275Z）。原 JSON 的会话和事务行有源端口，根、根 Finding、人工身份及 HTML 根详情漏传。修复使用已采集字段补全根和已核验会话身份；中间阻塞者及等待者在会话详情和有身份依据的候选项中显示来源。JSON 保留原值，HTML 和 CLI 按 IPv4 或带方括号的 IPv6 显示数据库观测对端，区分主机名未解析和无 TCP 端口。以原生边的 PID、backend_start 和已有数据库身份校验归属，保留事务身份及 recheck_required。未变动 Registry、权限或数据库配置。
+
+新增七个用例，174 项定向通过；全仓 2477 passed、0 failed、2 skipped、1 deselected，跳过与排除原因同上。Ruff、Strict MyPy、Registry 122 条、Secret Scanner（含修改、新测试及回放补扫）、git diff --check 通过。离线回放从 3082 条原生边核对 80 个会话身份和最终五条候选；根身份在 JSON、Finding、人工处置、HTML 和 CLI 中一致，原始 JSON、HTML 的 SHA-256 已复核。受控补充清单 `V0.9.1/RC6/RC6-BLOCKING-DIAGNOSTICS-001/P0-03/20261127-client-source-824a3a54/manifest.json`，SHA-256 `7cf3ffa44ea524ebaaef45ef9aaae78580e805a254bd0a5231f14db381540966`，9 份共 13056502 字节，ACL 与逐文件校验通过。本次未连接数据库，历史样本回放属于离线证据，修复后 PG16.15 受控锁场景、同次报告与独立清理继续 NOT_EXECUTED。
+
+**审查整改，ISOLATED_OFFLINE_TEST。** PostgreSQL 阻塞及事务要求 PID、backend_start、datid 完整一致，事务再核对 xact_start。候选按已核验后端身份合并。完整原生关系及顺序保存在 JSON，阻塞页以单一主节点、多父引用和折叠附录浏览；根默认展开，每个父节点默认显示前三个直接子节点。Incident、HTML、CLI 的最长锁等待只使用身份和时间经过校验的原生记录，并按等待者与锁标识去重。阻塞图、可选锁与事务分别标注完整性。缺少 hostname 时按可见范围省略。锁对象在当前数据库或共享目录中解析，跨库优先说明数据库身份与原生 OID。单次目录读无法确定对象消失还是不可见。既有权限与采集预算保留。PG13 为兼容分支，无 waitstart；PG19 没有已验证路由。
+
+新增 22 个专项用例，213 项定向通过。最终全仓 2499 passed、0 failed、2 skipped、1 deselected，跳过及实机用例排除理由同前。首轮全仓发现一个旧分诊夹具缺少 datid，补充真实合约字段后，第二轮出现便携版升级测试的 Windows 进程状态不可核验，保持该测试断言并在同等隔离条件下整仓复验通过。Ruff、Strict MyPy、Registry 122 条、Secret Scanner（含 16 个候选输入及三件套补扫）与 git diff --check 通过。使用此前 16.15 的同次 JSON 离线重绘，根 PID 208 的直接、间接、总影响仍为 1/78/79，原生边 3082 条、主节点 80 个、有效等待 79 个，最长锁等待 8415 ms 在三件套一致。前述 RC5 样本根 PID 556 是独立基准。
+
+**WINDOWS_LOCAL_REAL_E2E，仅预检。** 2026-11-27T15:09:37.364430Z，已核验 Windows PowerShell Desktop、项目虚拟环境、单一 `pg16` test 资产。正式预检通过，PostgreSQL 16.15（160015），监控账号 NON_PRIVILEGED。独立负载配置仍被判定为特权角色，门禁在发出测试锁前停止。本轮 transactionid、relation、多父、waitstart、ClientRead、客户端来源、锁对象解析及同次报告和独立清理证明为 NOT_EXECUTED。恢复需可用的已授权非特权实验室负载身份。
+
+受控补充清单 `V0.9.1/RC6/RC6-BLOCKING-DIAGNOSTICS-001/P0-03/20261127-review-dag/manifest.json`，SHA-256 `2a7333ced477cce2d270b136ed4109990d17fac80405a9db450bb103a7f9e4be`。14 份共 20532641 字节，含候选源码摘要、离线与宿主机范围、历次异常测试日志、回放和脱敏预检。ACL 和逐文件哈希通过，同盘副本。
+
+**最终验收前置核查，WINDOWS_LOCAL_REAL_E2E 只读角色检查。** 2026-11-27T15:54:49.432151Z，在原生 Windows PowerShell Desktop、项目虚拟环境和既有非特权 `dba_monitor` 下核验同一 `pg16`（160015）。`pg_roles` 未发现 `dba_rc6_load`，现有负载配置指向另一角色。该角色的直接属性 `rolsuper`、`rolcreaterole`、`rolcreatedb`、`rolreplication` 均为真，任一即可触发 Python 门禁；另有 `rolbypassrls`，但不属于当前四项门禁。其 `rolinherit` 为真，`pg_auth_members` 未观察到直接或传递成员边，门禁原因可归于直接属性。
+
+现有验证器将行锁、表锁、多父及 OID 校验硬编码到 `pagila.public.actor`，表级 `ACCESS EXCLUSIVE` 需要表级授权，超出本轮专用 Schema 范围。停止于前置核查。管理员审批建议使用专用 Schema 和预置单行测试表，以独立普通登录获得目标库 `CONNECT`、专用 Schema `USAGE`、单张表 `SELECT` 和表级 `UPDATE`，并验证角色成员关系和有效权限。夹具改为专用对象后再运行。原监控身份、安全门禁及授权未变动。本轮未启动锁场景，原生场景证据、同次 JSON/HTML、对象清理及独立清理证明均为 NOT_EXECUTED。
+
+受控清单 `V0.9.1/RC6/RC6-BLOCKING-DIAGNOSTICS-001/P0-03/20261127-role-audit-4d6b/manifest.json`，SHA-256 `cf628750c88d27e81821a63990f47f418085952ad1731fcc422d17f9b14b6248`。5 份共 23811 字节，ACL 与逐文件 SHA-256 核验通过，同盘副本。
+
+**2026-11-28 最终实机验收，WINDOWS_LOCAL_REAL_E2E。** 用户批准使用两个既有身份及原 Pagila 夹具。本轮只改验收入口与验证器。由原生 Windows PowerShell Desktop 和项目 `.venv` 执行，正式预检为 READY，版本为 PostgreSQL 16.15（160015）。分别核验 `current_user`、当前数据库、版本、连接目标和服务器启动身份。Toolkit 的既有凭据存储只提供只读非特权 `dba_monitor`，其连接数据库为 `postgres`。已授权的既有超级用户只在 `pagila` 建立有界锁负载，使用用户确认的原本地实验室配置，通过静态读取器在建连回调中使用独立密码。未创建角色、修改权限或数据库配置。
+
+最终同次采集于 2026-11-27T16:24:32.135254Z 至 16:24:35.485977Z（北京时间 11 月 28 日 00:24）。在 `pagila.public.actor` 上，transactionid 的持有者 924、等待者 925，`ExclusiveLock → ShareLock`，1420 ms；relation 的持有者 927、等待者 928，`AccessExclusiveLock → AccessShareLock`，1435 ms；多父的持有者 930、931 和等待者 932，两个 `AccessShareLock → AccessExclusiveLock` 关系，1465 ms。每个根的直接、间接、总影响均为 1/0/1，整个多父场景只有一个受阻会话。独立监控证据与同次 JSON、HTML、CLI 核对 PID、backend_start、事务起点、IP、端口、数据库、用户和 APP，验证 ClientRead、锁身份、模式、授予状态、waitstart 和持续时间。relation 的表身份通过夹具 OID、原生锁 OID 和数据库身份核对，产品报告显示跨库 OID 保留的预期状态。
+
+独立 `dba_monitor` 逐场景核对测试连接、活动请求、未结束事务、锁残留和前后预备事务均为 0，回滚错误为 0。首轮 transactionid 已通过；relation 的原生观测 JSON 将 OID 表示为字符串，触发验证器严格比较失败，两组都确认清理。保留首轮失败记录，将观测投影转换为整数后全量复验，三组均通过。未覆盖新的 PG13/19 场景或同库目录解析。
+
+本轮定向 199 项通过，含 RC6 PG/MySQL 及 PyMySQL 非缓冲清理。全仓 2499 passed、0 failed、2 skipped、1 deselected。Ruff、Strict MyPy、Registry 122 条、Secret Scanner（含实机文件和入口补扫）和 git diff --check 均通过。受控清单 `V0.9.1/RC6/RC6-BLOCKING-DIAGNOSTICS-001/P0-03/20261128-final-live-9b85/manifest.json`，SHA-256 `eb583baba8277916ec7f3a097061a51b920092ff7f96ae639de9126a710b3d1f`。49 份、1350109 字节，包含两轮原始证据、清理、工作区摘要和门禁日志，ACL 和逐文件 SHA-256 通过。同盘副本。
+
+
+## 164. RC6-BLOCKING-DIAGNOSTICS-001 / RC6-P0-04 — Oracle 阻塞诊断离线审计 — 2026-11-28
+
+**ISOLATED_OFFLINE_TEST。** [审计与整改方案](../design/rc6-p0-04-oracle-blocking-audit-20261128.md) 记录 Registry 到 JSON、HTML、CLI 和人工处置的数据链路。Oracle 基本阻塞关系有历史证据，原生锁明细、锁与事务关联、等待时长和多次采样身份存在缺口。11gR2 SQL 路由与 Thin 驱动实际可连接版本分别评估。12.2 SE2 设计保持普通动态性能视图，不引入付费诊断包。
+
+2026-11-28 11:49（UTC+08:00）归档审计证据。当前审计基准为 HEAD `622cc199468f957fec8da9f12c3aaf251fbe101c` 加既有工作区改动，源码与测试摘要见清单。§154 的 21 份限定 Oracle 26ai Free 文件和 P0-01 的两份 RC5 Oracle 报告逐文件大小和哈希相符。RC5 JSON 原生边 99 条，根 SID 177 的直接、间接和总影响为 99/0/99，原生锁明细未取得。§154 认可范围及缺口沿用原记录。
+
+定向测试在沙箱默认临时目录首轮 254 passed、1 failed，失败位于报告文件创建。用工作区内隔离目录复验，255 passed。Registry 校验 122 个脚本通过。未改动产品代码。Oracle 新阻塞验收、11gR2 和 12.2 SE2 实机均为 NOT_EXECUTED。等待人工审阅实施方案。
+
+受控清单 `V0.9.1/RC6/RC6-BLOCKING-DIAGNOSTICS-001/20261128-p0-04-audit-d2d06510/manifest.json`，SHA-256 `820f29db4d3c71f0ea8d74b44529ffd4270c3ab0a45a3fcf6fd20819a0b4c428`。3 份共 19587 字节，ACL、逐文件大小和 SHA-256 均已校验。同盘副本。
+
+## 165. RC6-BLOCKING-DIAGNOSTICS-001 / RC6-P0-04 — Oracle 阻塞诊断实施与限定实机验收 — 2026-11-28
+
+[四库阻塞诊断交付范围](../PROJECT_RULES.md#四库阻塞诊断交付范围) 为权威规范。§164 保留原审计与更详细方案。实施使用独立的 V$SESSION 基础边，另用可选 V$LOCK 核验同一实例、容器、会话与等待身份。TX/TM 仅解析可可靠归属的表，保留原生资源和解析状态。当前等待时长来自 WAITING 会话，保留微秒原值。根会话当前与上一条 SQL 使用已核验会话与子游标身份，既有限长与脱敏保留。已关联事务使用 START_DATE 与身份核验后的年龄。
+
+**WINDOWS_LOCAL_REAL_E2E，Oracle Free 26ai 23.26.3.0.0，FREE/1，FREEPDB1/3。** 原生 Windows PowerShell Desktop、项目虚拟环境、单一 oraclefree test 资产预检 READY。正式 CredentialResolver 及 Toolkit 均使用既有非特权 dba_monitor。Docker 内现有 SYS 仅对预置独立夹具持锁，未创建账号、授权、修改业务数据或终止会话。
+
+- TX 正式采集始于 2026-11-28T04:31:58.392211+00:00。根 SID 218/SERIAL# 49882，两个等待者 SID 205/39，直接/间接/总影响 2/0/2。原生 TX 资源 589857/1966，持有/请求 6/6。等待 544.675/548.974 ms。根当前为客户端等待，验证已关联未结束事务年龄及根上一条 SQL。监控目录无法确认表名，保留对象 ID 79485 和原生锁资源。
+- TM 首轮有等待边与 312.130 ms，原生观察未取得请求锁行，可选查询没有配对。独立清理通过。保留首轮验证未通过及部分证据。TM 单场复核正式采集始于 2026-11-28T04:33:28.238233+00:00。根 218/54778，等待者 51/65474，影响 1/0/1，原生 TM 79485/0，持有 6、请求 2，等待 274.244 ms。只读独立观测核对双方模式及资源。保留可见锁与目录表名缺失的区别。
+- 两组通过样本均验证同次 JSON、HTML、CLI。两轮逐场独立核验连接、事务和锁残留均为零。负载等待者按预设等待上限返回，持有者自然 ROLLBACK 并退出。最终 HTML 对本地会话原生 PORT=0 省略源端口字段，用两份通过实机 JSON 重绘并核对，原始报告保持原样。
+- 12.2 SE2、11gR2、RAC 和跨容器实机 NOT_EXECUTED。11gR2 保留基础 Registry 路由。监控账号未取到表名情况下的降级已实机覆盖，解析成功路径有离线夹具证据。发布范围仅限本节列明场景。
+
+**ISOLATED_OFFLINE_TEST / Windows 宿主机离线。** Oracle、RC6 MySQL、PostgreSQL、PyMySQL 清理及报告相关定向 323 passed。全仓 2504 passed、0 failed、2 skipped、1 deselected。跳过分别为 Windows 下无 POSIX 权限位和测试进程无法创建符号链接，system 实机测试显式排除。沙箱首轮 2480 passed、24 failed，凭据 ACL 和 PowerShell 授权受隔离影响。宿主机并发复验一次出现 MySQL CLI 日志错误，串行复验通过。Ruff、Strict MyPy（83 源文件）、Registry（122 脚本）、Secret Scanner（Git 索引和 54 份工作区/证据补扫）与 git diff --check 通过。
+
+受控清单 `V0.9.1/RC6/RC6-BLOCKING-DIAGNOSTICS-001/20261128-p0-04-delivery-6f98/manifest.json`，SHA-256 `edeb253bc1e296794a5abe2eff9ec3b619e4374fd2ece7e9ef6b27f2051b762d`。50 份共 733460 字节，ACL、逐文件大小与 SHA-256 通过。同盘副本。清单记录本次最终工作区源码与测试哈希，实机原件按各次实际采集时间记录。P0-05、P0-06、P0-07 待单独指示。
+
+
+## 166. RC6-BLOCKING-DIAGNOSTICS-001 / RC6-P0-05 — 四库共享阻塞关系模型离线验收 — 2026-11-28
+
+**ISOLATED_OFFLINE_TEST。** [模型设计](../design/rc6-p0-05-shared-blocking-model.md) 定义采样、实例和原生会话身份，BLOCKER → BLOCKED 关系，分离关系与原生资源记录，按唯一可达会话计算直接、间接和总影响。模型保留完整、部分、失败、未知四类采集状态。迭代算法区分实际环和受环影响的下游。候选根与原生未解析上游保留不确定性。
+
+四库 Slow 由既有 Registry、Adapter、Collector 供给，增加 `details.shared_blocking_graph` 并保留原生和旧 JSON 字段。PostgreSQL 保留多父、并行重复和 PID 0，MySQL 保留同一关系的不同锁资源，Oracle 保留跨实例键和全部直接父节点，SQL Server 保留请求身份和特殊负数阻塞者。已确认的生命周期冲突隔离，同时保留原生观测。既有 HTML 和 Incident 影响力使用共享计数。
+
+四库脱敏/合成 JSON 与实际 HTML 渲染计数一致。历史脱敏 PostgreSQL PID 556 夹具在共享模型中保留 3082 条原生边，直接/间接/总影响 1/78/79，缺少会话细节时仍是候选根。SQL Server 原固定拓扑维持根下游 99 和中间阻塞者下游 98。新增 19 项用例。中间复验发现分诊中复用 PID 的独立候选排序及既有 SQL Server TOP 角色列回归，保留原有断言并修复。
+
+最终定向 389 passed。Windows 宿主机全仓离线 2523 passed、0 failed、2 skipped、1 deselected。跳过为 Windows 上无 POSIX 权限位及测试进程无法创建符号链接，按门禁显式排除 system 实机测试。Ruff、Strict MyPy（84 个源文件）、Registry（122 个脚本）、索引 Secret Scanner、工作区与合成报告补扫及 git diff --check 通过。新实机 E2E 为 NOT_EXECUTED，未替代 §§162–165 的既有证据。未修改采集 SQL、权限或布局。
+
+受控清单 `V0.9.1/RC6/RC6-BLOCKING-DIAGNOSTICS-001/20261128-p0-05-offline-6f98/manifest.json`，SHA-256 `e5d957d9a0e0515bfd9bfa866cd00f8a7b14b70031657f8eca3b5cf979c19f8b`。22 份共 478822 字节，ACL 和逐文件大小及 SHA-256 已核验。同盘副本。清单记录最终工作区和验收用例摘要。等待人工审阅，未开始 P0-06、P0-07。
+
+
+## 167. RC6-BLOCKING-DIAGNOSTICS-001 / RC6-P0-05-FIX — 独立审查缺陷离线整改 — 2026-11-28
+
+对照 [共享阻塞模型设计](../design/rc6-p0-05-shared-blocking-model.md) 和 §166 独立审查。原审查受控清单位于 `V0.9.1/RC6/RC6-BLOCKING-DIAGNOSTICS-001/20261128-p0-05-independent-review-9b71/manifest.json`，保留其 FAIL 结论。下列结果等待新一轮独立复审。
+
+- **P0-1 PostgreSQL 身份优先级。** `dba/postgresql_blocking.py`、`dba/postgresql_slow.py` 和 `dba/blocking.py` 先比较两边可见的身份字段，再检查必需字段是否齐全。PID 8 的 datid 缺失且 backend_start 冲突标记 IDENTITY_CONFLICT。相反的缺失/冲突组合也得到同样结果。原生边保留，不借用新会话的 SQL、事务或来源。
+- **P0-2 共享拓扑。** 四库 Slow 分析器及 `dba/incident.py`、`dba/presentation.py`、`dba/reporting/presenters.py` 读取共享拓扑和影响量。JSON 兼容字段从共享结果投影。对同一 PostgreSQL 冲突反例，JSON、HTML、CLI 和 Incident 均没有可信根或影响数。无共享图字段的历史报告保留旧回放路径。
+- **P0-3 MySQL 原生身份。** `dba/mysql_slow.py` 比较阻塞边与活动会话的 THREAD_ID、可见事务号及独立验证的事务证据。连接号相同、线程号缺失且事务 401 与 999 冲突时，禁止绑定。事务一致但线程证据不足时标记 IDENTITY_INCOMPLETE。5.7 legacy 和 8.x 的原生投影不变。多条资源记录保留来源，未核验记录不计入可信关系。Sleep 事务及 consumer 降级回归通过。
+- **P1-1 人工处置资格。** `dba/slow.py`、其他三库分析器及 `dba/incident.py` 用共享图检查核心完整性和根身份，再应用引擎自身的会话和事务条件。58 阻塞 56 而 56 身份缺失时保留候选及只读复核，抑制终止参考。核心已核验且只有可选锁查询失败时，基础结果独立可用。
+- **P1-2 资产溯源。** `dba/blocking.py` 及四库 Slow 入口核对 `CollectorResult.database_id`。同编号但不同资产的核心样本隔离并记为 CollectorAssetMismatch。外来可选锁证据单独隔离，不改变独立可用的同资产核心图。
+
+**ISOLATED_OFFLINE_TEST。** `tests/test_rc6_shared_blocking_fix.py` 首批 17 项在修复前 9 failed、8 passed，交付时共 22 项。覆盖身份冲突优先、四渠道一致、两代 MySQL、缺失/截断/可选权限失败的处置门禁、核心及可选资产隔离和历史回放。定向 499 passed。全仓 2545 passed、0 failed、2 skipped、1 deselected，较 §166 增加 22 项。Windows 无 POSIX 权限位和当前进程不能创建符号链接各跳过 1 项。按离线门禁排除 system 实机项。Ruff、Strict MyPy（84 个源文件）、Registry（122 个脚本）、索引 Secret Scanner 和工作区补扫、git diff --check 通过。
+
+**P2 延后。** 现有 SQL Server 兼容图和共享图各做一次影响计算。合成链 1,000 / 2,500 / 5,000 条边，三次重复的旧图中位数为 0.048 / 0.293 / 1.195 秒，共享图中位数为 0.065 / 0.372 / 1.570 秒。两段中位数之和约 0.113 / 0.665 / 2.765 秒。这是离线计算成本，缺少真实诊断总耗时或生产瓶颈证据。保留 Backlog 跟踪。
+
+**真实数据库 E2E 为 NOT_EXECUTED。** §§162–165 的 MySQL 8.4.11、PostgreSQL 16.15、Oracle Free 26ai 等历史范围及 SQL Server 既有证据不变。MySQL 5.7 本轮仅离线。未修改 Registry SQL、权限、采集预算或发布物，未启动 P0-06。
+
+2026-11-28T19:57:46+08:00 归档。代码基准为 main HEAD `622cc199468f957fec8da9f12c3aaf251fbe101c` 加工作区文件，清单记录 449 份源码、SQL、测试及项目测试配置文件的摘要。受控清单位于 `V0.9.1/RC6/RC6-BLOCKING-DIAGNOSTICS-001/20261128-p0-05-fix-42b7/manifest.json`，SHA-256 `30631be583fbd4a0f32126cff49515e39f055cc1179a5360846d68dd674a4188`。12 份共 23059 字节，ACL、逐文件大小及 SHA-256 校验通过。同盘留存。
+
+
+## 168. RC6-BLOCKING-DIAGNOSTICS-001 / RC6-P0-05-FIX2 — 共享阻塞消费者与归因完整性整改 — 2026-11-28
+
+基线为 §167 和二轮独立审查 FAIL。二轮审查归档为 `V0.9.1/RC6/RC6-BLOCKING-DIAGNOSTICS-001/20261128-p0-05-fix-review-d761/manifest.json`。本轮工作区 HEAD 为 main `622cc199468f957fec8da9f12c3aaf251fbe101c` 加清单中的源码与测试。11 份历史已存在的源码/测试文件改动和 1 份新增测试与上一轮 449 项工作区摘要核对。§167 和原独立审查证据保持原样。
+
+- **P0-A PostgreSQL。** `dba/reporting/presenters.py` 的新报告活跃会话阻塞者和角色来自共享关系。8→9 生命周期冲突时，PID 9 主表无确定阻塞者，角色为未知；原生记录仍可在 HTML 附录及 CLI 找到并标为 IDENTITY_CONFLICT。PID 0 预备事务和无共享图字段的历史 HTML 回放单独通过回归。
+- **P0-B SQL Server。** `dba/blocking.py`、`dba/slow.py` 核对请求起点与会话登录时间，明确冲突或无法核验时阻止来源回填。用共享关系引用的原生请求身份及两端生命周期投影已归因请求。SID 56 原请求开始 12:00:00、当前会话登录 12:00:03 时，原生阻塞者 58 保留，JSON 受阻请求为 0 且无 BLOCKING Finding，Incident 保留 WAITING_SQL，HTML 和 CLI 无确定阻塞者。旧请求的 HTML 来源卡、CLI 和 JSON 没有借用新会话用户、主机、程序或地址。额外覆盖缺少请求起点、同一 SID 多请求避免串位。涉及输出 `dba/incident.py`、`dba/presentation.py`、`dba/reporting/presenters.py`。
+- **P1-C 完整性。** 采集器全成功但等待者身份缺失时，`blocking_graph_complete=false`，共享图和 Incident 的 `blocking_evidence_completeness=PARTIAL`。Incident 保留全局采集完整度语义，确认为 0、候选为 1，候选影响仅覆盖已观察子图。人工命令继续抑制。正向链 58→56→57 的直接、间接、总影响在 JSON、HTML、CLI、Incident 一致为 1/1/2。
+
+**ISOLATED_OFFLINE_TEST。** 新增 `tests/test_rc6_shared_blocking_fix2.py` 的 6 项。既有正向夹具补齐 Registry 已有的会话登录及请求开始时间，原断言保留。最终扩展定向 645 passed；全仓 2551 passed、0 failed、2 skipped、1 deselected，较 §167 增 6 项。Windows 无 POSIX 权限位及当前令牌无法创建符号链接各跳过 1 项，system 实机显式排除。首轮全仓 6 failed，5 项为缺少新门禁所需生命周期字段的旧夹具，另 1 项为凭据库并发保存子进程在首次运行非零退出，最终全仓通过，首轮日志保留。Ruff、Strict MyPy（84 源文件）、Registry（122 脚本）、索引 Secret Scanner、12 文件工作区补扫和 git diff --check 通过。
+
+四库真实 E2E **NOT_EXECUTED**。保留 MySQL 8.4.11、PostgreSQL 16.15、Oracle Free 26ai 等历史实机证据的原范围。保持 SQL 和权限契约。SQL Server 顺序 DMV 仍有快照间变化限制，P2 双路径计算继续跟踪。等待第三轮独立审查，P0-06 暂停。
+
+2026-11-28T22:06:47+08:00 归档。受控清单 `V0.9.1/RC6/RC6-BLOCKING-DIAGNOSTICS-001/20261128-p0-05-fix2-c814/manifest.json`，SHA-256 `f517dd096ee4c22bf3e45c80b6fadfcd168987df7604b64db5cdfcae981dc006`。17 份共 29945 字节，目录及文件 ACL、逐件大小和 SHA-256 通过。清单包含 450 项代码、SQL、测试及配置摘要。同盘留存。
+
+
+## 169. RC6-BLOCKING-DIAGNOSTICS-001 / RC6-P0-05-FIX3 — 第三轮审查缺陷整改 — 2026-11-29
+
+以主分支 HEAD `622cc199468f957fec8da9f12c3aaf251fbe101c` 和 §168 的工作区清单为基线。第三轮审查反例沿用原探测源码、JSON 与最终渲染证据。前三轮审查及 §168 历史记录保留。以下为 [共享阻塞模型](../design/rc6-p0-05-shared-blocking-model.md) 的本轮整改。
+
+- **P0-1 SQL Server。** `dba/slow.py`、`dba/blocking.py` 在回填前核对请求、精确连接和会话的 SID 与登录生命周期。反向复用样本的旧用户名、旧 IP 和新端口不再拼接。冲突原生记录保留，排除可信归因。缺连接登录时间时不回填，时间和原生身份相符时仍通过。
+- **P0-2 MySQL。** `dba/mysql_slow.py` 核对 PROCESSLIST_ID 和 THREAD_ID。根优先使用已核验会话 SQL，只有唯一匹配的请求可补齐活动根。Sleep 根当前 SQL 为空，历史 SQL 单列。错线程或缺线程留在原生请求证据中并标待核验，报告消费者及分诊不会把它归给当前根或等待者。
+- **P0-3 Oracle。** `dba/oracle_slow.py` 独立核对基础边原生双方 SERIAL#、LOGON_TIME。任一缺失时原生边为 IDENTITY_INCOMPLETE，已观察子图为 PARTIAL，根为 ROOT_CANDIDATE。普通确认阻塞计数和人工终止参考均不由该边获得。按原 Registry 路由收集，可选锁记录无法补证原生身份。版本和许可契约保留。
+- **P1-1 SQL Server。** 共享图中的候选在兼容 JSON、HTML 阻塞树、CLI 及 Incident 保持候选语义。无已核验父边时等待者角色未核验。关联字段与观察范围分别显示。
+- **P1-2 PostgreSQL。** PID 0 从普通受阻会话和普通 BLOCKING Finding 中排除。JSON、HTML、CLI 和 Incident 使用共享 blocking_counts 的四项结果。原生观察、预备事务提示和其他未核验观察按条计数，已确认普通受阻会话按身份去重。纯 PID 0、混合与多条重复分别验证。
+
+**CODE_COMPLETE** 为 Backlog 状态。**OFFLINE_VERIFIED / ISOLATED_OFFLINE_TEST** 为本轮证据范围。新增 `tests/test_rc6_shared_blocking_fix3.py` 的 15 个用例，原 13 个首批用例在修复前 11 failed、2 passed，另新增 Oracle 双字段缺失和 MySQL 活动根正向补齐。原实现的反例以归档探测重放，JSON、HTML、CLI、Incident 归因检查通过。扩展定向 660 passed，比 §168 增 15 项。最终全仓共 2569 项，2566 passed、0 failed、2 skipped、1 deselected，比 §168 增 15 项。Windows 缺 POSIX 权限位与当前令牌无法创建符号链接各跳过 1 项，system 实机显式排除。中间全仓遇到既有凭据库并发保存子进程非零退出，原失败日志保留；测试未记录子进程异常类别。最终全仓、原用例单独复验及同合规 pytest 临时目录下 3 组合成复核均通过。独立探测第一次使用的目录在 ACL 初始化阶段被拒绝，沿用通过的 pytest 临时目录完成复核。未修改凭据实现、安全断言或既有权限。
+
+Ruff、Strict MyPy（84 源文件）、Registry（122 SQL 脚本）、索引 Secret Scanner、14 份改动源码与测试的工作区补扫及 git diff --check 通过。13 份既有源码与测试文件增量变更、1 个新增测试。正式文档同步 Acceptance、Backlog、Progress、项目现有 `docs/TODO.md` 和共享图设计。
+
+**LIVE_VERIFIED 无新增项目。** 四库真实 E2E **NOT_EXECUTED**，历史 MySQL、PostgreSQL、Oracle 及 SQL Server 限定实机证据保持原范围。保留顺序采样的时序限制和 P2 开销观察。P0-06 暂停，等待第四轮独立审查。
+
+2026-11-29T00:55:40+08:00 归档。受控清单 `V0.9.1/RC6/RC6-BLOCKING-DIAGNOSTICS-001/20261129-p0-05-fix3-b216/manifest.json`，SHA-256 `d1ef103e05192729fb2d05ad8de57deff661685f2541ebddff4e5cc6c7371458`。40 份共 975991 字节。核验目录及副本 ACL、逐件大小与 SHA-256。记录 451 份工作区源码、SQL、测试及配置摘要，归档包含本轮改动源码、测试及第三轮审查探测原件。同盘留存。
+
+
+## 170. RC6-BLOCKING-DIAGNOSTICS-001 / RC6-P0-05-FIX4 — 第四轮审查缺陷整改 — 2026-11-29
+
+基线为 HEAD `622cc199468f957fec8da9f12c3aaf251fbe101c` 和第四轮独立审查 FAIL。审查报告保留在 `reports/rc6-p0-05-fix3-independent-review.md`。本轮没有覆盖既有工作区，没有提交，没有启动 P0-06。以下为 [共享阻塞模型](../design/rc6-p0-05-shared-blocking-model.md) 的本轮整改。
+
+- **P0-1 SQL Server。** 请求带有 connection_id 时，必须有唯一连接记录，且请求起点、连接登录时间和会话登录时间属于同一代，才回填来源和端口。记录缺失为 IDENTITY_INCOMPLETE，不再退回旧 SID。登录时间缺失不拼接旧 IP 和新端口。原生边保留，图为 PARTIAL，根为 ROOT_CANDIDATE，Incident 不给出 KILL。同一代精确连接仍可关联。
+- **P0-2 MySQL。** 当前 SQL 只接受已核验会话，或同时匹配 PROCESSLIST_ID 与 THREAD_ID 的活动请求。错线程和缺线程文本进入未归属观察，不进入当前执行 SQL。Sleep 根状态保持 Sleep；匹配线程的请求文本标为历史 SQL。JSON、HTML、CLI 对当前 SQL 与历史 SQL 使用同一归属。
+- **P0-3 Oracle。** 原生边缺少 SERIAL# 或 LOGON_TIME 时，不把同 SID 会话或事务样本写进根身份、当前 SQL 或已确认事务。样本留在会话列表和独立观察。CLI 对缺失字段显示缺失。身份齐全的 `KILL SESSION '227,37872'` 仍然生成。12.2 SE2 与 26ai 路由未改。
+- **P1-1 SQL Server HTML。** 横幅、会话身份表和受害表跟随共享图。候选根显示候选，部分图等待者显示待核验，影响口径写明已观察子图。
+- **P1-2 PostgreSQL HTML。** PID 0 的分类是预备事务阻塞提示，不计入普通直接阻塞者个数。普通多父关系仍显示实际父节点数。无共享图的历史回放仍显示普通阻塞者。
+- **测试数量。** §169 的 2569 是 2523+22+6+15 再加 2 skipped 和 1 deselected 的累加。FIX3 全仓日志没有 nodeid。第四轮对当时工作区的新鲜收集是 2558，少 11 个 passed。`tests/` 没有被配置漏收的 FIX 文件；差额不能还原成 11 个具体用例名。FIX4 新增 16 个收集项后，新鲜收集为 2574。
+- **CP950。** `test_nested_pytest_failure_output_does_not_echo_driver_secret` 的子进程固定使用 UTF-8 输出，父进程按 UTF-8 解码，不用 `errors="replace"`，不增加 skip。秘密不回显断言保留。CP950 父环境和 `PYTHONUTF8=1` 均通过。
+- **凭据并发。** 未修改凭据实现。FIX3 日志中的子进程退出码 1 仍是原始证据。本轮又串行复跑 3 次，退出码均为 0，不能宣称该并发失败已经解决。
+
+**CODE_COMPLETE** 为 Backlog 状态。**OFFLINE_VERIFIED / ISOLATED_OFFLINE_TEST** 为本轮证据。**LIVE_VERIFIED 无新增。** 四库真实 E2E **NOT_EXECUTED**。
+
+全仓 `pytest -m "not system"`：2571 passed、0 failed、2 skipped、1 deselected，合计 2574。Ruff、Strict MyPy（84 源文件）、Registry（122 脚本）、索引 Secret Scanner、git diff --check 通过。
+
+本交付不是第五轮独立审查通过。P0-06 继续暂停。
+
+## 171. RC6-BLOCKING-DIAGNOSTICS-001 / RC6-P0-05-FIX5 — 第五轮审查缺陷整改 — 2026-11-29
+
+基线为 HEAD `622cc199468f957fec8da9f12c3aaf251fbe101c`。第五轮独立审查结论为 FAIL，报告在 `reports/rc6-p0-05-fix4-independent-review.md`。本轮只修 Oracle 候选根身份投影和 MySQL 历史 SQL 展示，没有提交，没有启动 P0-06。以下为 [共享阻塞模型](../design/rc6-p0-05-shared-blocking-model.md) 的 FIX5 约定。
+
+- **P0 Oracle。** `dba/incident.py` 第 750–754 行在 `oracle_unbound_blocker_keys` 中停止按 INST_ID+SID 回读会话样本。第 885–892 行的完整身份要求根对象自身具备 SERIAL# 和 LOGON_TIME。`dba/reporting/presenters.py` 第 2089–2092 行的 `pick()`、第 620–637 行的阻塞关系状态，以及第 2571–2574 行的根卡片，对未绑定候选根显示未采集，不继承其他会话的用户、主机、程序、状态或 SERIAL#。原生边保留为 IDENTITY_INCOMPLETE，共享图保持 PARTIAL，根保持 ROOT_CANDIDATE。Incident 恢复动作为空。同 SID 样本只留在标明“未用于补齐原生阻塞身份”的独立观察中。身份齐全时仍生成 `ALTER SYSTEM KILL SESSION '227,37872' IMMEDIATE`。
+- **P1 MySQL。** `dba/reporting/presenters.py` 第 2224–2231 行把已核验的 `last_sql` 显示在根卡片，标题为历史 SQL，不是当前执行语句。`dba/presentation.py` 第 1058–1061 行在 Sleep 且没有历史 SQL 时写明未采集。错线程 SQL 不进入根卡片。活动会话的 `current_sql` 留在当前 SQL。
+- **既有断言。** 全仓首次运行失败 `tests/test_rc6_shared_blocking_fix3.py::test_mysql_sleep_root_does_not_borrow_current_sql[101]`，类型为 AssertionError。原因是线程 101 的已核验历史 SQL 现在出现在根卡片。该断言已改为：匹配线程必须带“历史 SQL / 不是当前执行语句”标题；线程 999 和缺少 THREAD_ID 的文本仍不得出现在根卡片。首次日志保留，没有用它覆盖失败记录。
+- **Secret Scanner。** `scripts/check_repository_secrets.py` 在 Git index 之外，增加未跟踪的源码、测试和配置后缀扫描。未跟踪夹具中的测试口令改为已有占位符 `<TEST_ONLY>`。
+
+**CODE_COMPLETE** 为 Backlog 状态，等待第六轮独立审查。不得登记 VERIFIED。**OFFLINE_VERIFIED / ISOLATED_OFFLINE_TEST** 为本轮证据。**LIVE_VERIFIED 无新增。** 四库真实 E2E **NOT_EXECUTED**。
+
+全仓首次：2577 passed、1 failed、2 skipped、1 deselected，合计 2581。修正上述断言后重跑：2578 passed、0 failed、2 skipped、1 deselected，合计 2581。四库与共享阻塞专项 409 passed。FIX5 文件 6 个测试通过。Ruff、Strict MyPy（84 源文件）、Registry（4 个资产、122 个脚本）、扩展后的 Secret Scanner、`git diff --check` 通过。UTF-8 与 CP950（`utf8_mode=0`，首选编码 `cp950`）下的嵌套 pytest 均通过。
+
+2026-11-29 归档。受控清单 `V0.9.1/RC6/RC6-BLOCKING-DIAGNOSTICS-001/20261129-p0-05-fix5/manifest.json`，SHA-256 `ddb0426572f784605ed471f3866995123d72ebf628899fdda1c899ffb1a37238`。同盘留存。
+
+## 172. RC6-BLOCKING-DIAGNOSTICS-001 / RC6-P0-05-FIX6 — 第六轮审查缺陷整改 — 2026-11-29
+
+基线为 HEAD `622cc199468f957fec8da9f12c3aaf251fbe101c`。第六轮独立审查结论为 FAIL，报告在 `reports/rc6-p0-05-fix5-independent-review.md`。本轮只修 Oracle 事务归属和 MySQL 历史 SQL 来源，没有提交，没有启动 P0-06。以下为 [共享阻塞模型](../design/rc6-p0-05-shared-blocking-model.md) 的 FIX6 约定。
+
+- **P0 Oracle。** `dba/oracle_slow.py` 的 `_verified_oracle_transactions` 只发布 INST_ID、SID、SERIAL#、LOGON_TIME 完整且唯一匹配的事务。未绑定候选根不进入该结果。`dba/reporting/presenters.py` 的 `transaction_text()` 不再按 SID 取第一条事务；没有核验结果时显示“事务归属未核验”，不展示 XID、年龄或开始时间。全局事务表对未核验记录标记“已观察，关联身份未核验”。完整身份仍生成 `ALTER SYSTEM KILL SESSION '227,37872' IMMEDIATE`。
+- **P1 MySQL。** `bind_mysql_recent_history` 按 PROCESSLIST_ID 和 THREAD_ID 选择最大 EVENT_ID，写入根对象的 `last_sql`、来源、线程、事件和身份状态。HTML、CLI、JSON 和 Incident 读取这份结果。活动会话的 `current_sql` 不被历史记录覆盖。其他线程和缺失 THREAD_ID 不能补齐历史 SQL。
+- **首次失败。** 全仓第一次运行 2592 passed、1 failed、2 skipped、1 deselected，合计 2596。失败项是 `tests/test_rc6_mysql_blocking.py::test_history_is_context_and_identity_mismatch_does_not_copy_sql`，类型为 AssertionError。页面不再包含“语句历史 consumer 未启用”，因为展示层停止自行读取 `recent_statements`。随后由分析层写入该原因，并在渲染前调用绑定。首次日志保留为 `pytest-full.log`。重跑为 2593 passed、0 failed、2 skipped、1 deselected，合计 2596。
+- **专项。** FIX6 文件 15 个测试。此前专项运行里有两个断言失败：同 SID 多会话时没有根对象，以及根卡片标题改为新的历史 SQL 文案。修正断言后通过，没有放宽身份门禁。
+
+**CODE_COMPLETE** 为 Backlog 状态，等待第七轮独立审查。不得登记 VERIFIED。**OFFLINE_VERIFIED / ISOLATED_OFFLINE_TEST** 为本轮证据。**LIVE_VERIFIED 无新增。** 四库真实 E2E **NOT_EXECUTED**。
+
+Ruff、Strict MyPy（84 源文件）、Registry（4 个资产、122 个脚本）、Secret Scanner（Git index 与未跟踪源码、测试、配置）和 `git diff --check` 通过。UTF-8 与 CP950（`utf8_mode=0`，首选编码 `cp950`）下的嵌套 pytest 均通过。
+
+2026-11-29 归档。受控清单 `V0.9.1/RC6/RC6-BLOCKING-DIAGNOSTICS-001/20261129-p0-05-fix6/manifest.json`，SHA-256 `0a794c5403fe8736e9d27a119580f7eb01a7dfdeea7483d8ebb5ff83dc2660cc`。同盘留存。
+
+2026-11-29 归档。受控清单 `V0.9.1/RC6/RC6-BLOCKING-DIAGNOSTICS-001/20261129-p0-05-fix4/manifest.json`，SHA-256 `79b4eafc6d16405595e6c60843ed112be5f615f1ef7307dba75f98d12585ef96`。同盘留存。
+
+## 173. RC6-BLOCKING-DIAGNOSTICS-001 / RC6-P0-05-FIX7 — 第七轮审查缺陷整改 — 2026-11-29
+
+基线为 HEAD `622cc199468f957fec8da9f12c3aaf251fbe101c`。第七轮独立审查结论为 FAIL，报告在 `reports/rc6-p0-05-fix6-independent-review.md`。本轮只修 MySQL 历史 SQL 的生产调用链和重复 EVENT_ID。没有修改 Oracle 产品逻辑，没有提交，没有连接真实数据库，没有启动 P0-06。以下为 [共享阻塞模型](../design/rc6-p0-05-shared-blocking-model.md) 的 FIX7 约定。
+
+- **生产调用链。** Slow CLI 在采集 `recent_statements` 之后调用 `build_slow_phase_report`，再调用 `publish_mysql_recent_history`，然后才生成优先级、Incident、JSON、HTML 和 CLI。阶段报告函数在结果里带有该 CollectorResult 时同样发布。`diagnose_slow` 使用同一个辅助函数。消费者读取根对象上的同一份 `last_sql`。
+- **身份与歧义。** 必须同时匹配 PROCESSLIST_ID 和 THREAD_ID，并取最大 EVENT_ID。该事件编号对应多条不同 SQL 时标记 `AMBIGUOUS_EVENT_ID`，`last_sql` 为空，不按 SQL 文本或列表顺序任选。发布副本不保留这两段 SQL 文本。历史 SQL 标明为上一条记录，不是当前执行语句，也不是已证实的持锁语句。`current_sql` 保持当前语句。
+- **首次失败。** 全仓第一次运行 2605 passed、1 failed、2 skipped、1 deselected，合计 2609。失败项是 `tests/test_sqlite_credentials.py::test_product_concurrent_saves`，AssertionError `assert 1 == 0`：一个并发子进程退出码不是 0。该失败与历史 SQL 改动无关。单项重跑通过。首次日志保留为 `pytest-full.log`。重跑为 2606 passed、0 failed、2 skipped、1 deselected，合计 2609。
+- **专项。** MySQL 历史 SQL、Slow 阶段报告、四库共享阻塞以及 Oracle、PostgreSQL、SQL Server 专项合计 483 passed。FIX7 文件通过实际的 `build_slow_phase_report` 入口验证，不把直接调用绑定函数当作生产链路通过。
+
+**CODE_COMPLETE** 为 Backlog 状态，等待第八轮独立审查。不得登记 VERIFIED。**OFFLINE_VERIFIED / ISOLATED_OFFLINE_TEST** 为本轮证据。**LIVE_VERIFIED 无新增。** 四库真实 E2E **NOT_EXECUTED**。
+
+Ruff、Strict MyPy（84 源文件）、Registry（4 个资产、122 个脚本）、Secret Scanner（Git index 566；未跟踪 43，其中源码、测试和配置 30）和 `git diff --check` 通过。UTF-8（`utf8_mode=1`，首选编码 `utf-8`）与 CP950（`utf8_mode=0`，首选编码 `cp950`）只各运行了 `test_nested_pytest_failure_output_does_not_echo_driver_secret`，各 1 passed。这不是全仓双编码回归。全仓只在当前进程默认编码下运行了首次和重跑。
+
+2026-11-29 归档。受控清单 `V0.9.1/RC6/RC6-BLOCKING-DIAGNOSTICS-001/20261129-p0-05-fix7/manifest.json`，SHA-256 `7cdd6e54fd70c000736af00f9231372a0b57742326133974df12600cb23af995`。同盘留存。
+
+## 174. RC6-BLOCKING-DIAGNOSTICS-001 / RC6-P0-06 — HTML 诊断工作台 — 2026-11-29
+
+基线为 HEAD `622cc199468f957fec8da9f12c3aaf251fbe101c`。第八轮独立审查结论为 PASS，报告在 `reports/rc6-p0-05-fix7-independent-review.md`。本轮只改 HTML 展示，没有改共享阻塞模型、四库阻塞 SQL、身份核验或历史 SQL 绑定。没有提交，没有连接真实数据库，没有自动执行 KILL。P0-07 未启动。
+
+- **阻塞树。** `dba/reporting/workbench.py` 读取已有共享图。每个会话只出现一次。多父关系写在“其他阻塞者”。直接、间接和总影响使用共享模型的数字，折叠子节点不改变这些数字。根节点默认展开。每个父节点先显示 3 个子节点，其余折叠为“……还有 N 个会话”。图不完整时角色是“根阻塞候选”。
+- **页面。** 没有证据的“未采集”“未知”“N/A”不再画进根卡片。最长锁等待没有已确认值时不显示。锁资源板只展示已采集对象；没有表名时保留原生资源。完整会话表和下游明细收进折叠区。人工处置仍使用现有门禁，不新增终止语句。
+- **首次失败。** 全仓第一次运行 2614 passed、2 failed、2 skipped、1 deselected，合计 2619。失败项是 PostgreSQL 树摘要仍查找旧的 `影响会话数 …</summary>`，以及 SQL Server 阻塞区仍查找“直接阻塞者”。这两处是展示文案变化，共享图数字没有改。首次日志保留为 `pytest-full-first.log`。重跑为 2616 passed、0 failed、2 skipped、1 deselected，合计 2619。
+
+**CODE_COMPLETE** 为 Backlog 状态，等待人工审阅。不得登记 VERIFIED。**OFFLINE_VERIFIED / ISOLATED_OFFLINE_TEST** 为本轮证据。**LIVE_VERIFIED 无新增。** 四库真实 E2E **NOT_EXECUTED**。
+
+Ruff、Strict MyPy（85 源文件）、Registry（4 个资产、122 个脚本）、Secret Scanner（Git index 566；未跟踪 45，其中源码、测试和配置 32）和 `git diff --check` 通过。本轮没有另跑 UTF-8 与 CP950 全仓。
+
+2026-11-29 归档。受控清单 `V0.9.1/RC6/RC6-BLOCKING-DIAGNOSTICS-001/20261129-p0-06/manifest.json`，SHA-256 `ba3d6d54a73592f0439e9cba3409b6b31b092c715ac5e35ed197b3d5208767d5`。同盘留存。
+
+## 175. RC6-BLOCKING-DIAGNOSTICS-001 / RC6-P0-06-FIX1 — HTML 展示整改 — 2026-11-29
+
+基线为 HEAD `622cc199468f957fec8da9f12c3aaf251fbe101c`。第九轮独立审查结论为 FAIL，报告在 `reports/rc6-p0-06-independent-review.md`。失败原因是 P0-2：根卡片已经隐藏占位值，诊断概览、当前 SQL、会话抽屉、资源信号和其他卡片仍显示“未采集”“未知”。审查同时记录四项 P1。本轮只改 HTML 展示和必要测试。没有改 `dba/blocking.py` 的共享图算法、四库阻塞 SQL、身份核验、人工处置门禁或 MySQL 历史 SQL 绑定。没有连接数据库，没有执行 KILL，没有提交。P0-07 未启动。
+
+- **P0-2。** 慢报告展示层用 `_evidence_value()` 判断字段值是不是精确占位。精确的空值、“未采集”“未知”“N/A”“待开发”不生成字段行；整张卡片没有有效字段时不生成卡片。带原因的句子继续显示，例如“未采集（原因：……）”“本次未采集锁 DMV。”“语句历史 consumer 未启用”“事务归属未核验”。JSON 原始证据不改。四库预览在 `id="session-appendix"` 之前，`>未采集<`、`>未知</strong>`、`>未知</dd>` 和 `>N/A<` 都是 0。
+- **P1-1。** PostgreSQL 锁资源板只使用已经关联的 `waiting_lock`。没有锁对象的阻塞边不生成空行。没有任何锁证据时不显示锁资源板。阻塞树仍保留原生阻塞关系。预览由整改前的 3 行锁表变为不显示锁板。
+- **P1-2。** SQL Server 已核验请求的 `wait_resource` 进入锁资源板。只接受 `LCK_` 等待或 `KEY:`、`PAGE:`、`OBJECT:` 等锁资源前缀。表名只来自已解析的锁对象，不从资源字符串猜测。请求开始早于登录时间的 SID 复用被 `sqlserver_request_identity` 排除。`PAGEIOLATCH` 不进入锁板。SQL Server 预览的锁板现在包含 `KEY: 5:72057594043105280 (abc)`。
+- **P1-3。** 根角色只从 `shared_root_role()` 读取。完整图且根身份不是冲突时显示“根阻塞”。`PARTIAL`、`ROOT_CANDIDATE`、截断和 `IDENTITY_CONFLICT` 显示“根阻塞候选”。诊断结论、阻塞树、根卡片和会话列表使用同一函数。四库完整预览里“根阻塞候选会话”为 0。终止命令是否生成仍由原有门禁决定。
+- **P1-4。** 根身份卡片不再重复影响数量。阻塞树保留谁阻塞谁以及直接、间接、总影响。锁资源板保留对象、持有模式和请求模式。会话卡片保留用户、主机、事务和 SQL。锁解析卡片仍保留“本次未采集锁 DMV。”以及已经解析的对象路径和模式说明，因为这些句子不在锁资源板的列里。下游明细仍在折叠区。
+- **首次失败。** 全仓第一次运行 9 failed、2611 passed、2 skipped、1 deselected，合计 2623。日志保留为 `pytest-full.log`。失败来自占位过滤把“语句历史 consumer 未启用”和“本次未采集锁 DMV。”一起藏掉，以及端口状态测试仍要求精确的“未知”“未采集”。随后一次运行 1 failed、2619 passed、2 skipped、1 deselected，日志保留为 `pytest-full-final.log`：采集失败时的活动请求 KPI 被整卡隐藏，页面仍有“活动请求采集失败”。最终运行 2620 passed、0 failed、2 skipped、1 deselected，合计 2623，日志为 `pytest-full-accepted.log`。中间一次 2620 passed 保留为 `pytest-full-rerun.log`，它早于最后的计划状态和 KPI 调整，不作为最终结果。
+
+**CODE_COMPLETE** 为 Backlog 状态，等待第十轮独立审查。不得登记 VERIFIED。**OFFLINE_VERIFIED / ISOLATED_OFFLINE_TEST** 为本轮证据。**LIVE_VERIFIED 无新增。** 四库真实 E2E **NOT_EXECUTED**。
+
+Ruff、Strict MyPy（85 源文件）、Registry（4 个资产、122 个脚本）、Secret Scanner（Git index 566；未跟踪 45，其中源码、测试和配置 32；findings 0）和 `git diff --check` 通过。本轮没有另跑 UTF-8 与 CP950 全仓。
+
+2026-11-29 归档。受控清单 `V0.9.1/RC6/RC6-BLOCKING-DIAGNOSTICS-001/20261129-p0-06-fix1/manifest.json`，SHA-256 `1654388d832457b482d7f312291cf6b5415d16bfeb4930b2fb9f4438fe000452`。同盘留存。
+
+## 176. RC6-BLOCKING-DIAGNOSTICS-001 / RC6-P0-06-FIX2 — 第十轮审查缺陷整改 — 2026-11-29
+
+基线为 HEAD `622cc199468f957fec8da9f12c3aaf251fbe101c`。第十轮独立审查结论为 FAIL，报告在 `reports/rc6-p0-06-fix1-independent-review.md`。本轮只改 HTML 展示和必要测试。没有改共享阻塞图算法、四库阻塞 SQL、身份核验、MySQL 历史 SQL 绑定或 Oracle 终止参考门禁。没有连接数据库，没有执行 KILL，没有提交。P0-07 未启动。
+
+- **版本。** 没有有效版本证据时，实例芯片只保留数据库类型，不再写「版本未知」；实例信息里的版本字段也不生成。已采集的版本仍按原样显示。JSON 里的 `version` 不改。
+- **请求标题。** 有请求编号时仍是「会话 N / 请求 M」。没有请求编号时省略请求部分，不再写「请求 未知」。不生成编号，也不借用其他会话的编号。
+- **KEY。** 锁资源板继续展示原生 KEY。同一字符串不再出现在「锁对象与影响范围」卡片和诊断概览证据芯片。解析卡片仍保留「本次未采集锁 DMV。」等独立结论。等待者自己的等待资源列和附录等待分析仍保留这条资源。没有锁板时，卡片仍可显示原生资源。
+- **长 SQL。** 超过 8 行或 480 个字符的 SQL 默认限制在约 8.5rem，可展开和收起。复制按钮的 `data-copy` 是完整文本。1920 和 1366 都没有页面横向溢出。
+- **剪贴板。** **NOT_VERIFIED**。点击复制后，浏览器拒绝读取剪贴板；临时输入框粘贴后仍为空，页面提示「复制失败，请手动选中复制。」
+- **首次失败。** 全仓第一次运行 1 failed、2627 passed、2 skipped、1 deselected，合计 2631。失败项是短 SQL 抽屉被多包了一层 `<code>`，`UPDATE fixture_rows` 从 1 次变成 2 次。日志保留为 `pytest-full.log`。修正后重跑 2628 passed、0 failed、2 skipped、1 deselected，合计 2631，日志为 `pytest-full-rerun.log`。
+
+**CODE_COMPLETE** 为 Backlog 状态，等待第十一轮独立审查。不得登记 VERIFIED。**OFFLINE_VERIFIED / ISOLATED_OFFLINE_TEST** 为本轮证据。**LIVE_VERIFIED 无新增。** 四库真实 E2E **NOT_EXECUTED**。剪贴板写入未验证。
+
+Ruff、Strict MyPy（85 源文件）、Registry（4 个资产、122 个脚本）和 `git diff --check` 通过。Secret Scanner：Git index 566 与未跟踪 46 个文件中的 33 个源码、测试和配置，findings 0；另对 54 个已修改 tracked 源码、测试和配置的工作区副本扫描，findings 0。本轮没有另跑 UTF-8 与 CP950 全仓。
+
+2026-11-29 归档。受控清单 `V0.9.1/RC6/RC6-BLOCKING-DIAGNOSTICS-001/20261129-p0-06-fix2/manifest.json`，SHA-256 `43a3c3ec3ce8a923980884c49e559db7992fd6f8b16bc550245dbf9819047062`。同盘留存。
+
+## 177. PORTABLE-UPDATE-001 — RC6 便携版 C 类 PowerShell 7 定向验收 — 2026-12-01
+
+**ISOLATED_OFFLINE_TEST，PowerShell 7 范围 PASS（5 passed，0 failed）。** 基线为 `622cc199468f957fec8da9f12c3aaf251fbe101c` 加当时的工作区改动。测试记录的前后 Git 状态摘要一致，111 个已修改或未跟踪文件的 SHA-256 未变。2026-12-01（Asia/Shanghai）的验收使用 PowerShell 7.6.9、真实便携 Python 3.12.14 和临时便携测试包。TEMP/TMP 只在 pytest 及其子进程中使用 Windows 用户临时目录 `C:\Users\xieji\AppData\Local\Temp`。
+
+- 正常升级 PASS（3 项）：0.9.0 → 0.10.0、0.9.0 → 0.11.0、0.10.0 → 0.11.0 均达到目标版本。纳入校验的用户文件 SHA-256 一致。PostgreSQL 自定义驱动选择保留，MySQL 默认驱动更新并保留旧版本引用。
+- 启动失败自动回滚 PASS（1 项）：注入失败后升级命令按预期返回非零，恢复原程序及 0.9.0，用户文件 SHA-256 一致。
+- 手动回滚 PASS（1 项）：成功升级后从备份恢复原程序及 0.9.0，纳入校验的用户文件和自定义驱动状态、包哈希一致。
+- 三阶段 pytest 退出码均为 0。最长实测路径 171 个 UTF-16 单元，运行时相关最长 153，分别低于 240 和 220 的预算。单用例临时目录采样峰值依阶段为 17,392,735、17,393,087、17,396,958 字节。5 个成功用例均按既有规则清理，失败现场保留本次未触发。
+
+原件仍在 `C:\Users\xieji\AppData\Local\Temp\rc6-ps7-raswv7ep\`。登记时逐一读取、核对字节数和 SHA-256，并将三个 pytest 日志的用例与 JSON 对照。受控归档为 **NOT_EXECUTED**。
+
+- `upgrade.log`，1205 字节，SHA-256 `806cea8027a134f3330a26b2088d2177c8990040313b902b04265caaf131458a`
+- `auto.log`，620 字节，SHA-256 `03b5576d1ce11544688384924f53537621fb03e1a43be3e50e4921c433111dc4`
+- `manual.log`，604 字节，SHA-256 `2042fe3df2c87c608258fd7b8ebd4d4fdc8d6e6752c88d93cff6b72cb7e5ebb9`
+- `result.json`，6172 字节，SHA-256 `c97d3cf27fff7390dddeb0ece3acc8ac7da61c899c4f89083b6a8b7f9cc25ad6`
+
+本节仅解决已验证 TEMP 条件下的 PS7 C 类路径阻断。Windows PowerShell 5.1 的 `AuthorizationManager / UnauthorizedAccess` 仍待环境管理方核实，本次为 **NOT_EXECUTED**。正式发布包的独立无系统 Python、物理断网及正式跨版本验收，仍按 Backlog 跟踪。全仓 pytest 和四库真实 E2E 本次均为 **NOT_EXECUTED**。
+
+
+## 178. PORTABLE-UPDATE-001 — RC6 便携版 Windows PowerShell 5.1 x64 定向验收 — 2026-12-02
+
+**ISOLATED_OFFLINE_TEST，Windows PowerShell 5.1 x64 四项定向测试 VERIFIED。** 在普通、非管理员 Windows Terminal 会话中使用 Windows PowerShell 5.1.26100.9818 x64（`C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe`）和项目 `.venv` 的 Python 3.12.14 x64。JUnit 采集开始时间为 `2026-12-02T00:08:25.728995+08:00`。原件回读确认 4 passed、0 failed、0 skipped、0 errors，JUnit 用时 5.806 秒，操作者提供的终端汇总为 5.83 秒。
+
+- `test_direct_update_transition_preserves_user_files_and_custom_driver`（`0.9.0 → 0.11.0`）：经 PS5.1 `-File` 启动更新引导，达到目标版本。核对用户文件 SHA-256、PostgreSQL 自定义驱动选择，以及 MySQL 默认驱动更新和旧版本引用。
+- `test_invalid_update_fails_before_program_or_user_files_change`（`payload_hash`）：Update ZIP 内同大小载荷的 SHA-256 不匹配时拒绝更新，旧应用入口和受检用户文件保持一致。
+- `test_startup_failure_restores_program_and_keeps_user_files`：程序替换后触发启动失败，更新命令按预期返回非零，自动恢复原应用入口字节及 `0.9.0`，并核对备份和用户文件 SHA-256。
+- `test_manual_rollback_restores_program_only`：夹具先升级至 `0.10.0`，再经 PS5.1 `-File` 执行回滚，退出码为 0，版本恢复至 `0.9.0`，受检用户文件及纳入校验的自定义驱动记录和包哈希一致。
+
+测试基线为 HEAD `622cc199468f957fec8da9f12c3aaf251fbe101c` 加当时工作区改动。测试前后 HEAD、暂存区（0 项）及 Git 状态一致，原有 65 个已修改文件、46 个未跟踪文件的 SHA-256 为 **111/111 一致**。状态摘要为 `332032b4a48538eee6cd2a3eb887c8165e96c8561d41ef9099fd18ad13268411`。该一致性结论针对测试运行前后的工作区。
+
+- 原件路径为 `C:\Users\xieji\AppData\Local\Temp\rc6-ps51-0dee7x72\result.xml`，原件保留在 TEMP。
+- 归档副本相对证据根的路径为 `V0.9.1/Release/PORTABLE-UPDATE-001/20261202-rc6-ps51-0dee7x72/files/rc6-ps51-0dee7x72/result.xml`。源与副本均为 1,040 字节，SHA-256 均为 `2d25bd68b81d42ba70895c7a9cf697fd379d8aabe46568f1649de497262f9574`。
+- 受控清单为 `V0.9.1/Release/PORTABLE-UPDATE-001/20261202-rc6-ps51-0dee7x72/manifest.json`，SHA-256 为 `7274bd938675a5b6a9db30be8e3eb7c87352cc51a2cf3006c885943739880cdd`。批次 ACL 关闭继承，仅允许所有者、SYSTEM 和本地管理员访问，副本从批次继承相同的访问边界。定位方式见[验收证据归档指南](../EVIDENCE_ARCHIVE.md)。
+
+本节仅覆盖该本机隔离测试夹具的 PS5.1 x64 结果。Codex 隔离会话的策略读取限制及具体来源仍未解除或完全归因。正式发布包在独立、无系统 Python、物理断网的 Windows 主机上的跨版本更新、回滚和离线运行验收仍为 **NOT_EXECUTED**。正式任务状态见 Backlog。
+
+## 179. RC6-BLOCKING-DIAGNOSTICS-001 / RC6-P0-06-FIX2 — Stage 2 两项 P2 定向验收 — 2026-12-03
+
+用户批准将 **P2-1** 和 **P2-2** 分别登记为 **VERIFIED**。证据类型为 `ISOLATED_OFFLINE_TEST`，代码基线为 HEAD `622cc199468f957fec8da9f12c3aaf251fbe101c` 加各批次清单记录的未提交工作区。第十一轮独立审查 FAIL 及随后发现的 CLI 多请求展示缺口仍按当时的证据留存。本节只登记两项定点整改的验收结果。
+
+- **P2-1 — VERIFIED。** 独立复审通过 MySQL / PostgreSQL 计划参考的 SQL 完整性门禁。只有源端与 Toolkit 两项状态均明确为 `NOT_TRUNCATED`，并且具备可用 SQL 文本，才允许继续生成计划参考。源端已截断、达到上限、Toolkit 裁剪、状态未知或旧报告缺少证据时均跳过，JSON、HTML、CLI 使用相同的跳过原因。回归覆盖语法有效的截断前缀及安全放行路径。旧报告回放覆盖 Oracle TX、Oracle TM、MySQL 阻塞、PostgreSQL 历史报告和 SQL Server 阻塞报告，保持 SQL Server 批处理与当前语句的区别。受控 JUnit 记录 377 passed、0 failed、0 skipped、0 errors，采集起点为 `2026-12-03T21:17:16.019103+08:00`。
+- **P2-2 — VERIFIED。** PostgreSQL 从 sessions 投影到 active_waits 时保留原始 SQL 及 `sql_text_evidence`，包括来源、编码、源端限制和采样字节数。CLI 对每条主动等待按自身记录展示完整性状态及计划参考跳过原因。定向回归覆盖五条普通请求加一条主动等待、多个主动等待逐 PID 展示、旧报告缺字段以及普通请求前五条的顺序。普通、非管理员、非 AppContainer 的 Windows PowerShell 5.1.26100.9818 x64 与项目 Python 3.12.14 x64 运行了原定的 `25 + 4 + 49 + 45 = 123` 个节点。预期、收集和 JUnit 节点按顺序 123/123 一致。终端与 JUnit 记录均为 123 passed、0 failed、0 skipped、0 errors，退出码为 0。采集时段为 `2026-12-03T22:09:22.598943+08:00` 至 `2026-12-03T22:09:25.004964+08:00`，测试前后的 113 个工作区路径及其 SHA-256 一致。
+
+归档路径均相对受控证据根。登记时核对两个清单与其中 76 份、13 份证据副本的大小和 SHA-256。
+
+- P2-1 受控清单 `V0.9.1/RC6/RC6-BLOCKING-DIAGNOSTICS-001/20261203-p0-06-fix2-stage2-p2-e26f0044/manifest.json`，SHA-256 `bbdab518ef744482b21e10e1409b28749a525b48d760522f0d57d072503940f2`。批次内 `files/reports/rc6-p006-stage2-p2-e26f0044/` 下的 `pytest-final.xml` SHA-256 为 `147b4ca5ff3ffccd09a06048a2f3defa596c376f8413f953b114e56b8850a38c`，`confirmed-outputs/historical-replay/replay-result.json` SHA-256 为 `6fe3dd8b01859b380c9429acb0fb93fb4a9fb86930a5a64478f979721fc6035d`。
+- P2-2 受控清单 `V0.9.1/RC6/RC6-BLOCKING-DIAGNOSTICS-001/20261203-p0-06-fix2-p2-2-junit-1urjn5b5/manifest.json`，SHA-256 `55cffdae4bbe802045fa58e399400ec8e3f48e6068f22194d775e8d785dc9af5`。批次内 `files/windows-user-temp/rc6-p2j-1urjn5b5/` 保存 `pytest-result.xml`（19,800 字节，SHA-256 `dd47ee3efa8f6b3471ffdbd35bd3f0600b520655eecad31f796d9b8e7feb0ebd`）、完整终端日志、三份节点清单、执行环境和验证摘要。JUnit 原件仍为 `C:\Users\xieji\AppData\Local\Temp\rc6-p2j-1urjn5b5\pytest-result.xml`。
+
+Stage 2 保持 **PARTIAL**，P0-06 保持 **CODE_COMPLETE**，P0-07 为 **NOT_STARTED**。Oracle TM 为 **BLOCKED / ROOT_CAUSE_UNKNOWN**，Oracle 多层链为 **BLOCKED**，等待第二条获准夹具记录。SQL Server 新长当前语句为 **NOT_EXECUTED**。浏览器与剪贴板为 **BLOCKED / NOT_EXECUTED**。PostgreSQL `pg_sleep` 分类问题单独待审。正式状态见 [Backlog](DBA_TOOLKIT_V0.9.1_BACKLOG.md#rc6-阻塞诊断)。本次登记未重跑测试或连接数据库。
+
+
+## 180. RC6-BLOCKING-DIAGNOSTICS-001 / RC6-P0-06 — 四库 Workbench 静态复审与发布收口核查 — 2026-12-05
+
+- **四库静态复审 PASS。** 根据 2026-12-05 用户确认，冻结 Workbench 功能、布局和展示范围。证据为 `reports/rc6-workbench-final-20261205-bdb2fda9.zip`，SHA-256 `6cd803505cc5abea5dc388b875add4042d54c9f24153a99c1faeacc789c900ee`。包内清单 SHA-256 `a8341bc27c0d4d9aade28d4f1c835be38cc438f75d5abaa64d716e49fb27817b`，生成时间 `2026-12-05T13:10:44+08:00`，HEAD `622cc199468f957fec8da9f12c3aaf251fbe101c` 加清单列出的工作区源文件摘要。四库合成 HTML／JSON 及 295 项定向通过、3 项排除均为离线证据。批次为本地原件。
+- **实际浏览器验收待执行。** 历史受管浏览器拒绝访问本地 HTML，证据 `reports/rc6-p0-06-fix2-review11-20261130/browser-attempt.txt`。本轮未重复启动受阻测试。键盘、筛选、抽屉和实际剪贴板仍待在获准浏览器中验证。
+- **此前 3 个排除节点补验通过（ISOLATED_OFFLINE_TEST）。** `test_cli_diagnose[False]`、`test_cli_diagnose[True]`、`test_report_filename_timestamp_and_collision` 在 Windows 较短的用户临时目录中一次性运行，3 passed。长临时路径下碰撞测试在准备夹具的 `Path.touch` 处失败，失败 JUnit 保留。通过 JUnit 位于 `reports/rc6-release-candidate-audit-20261205/cli-final.xml`，SHA-256 `48e88b860a9093ce1cac63a4a900d0b431029dd182a8a9491e6cd4d1e038106b`。本轮全量门禁未运行。历史扩展离线集 23 个 SQLite ACL、1 个 PowerShell 策略阻断仍须在合适宿主机验证，Portable Update 另见 §§177–178。
+- **Stage 2 证据复核。** 延用 §179 两项 P2 及已通过的四库历史实机子项。PostgreSQL `pg_sleep` 使用 2026-12-04 实机批次 `reports/rc6-pg-sleep-live-20261204-191553/summary.json`，3 个边界用例与清理均通过。Oracle TM 的资源证据断言失败，归因仍未知，Oracle 多层链缺获准夹具。SQL Server 2026-12-04 现有探查只在 JSON 的来源 `last_sql` 中找到首尾标记，未取得长当前语句的跨输出一致性证明。三渠道尚未核对的字段优先复用已存同次采样。
+- **默认报告核查。** 当前七种 `diagnose` 场景共用一次采样和 HTML 输出路径。仅 Slow 默认保存同名无 BOM UTF-8 JSON。其他六种需使用 `--json-report`，详情和构建门禁见 `reports/rc6-release-candidate-audit-20261205/release-audit.md`。本轮未执行数据库测试、切换任务状态或构建正式发布包。正式状态见 [Backlog](DBA_TOOLKIT_V0.9.1_BACKLOG.md#rc6-阻塞诊断)。
+
+
+## 181. RC6-BLOCKING-DIAGNOSTICS-001 / RC6-P0-06 — 默认双报告和构建准入 — 2026-12-05
+
+- 七种 diagnose 场景默认输出同一次诊断的 HTML 与无 BOM UTF-8 JSON。复用同一报告对象，保持 --json-report 和 --json 语义、已有脱敏、原始失败信息和非零退出。Workbench 与采集 SQL 冻结。
+- ISOLATED_OFFLINE_TEST。双报告定向共 **88 passed**。一次完整离线回归 **2638 passed、65 failed、2 skipped、5 deselected**，包含 Portable Update（14 passed、17 failed）。未执行实机系统用例和全局 SQL 文本截断专项。48 项环境阻断分为 23 项 ACL、8 项 PowerShell AuthorizationManager、17 项临时路径。17 项非环境断言在上一轮封存源码上 17/17 复现，保留为候选门禁失败。Ruff、严格 MyPy 和 SQL Registry 校验通过。
+- Oracle TM 复核原件确认产品采到一条边，锁采集成功但零行。历史原生观测只看到持有方，等待方锁请求证据缺失，根因未知。未执行新的数据库验收。
+- 本地证据目录 reports/rc6-release-admission-20261205/。门禁节点清单 gate-results.json 的 SHA-256 为 b60ee0198ebd3a6eee6029bc7ed771f83bfc57c57362481896814fcdb83d0201。candidate-manifest.json 索引完整候选源码、测试、SQL、部署脚本、CPython 嵌入包和锁定依赖。构建准入失败，Full／Update 和独立离线验收未执行。Stage 2 与 P0-07 状态见 [Backlog](DBA_TOOLKIT_V0.9.1_BACKLOG.md#rc6-阻塞诊断)。
+
+
+## 182. RC6-BLOCKING-DIAGNOSTICS-001 / RC6-P0-06 — 发布级离线门禁复验 — 2026-12-05
+
+- ISOLATED_OFFLINE_TEST。原 65 个失败节点均补验通过。两项产品修复限于已有会话抽屉证据，恢复 SQL Server 最近批处理来源与非锁因果限制、MySQL 原生只读复核。15 项过时断言按已批准的报告及安全语义修正。短绝对临时路径通过 17 项，普通 Windows 宿主使用原系统策略复验 SQLite ACL 23 项和 PowerShell 8 项均通过。
+- 一次发布级离线回归 **2703 passed、0 failed、2 skipped、5 deselected**。Portable Update 31 项全部通过，其中 17 项已计入原失败节点。跳过项为 Linux 权限和 Windows 符号链接环境分支。取消选择及全局 SQL 文本截断专项按范围排除。Ruff、严格 MyPy 和 122 条 SQL Registry 校验通过。
+- 逐节点归因、日志、JUnit 和候选源码清单位于 reports/rc6-release-gate-recheck-20261205/。attribution.json 的 SHA-256 为 9490784e834c04a8f4ca52c826b239993e8c14603baab77b8f313ce6807426be。候选制品、哈希及后续独立断网验收按该目录的交付记录定位。
+- 本次只登记离线发布门禁结果。浏览器、Stage 2 未完成项和独立断网宿主验收仍保留其实际状态。P0-07 未启动。
+
+
+## 183. RC6-BLOCKING-DIAGNOSTICS-001 / RC6-P0-06 — 四库定向整改后最终交付候选 — 2026-12-06
+
+- 用户确认四库真实报告定向整改独立静态审核通过。候选 `rc6-fd79e5b4740b` 沿用 `rc6-fb368e2db5bd` 的受控基线，纳入 13 个已审核差异文件。其余范围为候选快照内的手册与测试断言更新。完整来源及构建输入记录在 `reports/rc6-release-final-20261206/candidate-manifest.json`，候选源码 ZIP SHA-256 为 `9ddb657671a794686cc8e3156841c2dcfc2d2e6ea03fb19961be9d14d8f0ea06`。
+- `ISOLATED_OFFLINE_TEST`。Windows 发布级完整回归执行一次，2702 通过、3 失败、2 跳过、5 取消选择。两项旧展示断言和一项候选暂存目录缺少 .venv 路径经修正后，原三个失败节点全部通过。Portable Update 31 项均计入全量通过结果。Ruff、严格 MyPy、122 条 SQL Registry 校验通过。
+- Windows x64 Full／Update、中文手册、SHA256SUMS 和验收工具包均绑定新 Build ID。345 个对应产品文件与冻结源码逐字节一致，Update 的 1382 个清单条目通过验证。交付验证记录 SHA-256 `aa52c7c5a486c284e42aed47616a209bb91c065a7fe8d5de0e36dfecde38a1d4`。本机工具包自检覆盖嵌入式运行时、四库驱动、合成配对报告、0.9.0 更新、用户数据保留和回滚。自检结果摘要 SHA-256 `fcc4c876dc1488bcd9b84bdeff45ceb3ea860702230d3c78ffb83ba199106c13`。
+- 独立 Windows 断网运行、独立升级回滚、浏览器交互和原 MySQL 并发阻塞定点复验待人工完成。Oracle TM、Oracle 多层链及 SQL Server 新长当前语句继续按既有实机覆盖限制登记。正式任务状态以 Backlog 为准。
+
+
+## 184. RC6-BLOCKING-DIAGNOSTICS-001 / RC6-P0-06 — 两库并发阻塞定点复验 — 2026-12-06
+
+- 原手工批次摘要 `db856f34da3b8a63451c6f3091a8a8900be455a87e0cb742591ddc1d14cfcb54`。两库分离前检与诊断 SQL 的有效预算。PostgreSQL 独立报告原生锁等待，阻塞采集失败时总数未知。公共报告文案精简。阻塞采集 SQL 摘要与冻结候选逐字节一致。
+- `WINDOWS_LOCAL_REAL_E2E`。本机获准 MySQL 8.4.11 和 PostgreSQL 16.15 原并发场景各执行一次，诊断前分别独立确认 99 个锁等待会话。MySQL 阻塞采集由原 FetchTimeout 5012 ms 变为 215 ms 返回 2000 行，达到既有行数上限，PARTIAL，CLI 退出码 1。PostgreSQL 由原 ExecuteTimeout 5008 ms 变为 140 ms 返回 4852 条原生关系及 99 个确认受阻会话，COMPLETE，退出码 0。两库实际期限 10 秒，服务端计时器 9500 ms，两套夹具均回滚并关闭。历史数据库端取消状态未确认，本次未触发超时。
+- `ISOLATED_OFFLINE_TEST`。15 项定向回归、Ruff 和 MyPy 通过。复审 HTML 从同次实机 JSON 重放，JSON 与 CLI 保留原始字节。PostgreSQL 的单条阻塞审计从同次合并日志按资产提取，未重复执行。制品和对照在 `reports/rc6-real-report-targeted-20261205/final-budget-live-20261206/`。复审 ZIP 摘要为 `9e49f7650eb7cb65c0337a5a996c6b92cb38ec80daeed2fd8c583fd821c45517`。
+- 本节为整改待审证据。旧候选、发布包和已登记实机覆盖状态继续保留。未重新构建或发布。任务状态以 Backlog 为准。

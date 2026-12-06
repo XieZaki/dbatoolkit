@@ -327,7 +327,7 @@ def test_preflight_rejects_write_grant_and_does_not_probe_feature_views() -> Non
         if row["table_name"] not in {"V_$LOCK", "V_$LOCKED_OBJECT", "V_$PROCESS",
                                      "V_$SESSION_WAIT"}]
     with adapter:
-        assert adapter.blocking_script == "blocking"
+        assert adapter.blocking_script == "blocking_basic"
         assert adapter.capabilities["lock_evidence"]
         assert not any(name.startswith("probe_") for name, _ in driver.connection.calls)
 
@@ -512,7 +512,9 @@ def test_oracle_blocking_profiles_sample_blocker_serial_for_identity_recheck() -
     for name in ("blocking", "blocking_basic"):
         sql = (ROOT / "sql" / "oracle" / f"{name}.sql").read_text(encoding="utf-8")
         assert "blocker_serial_number" in sql
-        assert "LEFT JOIN v$session b" in sql
+        assert "blocker_logon_time" in sql
+        assert "JOIN v$session b" in sql
+        assert ("v$lock " in sql) == (name == "blocking")
 
 
 def test_idle_transaction_root_reference_and_report() -> None:
@@ -522,7 +524,7 @@ def test_idle_transaction_root_reference_and_report() -> None:
                  "status": "INACTIVE", "username": "APP", "machine": "host",
                  "program": "client",
                  "prev_sql_id": "abc"},
-                {"inst_id": 1, "sid": 20, "serial_number": 100, "status": "ACTIVE",
+                {"inst_id": 1, "sid": 20, "serial_number": 100, "status": "ACTIVE", "logon_time": "2026-01-01 00:00:00",
                  "state": "WAITING", "event": "enq: TX - row lock contention"}]
     results = (_result("active_sessions", sessions),
                _result("active_requests", [{"inst_id": 1, "sid": 20, "serial_number": 100,
@@ -536,9 +538,9 @@ def test_idle_transaction_root_reference_and_report() -> None:
                                          "transaction_age_seconds": 90, "used_ublk": 3,
                                          "used_urec": 4}]),
                _result("blocking", [{"inst_id": 1, "blocked_sid": 20,
-                                     "blocked_serial_number": 100,
+                                     "blocked_serial_number": 100, "blocked_logon_time": sessions[1]["logon_time"],
                                      "blocker_inst_id": 1, "blocker_sid": 10,
-                                     "blocker_serial_number": 99}]),
+                                     "blocker_serial_number": 99, "blocker_logon_time": sessions[0]["logon_time"]}]),
                _result("previous_sql", [{"inst_id": 1, "sid": 10,
                                          "previous_sql_text": "SELECT 2"}]))
     report = build_slow_report(instance, results, OracleSettings(), "19.0")
@@ -584,9 +586,9 @@ def _oracle_chain_results(*, identity_complete: bool = True) -> tuple[CollectorR
         tx = {"inst_id": 1, "sid": 227, "serial_number": 37872,
               "transaction_start_time": "2026-01-01 00:00:02", "transaction_age_seconds": 21}
     sessions = [root,
-                {"inst_id": 1, "sid": 58, "serial_number": 38001, "status": "ACTIVE",
+                {"inst_id": 1, "sid": 58, "serial_number": 38001, "status": "ACTIVE", "logon_time": "2026-01-01 00:00:00",
                  "state": "WAITING", "event": "enq: TX - row lock contention"},
-                {"inst_id": 1, "sid": 46, "serial_number": 38002, "status": "ACTIVE",
+                {"inst_id": 1, "sid": 46, "serial_number": 38002, "status": "ACTIVE", "logon_time": "2026-01-01 00:00:00",
                  "state": "WAITING", "event": "enq: TX - row lock contention"},
                 {"inst_id": 1, "sid": 55, "serial_number": 38003, "status": "ACTIVE",
                  "state": "WAITING", "event": "PL/SQL lock timer"},
@@ -604,9 +606,13 @@ def _oracle_chain_results(*, identity_complete: bool = True) -> tuple[CollectorR
          "state": "WAITING", "event": "db file sequential read", "sql_text": "SELECT * FROM T"},
     ]
     edges = [{"inst_id": 1, "blocked_sid": 58, "blocked_serial_number": 38001,
-              "blocker_inst_id": 1, "blocker_sid": 227, "blocker_serial_number": 37872},
+              "blocked_logon_time": sessions[1]["logon_time"],
+              "blocker_inst_id": 1, "blocker_sid": 227, "blocker_serial_number": 37872,
+              "blocker_logon_time": root["logon_time"]},
              {"inst_id": 1, "blocked_sid": 46, "blocked_serial_number": 38002,
-              "blocker_inst_id": 1, "blocker_sid": 58, "blocker_serial_number": 38001}]
+              "blocked_logon_time": sessions[2]["logon_time"],
+              "blocker_inst_id": 1, "blocker_sid": 58, "blocker_serial_number": 38001,
+              "blocker_logon_time": sessions[1]["logon_time"]}]
     return (_result("active_sessions", sessions), _result("active_requests", requests),
             _result("transactions", [tx]), _result("blocking", edges),
             _result("previous_sql", []))
@@ -653,7 +659,7 @@ def test_oracle_transaction_observation_is_separate_from_identity_verification()
     assert evidence["transaction_identity_verified"] is False
     assert evidence["unfinished_transaction_confirmed"] is None
     assert evidence["transaction_id"] == "4:2:781"
-    assert evidence["transaction_age_seconds"] == 21
+    assert evidence["transaction_age_seconds"] is None
     assert evidence["manual_action"]["status"] == "SUPPRESSED"
     assert "TADDR matches transaction ADDR" in evidence["manual_action"]["reason"]
     assert build_incident_summary(report).root_cause_candidate["open_transaction"] == "UNKNOWN"
@@ -740,7 +746,7 @@ def test_oracle_previous_sql_context_is_explicit_and_duration_matches_html() -> 
     instance, _, _, _ = fixture()
     results = list(_oracle_chain_results())
     sessions = [dict(row) for row in results[0].rows]
-    sessions[0].update(sql_id=None, prev_sql_id="prev-176")
+    sessions[0].update(sql_id=None, prev_sql_id="prev-176", prev_child_number=0)
     results[0] = _result("active_sessions", sessions)
     requests = [dict(row) for row in results[1].rows]
     requests[2]["duration_seconds"] = 9
@@ -750,6 +756,7 @@ def test_oracle_previous_sql_context_is_explicit_and_duration_matches_html() -> 
                                            "serial_number": 37872,
                                            "logon_time": "2026-01-01 00:00:00",
                                            "prev_sql_id": "prev-176",
+                                           "prev_child_number": 0,
                                            "previous_sql_text": "UPDATE T SET C=1"}])
     report = build_slow_report(instance, tuple(results), OracleSettings(), "23.0.0.0.0")
     report.details["manual_action_decisions"] = manual_action_decisions(report)
@@ -821,11 +828,12 @@ def test_oracle_cli_collects_previous_sql_before_first_emergency_summary(
 
     results = list(_oracle_chain_results())
     root_session = dict(results[0].rows[0])
-    root_session.update(sql_id=None, prev_sql_id="previous-227")
+    root_session.update(sql_id=None, prev_sql_id="previous-227", prev_child_number=0)
     results[0] = _result("active_sessions", [root_session, *results[0].rows[1:]])
     previous = _result("previous_sql", [{"inst_id": 1, "sid": 227, "serial_number": 37872,
                                           "logon_time": root_session["logon_time"],
                                           "prev_sql_id": "previous-227",
+                                          "prev_child_number": 0,
                                           "previous_sql_text":
                                           "UPDATE INCIDENT_LAB SET VALUE=2 WHERE ID=1"}])
     core_results = tuple(result for result in results if result.collector_name != "previous_sql")
@@ -906,10 +914,12 @@ def test_oracle_current_and_previous_sql_ids_remain_distinct_when_text_missing()
     instance, _, _, _ = fixture()
     results = list(_oracle_chain_results())
     sessions = [dict(row) for row in results[0].rows]
-    sessions[0].update(sql_id="current-176", prev_sql_id="previous-176")
+    sessions[0].update(status="ACTIVE", sql_id="current-176", sql_child_number=0,
+                       prev_sql_id="previous-176")
     results[0] = _result("active_sessions", sessions)
     requests = [dict(row) for row in results[1].rows]
     requests.append({"inst_id": 1, "sid": 227, "serial_number": 37872,
+                     "logon_time": sessions[0]["logon_time"], "child_number": 0,
                      "sql_id": "current-176", "sql_text": "UPDATE CURRENT_TABLE SET C=1"})
     results[1] = _result("active_requests", requests)
     results[4] = _result("previous_sql", [{"inst_id": 1, "sid": 227,
@@ -922,7 +932,7 @@ def test_oracle_current_and_previous_sql_ids_remain_distinct_when_text_missing()
     assert root["current_sql"] == "UPDATE CURRENT_TABLE SET C=1"
     assert root["prev_sql_id"] == "previous-176"
     assert root["previous_sql"] is None
-    assert "SQL text not obtained" in root["previous_sql_reason"]
+    assert "current SQL_ID" in root["previous_sql_reason"]
 
 
 def test_oracle_previous_sql_failure_does_not_change_reference_gate() -> None:
@@ -1006,8 +1016,12 @@ def test_oracle_identity_conflicts_never_issue_reference(change: str) -> None:
     results[2] = _result("transactions", transactions)
     report = build_slow_report(instance, tuple(results), OracleSettings(), "19.0",
                                rac_enabled=change == "rac")
-    root = next(item for item in report.findings if item.title == "ROOT_BLOCKER")
-    assert not root.reference_commands
+    assert not any(item.reference_commands for item in report.findings)
+    if change == "duplicate_session":
+        assert not report.details["roots"]
+        assert report.details["shared_blocking_graph"]["nodes"]["1:227"]["identity_status"] == "CONFLICT"
+    else:
+        assert any(item.title == "ROOT_BLOCKER" for item in report.findings)
 
 
 @pytest.mark.integration
@@ -1034,7 +1048,9 @@ def test_cli_oracle(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     report_path = tmp_path / "oracle.html"
     assert main([*prefix, "diagnose", instance.id, "slow", "--report", str(report_path), "--json"],
                 provider=provider, driver=driver) == 0
-    assert json.loads(capsys.readouterr().out)["incident_summary"]["impact"]["long_running"] == 1
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["incident_summary"]["impact"]["long_running"] == 1
+    assert json.loads(report_path.with_suffix(".json").read_text(encoding="utf-8")) == payload
     page = report_path.read_text(encoding="utf-8")
     assert 'id="sql-resource-001"' in page and 'id="page-sql"' in page and "运行时长估计" in page
     assert "TOPSECRET" not in page
@@ -1051,3 +1067,92 @@ def test_cli_oracle(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     assert driver.connection.bound_parameters[-1] == (
         "top_sql_modern", {"metric": "cpu_time", "top_n": 10, "con_id": 3},
     )
+
+
+@pytest.mark.parametrize(("lock_type", "object_id", "object_name", "resolution"), [
+    ("TX", None, None, "NO_RELIABLE_TABLE_ID"),
+    ("TX", 88, None, "NOT_VISIBLE_OR_UNRESOLVED"),
+    ("TM", 88, "ORDERS", "RESOLVED"),
+])
+def test_rc6_oracle_native_lock_identity_and_report(
+    lock_type: str, object_id: int | None, object_name: str | None, resolution: str,
+) -> None:
+    instance, _, _, _ = fixture()
+    results = list(_oracle_chain_results())
+    sessions = [dict(row) for row in results[0].rows]
+    sessions[0].update(state="WAITING", event="SQL*Net message from client", client_port=32123)
+    sessions[1]["logon_time"] = "2026-01-01 00:00:01"
+    sessions[2]["logon_time"] = "2026-01-01 00:00:02"
+    results[0] = _result("active_sessions", sessions)
+    edges = [dict(row) for row in results[3].rows]
+    edges[0].update(state="WAITING", wait_sequence=32, current_wait_us=1250500,
+                    event=f"enq: {lock_type} - contention",
+                    blocked_logon_time=sessions[1]["logon_time"], blocker_logon_time=sessions[0]["logon_time"])
+    edges[1].update(state="WAITED KNOWN TIME", current_wait_us=9000000, event="enq: TX - row lock contention",
+                    blocked_logon_time=sessions[2]["logon_time"], blocker_logon_time=sessions[1]["logon_time"])
+    results[3] = _result("blocking", edges)
+    native = {**edges[0], "con_id": 3, "lock_type": lock_type, "lock_id1": 88,
+              "lock_id2": 0, "request_mode": 6, "held_mode": 3,
+              "database_name": "FREE", "object_schema": "APP", "object_name": object_name,
+              "object_id": object_id}
+    results.append(_result("blocking_locks", [native, native, {**native, "wait_sequence": 33},
+                                             {**native, "held_mode": 1}]))
+    report = build_slow_report(instance, tuple(results), OracleSettings(), "23.0")
+    root = report.details["roots"][0]
+    assert (root["direct_blocked_count"], root["indirect_blocked_count"], root["blocked_count"]) == (1, 1, 2)
+    assert root["transaction_age_seconds"] == 21 and root["client_port"] == 32123
+    assert root["event"] == "SQL*Net message from client"
+    assert len(report.details["oracle_lock_resources"]) == 1
+    assert report.details["oracle_lock_resources"][0]["object_resolution"] == resolution
+    assert report.details["oracle_longest_lock_wait_us"] == 1250500
+    assert {row["sid"]: row["lock_wait_us"] for row in report.details["blocked_victims"]} == {
+        46: None, 58: 1250500,
+    }
+    summary = build_incident_summary(report)
+    html = HtmlReportRenderer().render(build_report_model(report, summary))
+    report.details["manual_action_decisions"] = manual_action_decisions(report)
+    cli = render_emergency_triage(report, build_priority_candidates(report), capture_started_at="sample")
+    assert "1,250.500 ms" in html and "1,250.500 ms" in cli
+    assert f"{lock_type} (88, 0)" in html and f"{lock_type} (88, 0)" in cli
+    assert ("FREE.APP.ORDERS" in html) == ("FREE.APP.ORDERS" in cli) == bool(object_name)
+
+
+def test_rc6_oracle_optional_lock_permission_failure_preserves_base_graph() -> None:
+    adapter, driver = _connected_oracle_slow_adapter()
+    driver.connection.data["blocking_basic"] = _oracle_chain_results()[3].rows
+    try:
+        driver.connection.fail["blocking"] = RuntimeError("ORA-01031: insufficient privileges")
+        results = collect_slow_phase(adapter, ("active_sessions", "active_requests", "transactions",
+                                               "blocking", "blocking_locks"))
+        report = build_slow_phase_report(adapter, results, emergency=False)
+        assert len(report.details["blocking_evidence"]) == 2
+        assert report.details["oracle_lock_resources"] == []
+        assert report.details["incomplete"] is False
+        assert report.details["data_visibility"] == "PARTIAL"
+        assert report.details["oracle_lock_evidence_reason"] == "optional lock query failed"
+        _assert_oracle_query_error(next(row for row in report.details["samples"]
+                                        if row["collector"] == "blocking_locks"))
+        assert driver.connection.closed
+    finally:
+        adapter.disconnect()
+
+
+def test_rc6_oracle_sid_reuse_does_not_associate_other_session_sql() -> None:
+    instance, _, _, _ = fixture()
+    results = list(_oracle_chain_results())
+    sessions = [dict(row) for row in results[0].rows]
+    sessions[0].update(prev_sql_id="previous-227", prev_child_number=2)
+    results[0] = _result("active_sessions", sessions)
+    results[4] = _result("previous_sql", [{**sessions[0], "logon_time": "2026-01-01 00:00:05",
+                                           "previous_sql_text": "SELECT 7 FROM DUAL"}])
+    report = build_slow_report(instance, tuple(results), OracleSettings(), "23.0")
+    assert report.details["roots"][0]["previous_sql"] is None
+    edges = [dict(row) for row in results[3].rows]
+    edges[0]["blocker_logon_time"] = "2026-01-01 00:00:05"
+    results[3] = _result("blocking", edges)
+    report = build_slow_report(instance, tuple(results), OracleSettings(), "23.0")
+    shared = report.details["shared_blocking_graph"]
+    assert not report.details["blocking_graph"]["native_edges_complete"]
+    assert shared["nodes"]["1:227"]["session_source"] is None
+    assert not any(item.get("username") or item.get("previous_sql") for item in report.details["roots"])
+    assert not any(item.reference_commands for item in report.findings)

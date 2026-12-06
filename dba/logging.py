@@ -123,6 +123,9 @@ class SafeFormatter(logging.Formatter):
         }
         if "server_statement_timeout_ms" in event:
             data["server_statement_timeout_ms"] = event["server_statement_timeout_ms"]
+        for key in ("server_execution_limit_ms", "client_remaining_before_execute_ms", "session_setup_elapsed_ms"):
+            if type(event.get(key)) is int:
+                data[key] = event[key]
         remaining_ms = event.get("postgresql_pre_execute_remaining_ms")
         if type(remaining_ms) is int:
             data["postgresql_pre_execute_remaining_ms"] = remaining_ms

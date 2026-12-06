@@ -621,7 +621,9 @@ GRANT pg_monitor TO dba_monitor;
 
 Run the `CONNECT` statement for each database the account must inspect. `pg_monitor` includes visibility roles used by the implemented cross-session/statistics and settings reads. It also includes `pg_stat_scan_tables`; review that built-in role's documented capabilities for your policy. PostgreSQL Top SQL additionally requires the `pg_stat_statements` extension to be installed and collecting; this is a database/configuration prerequisite, not a grant, and Toolkit does not install or enable it.
 
-PostgreSQL 13 uses the historical term “default roles”; later documentation calls them “predefined roles”. `pg_monitor` is available across the supported PostgreSQL 13–18 profile family. Do not grant `SUPERUSER`, `pg_read_all_data`, `pg_write_all_data`, or `pg_signal_backend` to the monitoring account.
+PostgreSQL 13 uses the historical term “default roles”; later documentation calls them “predefined roles”. The current Slow profiles cover PostgreSQL 14–18 with a PostgreSQL 13 compatibility route. PostgreSQL 19 has no verified Slow profile. Do not grant `SUPERUSER`, `pg_read_all_data`, `pg_write_all_data`, or `pg_signal_backend` to the monitoring account.
+
+The optional Slow lock projection reads `pg_locks`, `pg_stat_activity`, `pg_database`, `pg_class`, and `pg_namespace` through the existing connection and grants. It resolves relation names only for the connected database or shared relations. Cross-database results retain their database identity and relation OID. An unavailable directory row can reflect visibility or a concurrent object change. The collector makes no secondary database connection.
 
 ## Operational notes
 

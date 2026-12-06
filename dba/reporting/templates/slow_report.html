@@ -8,13 +8,13 @@
     /* UI baseline: docs/design/DBAToolkit_Incident_Workbench_V1_Final_Prototype.html, rendered as an offline report. */
     :root {
       --bg:#f4f6fa; --surface:#ffffff; --surface-2:#f8fafc; --surface-3:#fbfcfe; --line:#e7ebf2; --line-soft:#edf0f5; --line-strong:#d8e1ed;
-      --text:#172033; --text-2:#39465d; --text-3:#59657a; --muted:#66778c;
+      --text:#172033; --text-2:#39465d; --text-3:#59657a; --muted:#56657a;
       --nav:#111c2f; --nav-2:#1b2a43; --nav-active:#263b5d; --nav-text:#aebbd0; --nav-muted:#8293ad; --nav-accent:#6b97ff;
       --nav-stroke:rgba(255,255,255,.09); --nav-hover:rgba(255,255,255,.06); --nav-count-bg:#3b2b37; --nav-count:#ffabb1;
       --blue:#356df3; --blue-2:#245ce0; --blue-soft:#edf3ff; --blue-line:#dce7ff; --blue-ink:#315fc5; --blue-select:#f3f6ff;
       --red:#c13f49; --red-soft:#fff0f1; --red-line:#f1c5c9; --red-node:#e7a3a8; --red-node-bg:#fffafb;
       --amber:#98621a; --amber-soft:#fff5e5; --amber-line:#f2dfbd; --amber-banner:#fff8ed; --amber-ink:#866329;
-      --green:#12835f; --green-soft:#e9f8f2; --gray-ink:#657187; --gray-soft:#f0f2f6;
+      --green:#087550; --green-soft:#e9f8f2; --gray-ink:#59657a; --gray-soft:#f0f2f6;
       --code-bg:#101b2c; --code-ink:#dce8f7; --connector:#cbd4e2; --arrow:#a4afc0;
       --shadow:0 8px 24px rgba(23,32,51,.055); --drawer-shadow:-12px 0 35px rgba(12,25,45,.16);
       --modal-shadow:0 20px 60px rgba(10,20,40,.25); --backdrop:rgba(14,24,41,.38); --toast:#17243a;
@@ -28,6 +28,7 @@
     body { margin:0; background:var(--bg); color:var(--text); font:14px/1.5 var(--font-ui); -webkit-font-smoothing:antialiased; }
     button,input,select { font:inherit; }
     a { color:var(--blue); }
+    [hidden] { display:none!important; }
     .app { min-height:100vh; display:grid; grid-template-columns:244px minmax(0,1fr); }
     .sidebar { position:sticky; top:0; height:100vh; padding:22px 14px; background:var(--nav); color:var(--nav-text); display:flex; flex-direction:column; }
     .brand { display:flex; align-items:center; gap:11px; padding:0 10px 24px; border-bottom:1px solid var(--nav-stroke); }
@@ -76,12 +77,13 @@
     .status-pill.danger .status-dot { background:var(--red); }
     .status-pill.clear { color:var(--green); background:var(--green-soft); }
     .status-pill.clear .status-dot { background:var(--green); }
-    .status-pill.caution,.status-pill.unknown { color:var(--amber); background:var(--amber-soft); border-color:var(--amber-line); }
+    .status-pill.caution { color:var(--amber); background:var(--amber-soft); border-color:var(--amber-line); }
+    .status-pill.unknown { color:var(--gray-ink); background:var(--gray-soft); }
     .js .page { display:none; }
     .js .page.active { display:block; }
     .grid { display:grid; gap:14px; }
     .kpi-grid { grid-template-columns:repeat(4,minmax(0,1fr)); margin-bottom:15px; }
-    .card { background:var(--surface); border:1px solid var(--line); border-radius:var(--radius); box-shadow:var(--shadow); min-width:0; scroll-margin-top:80px; }
+    .card { background:var(--surface); border:1px solid var(--line); border-radius:var(--radius); min-width:0; scroll-margin-top:80px; }
     .card-pad { padding:17px 18px; }
     .kpi { padding:16px 18px; }
     .kpi-top { display:flex; justify-content:space-between; align-items:center; color:var(--muted); font-size:11px; }
@@ -133,8 +135,9 @@
     .table-card { overflow:hidden; margin-bottom:14px; }
     .table-wrap { width:100%; max-width:100%; overflow:auto; overscroll-behavior-x:contain; }
     table { width:100%; border-collapse:collapse; font-variant-numeric:tabular-nums; }
-    th { background:var(--surface-2); color:var(--muted); font-size:10px; font-weight:700; text-align:left; padding:11px 13px; border-bottom:1px solid var(--line); white-space:nowrap; }
-    td { padding:12px 13px; border-bottom:1px solid var(--line-soft); font-size:11px; color:var(--text-2); vertical-align:middle; overflow-wrap:anywhere; }
+    th { background:var(--surface-2); color:var(--muted); font-size:12px; font-weight:700; text-align:left; padding:8px 10px; border-bottom:1px solid var(--line); white-space:nowrap; }
+    td { padding:7px 10px; border-bottom:1px solid var(--line-soft); font-size:13px; color:var(--text-2); vertical-align:middle; overflow-wrap:anywhere; }
+    .numeric { text-align:right; white-space:nowrap; font-variant-numeric:tabular-nums; }
     tbody tr:last-child td { border-bottom:0; }
     table[data-session-search] tbody tr,table[data-sql-table] tbody tr { cursor:pointer; }
     table[data-session-search] tbody tr:hover td,table[data-sql-table] tbody tr:hover td { background:var(--blue-select); }
@@ -143,7 +146,7 @@
     tbody tr:focus-visible { outline:2px solid var(--focus); outline-offset:-2px; }
     tbody tr.row-blocked td:first-child { box-shadow:inset 3px 0 0 var(--red); }
     tbody tr.row-observed-blocking td:first-child,tbody tr.row-partial td:first-child { box-shadow:inset 3px 0 0 var(--amber); }
-    .mono { font-family:var(--font-code); font-size:10px; }
+    .mono { font-family:var(--font-code); font-size:13px; }
     .strong { font-weight:750; color:var(--text); }
     .sql-text { max-width:340px; }
     .sql-text a { color:var(--text-2); text-decoration:none; }
@@ -158,7 +161,9 @@
     .detail-cell strong { font-size:11px; overflow-wrap:anywhere; }
     .source-block { border:1px solid var(--line); border-radius:10px; padding:12px; margin-top:12px; }
     .source-title { display:flex; align-items:center; gap:8px; flex-wrap:wrap; font-size:11px; font-weight:750; margin:4px 0 8px; }
-    .sql-box { margin:0 0 8px; background:var(--code-bg); color:var(--code-ink); border-radius:9px; padding:13px; font:11px/1.65 var(--font-code); white-space:pre-wrap; overflow-wrap:anywhere; max-height:25rem; overflow:auto; }
+    .sql-box { margin:0 0 8px; background:var(--code-bg); color:var(--code-ink); border-radius:9px; padding:13px; font:13px/1.55 var(--font-code); white-space:pre-wrap; overflow-wrap:anywhere; max-height:25rem; overflow:auto; }
+    .sql-box.sql-preview { max-height:8.5rem; }
+    .sql-fold.is-open .sql-box.sql-preview { max-height:none; }
     .sql-box code { font:inherit; color:inherit; }
     .blocker-banner { display:flex; align-items:center; justify-content:space-between; gap:15px; background:var(--amber-banner); border:1px solid var(--amber-line); border-radius:10px; padding:13px 15px; margin-bottom:14px; }
     .blocker-banner strong { font-size:12px; }
@@ -170,7 +175,20 @@
     .chain-node .sid { font-size:10px; color:var(--muted); }
     .chain-node .node-title { font-size:12px; font-weight:750; margin:5px 0; }
     .chain-node .node-meta { font-size:10px; color:var(--muted); line-height:1.6; margin-bottom:4px; }
-    .chain-arrow { display:grid; place-items:center; color:var(--arrow); font-size:18px; flex:none; }
+    .chain-node > summary { line-height:1.7; overflow-wrap:anywhere; }
+    .chain-node > .chain-node { border-inline-start:3px solid var(--connector); }
+    .chain-cross-reference { padding:6px 8px; border-inline-start:2px dashed var(--connector); color:var(--text-2); }
+    .chain-cross-reference a { color:var(--blue-ink); }
+    #page-blocking,#page-sessions,.drawer { font-size:13px; }
+    #page-blocking .page-title,#page-sessions .page-title { font-size:24px; }
+    #page-blocking .section-title,#page-sessions .section-title,.drawer h4 { font-size:15px; }
+    #page-blocking .section-sub,#page-sessions .section-sub,#page-blocking .tag,#page-sessions .tag { font-size:11px; }
+    #page-blocking td,#page-sessions td { font-size:13px; }
+    #page-blocking a,#page-sessions a { color:var(--blue-ink); }
+    #page-blocking .sql-box,#page-sessions .session-details .sql-box,.drawer .sql-box { font-size:13px; }
+    .session-link,.session-identifier,.chain-level .node-title { font-family:var(--font-code); }
+    .session-link { padding:4px 7px; color:var(--blue-ink); }
+    .print-session-id,.print-instance { display:none; }
     .plan-layout { display:grid; grid-template-columns:270px minmax(0,1fr); gap:14px; }
     .plan-list-head { padding-bottom:9px; }
     .plan-list-item { display:block; width:100%; text-align:left; padding:12px; border:0; border-top:1px solid var(--line-soft); background:var(--surface); cursor:pointer; color:inherit; }
@@ -179,7 +197,8 @@
     .plan-list-item:focus-visible { outline:2px solid var(--focus); outline-offset:-2px; }
     .plan-query { display:block; font-size:11px; font-weight:700; line-height:1.5; overflow-wrap:anywhere; }
     .plan-meta { display:block; font-size:10px; color:var(--muted); margin-top:5px; }
-    .plan-canvas { padding:18px; min-height:390px; }
+    .plan-canvas { padding:14px; }
+    .plan-sql-head a { color:var(--blue-ink); }
     .js .plan-panel:not(.selected),.js .sql-detail:not(.selected) { display:none; }
     .plan-summary { display:flex; justify-content:space-between; gap:15px; flex-wrap:wrap; margin-bottom:14px; }
     .plan-sql-panel { border:1px solid var(--line); border-radius:10px; padding:12px; margin:12px 0; background:var(--surface-3); }
@@ -187,11 +206,6 @@
     .plan-meta-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px; margin:12px 0; }
     .plan-meta-cell { border:1px solid var(--line-soft); background:var(--surface-2); border-radius:8px; padding:9px; min-width:0; }
     .plan-meta-cell strong { display:block; font-size:10px; overflow-wrap:anywhere; }
-    .plan-flow { display:flex; flex-direction:column; align-items:center; padding:10px 0; }
-    .plan-node { width:min(500px,92%); border:1px dashed var(--line-strong); border-radius:10px; background:var(--surface); padding:12px 14px; }
-    .plan-node-top { display:flex; align-items:center; justify-content:space-between; gap:10px; }
-    .plan-op { font-size:12px; font-weight:750; }
-    .plan-node-meta { display:flex; gap:8px 14px; flex-wrap:wrap; margin-top:8px; font-size:10px; color:var(--muted); }
     .plan-runtime-note { padding:10px 12px; background:var(--surface-2); border:1px solid var(--line); border-radius:8px; color:var(--text-3); font-size:10px; line-height:1.6; margin:10px 0; }
     .resource-grid { grid-template-columns:repeat(3,minmax(0,1fr)); margin-bottom:14px; }
     .resource-card { padding:15px; }
@@ -205,7 +219,7 @@
     .empty { padding:25px; text-align:center; color:var(--muted); font-size:11px; margin:0; }
     .empty-filter { display:none; padding:16px 10px; color:var(--muted); text-align:center; font-size:10px; }
     .session-details { display:none; }
-    .report-section { min-width:0; margin:0 0 14px; padding:17px 18px; border:1px solid var(--line); border-radius:var(--radius); background:var(--surface); box-shadow:var(--shadow); scroll-margin-top:80px; }
+    .report-section { min-width:0; margin:0 0 14px; padding:17px 18px; border:1px solid var(--line); border-radius:var(--radius); background:var(--surface); scroll-margin-top:80px; }
     .report-section .section-heading { display:flex; align-items:center; gap:8px; padding-bottom:10px; margin-bottom:6px; border-bottom:1px solid var(--line-soft); }
     .report-section .section-heading h2 { margin:0; font-size:13px; font-weight:750; overflow-wrap:anywhere; }
     .report-section p { color:var(--muted); font-size:11px; line-height:1.7; overflow-wrap:anywhere; }
@@ -240,6 +254,9 @@
     .overlay { position:fixed; inset:0; z-index:40; background:var(--backdrop); }
     .overlay[hidden],.drawer[hidden],.modal-wrap[hidden] { display:none; }
     .drawer { position:fixed; z-index:41; right:0; top:0; bottom:0; width:min(560px,94%); overflow:auto; padding:22px; background:var(--surface); box-shadow:var(--drawer-shadow); }
+    .drawer section,.session-details article { padding-block:12px; border-block-start:1px solid var(--line); }
+    .drawer h4,.session-details h4 { margin:0 0 8px; }
+    .drawer a { color:var(--blue-ink); }
     .modal-wrap { position:fixed; z-index:41; inset:0; display:flex; align-items:center; justify-content:center; padding:20px; pointer-events:none; }
     .modal { width:min(760px,100%); max-height:92%; overflow:auto; padding:20px; border-radius:14px; background:var(--surface); box-shadow:var(--modal-shadow); pointer-events:auto; }
     .modal .report-section { box-shadow:none; }
@@ -251,26 +268,33 @@
     .toast.show { opacity:1; transform:translate(-50%,0); }
     .toast.success { background:var(--green); }
     .toast.error { background:var(--red); }
-    @media (max-width:1120px) { .app { grid-template-columns:210px minmax(0,1fr); }.content { padding:22px 20px; }.kpi-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }.overview-grid,.lower-grid,.two-col { grid-template-columns:minmax(0,1fr); }.instance-context { display:none; } }
+    @media (max-width:1120px) { .app { grid-template-columns:210px minmax(0,1fr); }.content { padding:22px 20px; }.kpi-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }.overview-grid,.lower-grid,.two-col { grid-template-columns:minmax(0,1fr); }.instance-context { flex-basis:100%; } }
     @media (max-width:850px) { .app { display:block; }.sidebar { position:static; height:auto; padding:12px 16px; display:block; }.brand { padding:0; border:0; }.nav-heading,.sidebar-bottom { display:none; }.nav-links { display:flex; overflow-x:auto; padding-top:10px; }.nav-links a { flex:0 0 auto; }.topbar { position:static; align-items:flex-start; flex-wrap:wrap; padding:10px 16px; }.page-head { display:block; }.head-right { justify-content:flex-start; margin-top:10px; }.resource-grid,.plan-layout { grid-template-columns:minmax(0,1fr); }.plan-meta-grid { grid-template-columns:repeat(2,minmax(0,1fr)); } }
-    @media (max-width:560px) { .content { padding:16px 10px 32px; }.top-actions .button { flex:1 1 auto; }.kpi-grid,.evidence-row,.detail-grid,.signal-grid { grid-template-columns:minmax(0,1fr); }.page-title { font-size:20px; }.fields { grid-template-columns:minmax(0,1fr); gap:2px; }.fields dd { margin-bottom:7px; }.input { min-width:0; width:100%; } }
+    @media (max-width:560px) { .content { padding:16px 10px 32px; }.top-actions .button { flex:1 1 auto; }.kpi-grid,.evidence-row,.detail-grid,.signal-grid { grid-template-columns:minmax(0,1fr); }.page-title { font-size:20px; }.fields { grid-template-columns:minmax(0,1fr); gap:2px; }.fields dd { margin-bottom:7px; }.input { min-width:0; width:100%; }.drawer { width:100%; padding:16px; }.chain-node > :not(summary) { margin-inline:6px; } }
     @media (prefers-reduced-motion:reduce) { *,*::before,*::after { transition:none!important; }.button:active:not(:disabled),.toast.show { transform:none; } }
     @media print {
       :root { --bg:var(--print); --shadow:none; }
       .app { display:block; }
       .sidebar,.topbar,.button,.table-toolbar,.empty-filter,.overlay,.drawer,.modal-wrap,.toast { display:none!important; }
       .js .page,.js .sql-detail,.js .plan-panel { display:block!important; }
+      .session-details { display:block; }
+      .print-instance { display:flex; gap:6px; }
+      .print-session-id { display:inline; }
       .page { break-before:page; }
       .content { max-width:none; padding:0; }
       .card,.report-section,details { box-shadow:none; break-inside:avoid; }
       .table-wrap { overflow:visible; }
-      th,td { padding:4px 6px; }
-      .sql-box,.code-block,.code-block pre { max-height:none; overflow:visible; background:var(--print); color:var(--text); border:1px solid var(--line); }
-      details[data-expandable] > *:not(summary) { display:block!important; }
+      #page-blocking .card,#page-blocking .report-section,#page-blocking details,#page-sessions .card,#page-sessions details { break-inside:auto; }
+      #page-blocking table,#page-sessions table { min-width:0; }
+      thead { display:table-header-group; }
+      tr { break-inside:avoid; }
+      th,td { padding:4px 6px; overflow-wrap:anywhere; }
+      .sql-box,.sql-box.sql-preview,.code-block,.code-block pre { max-height:none; overflow:visible; background:var(--print); color:var(--text); border:1px solid var(--line); }
     }
   </style>
 </head>
 <body>
+  <div class="print-instance" aria-label="当前诊断目标实例">{{INSTANCE_CHIPS}}</div>
   <div class="app">
     <aside class="sidebar">
       <div class="brand"><span class="brand-mark">D</span><div><span class="brand-name">DBA Toolkit</span><span class="brand-sub">{{WORKBENCH_NAME}}</span></div></div>
@@ -292,53 +316,53 @@
         <section class="page active" id="page-overview" data-page-title="诊断总览" aria-label="诊断总览">
           <header class="page-head" id="summary">
             <div><span class="eyebrow">慢 SQL 诊断 · 只读现场快照</span><h1 class="page-title">{{TITLE}}</h1>
-              <p class="hero-description">主要问题：{{PRIMARY_PROBLEM}} · 当前观测：{{OBSERVED_NOW}} · 采集完整性：{{COMPLETENESS}} · 快照一致性：{{SNAPSHOT_CONSISTENCY}}</p></div>
+              <p class="hero-description">{{HERO_OBSERVATION}}采集完整性：{{COMPLETENESS}} · 快照一致性：{{SNAPSHOT_CONSISTENCY}}</p></div>
             <div class="head-right"><span class="status-pill {{STATUS_CLASS}}"><i class="status-dot" aria-hidden="true"></i>{{STATUS}}</span><span class="last-refresh">采集结束 {{CAPTURE_TIME}}</span></div>
           </header>
           {{STATUS_NOTE}}
           <div class="grid kpi-grid">{{KPIS}}</div>
           <div class="grid overview-grid">
-            <section class="{{DIAGNOSIS_CLASS}}" id="root-assessment" aria-label="当前首要诊断结论">{{DIAGNOSIS}}</section>
-            <div class="card card-pad"><div class="section-head"><div><div class="section-title">业务影响 TOP 3</div><div class="section-sub">按诊断分诊优先级排序 · 点击查看会话详情</div></div></div><div class="priority-list">{{TOP_IMPACT}}</div></div>
+            <section class="{{DIAGNOSIS_CLASS}}" id="root-assessment" aria-label="诊断结论">{{DIAGNOSIS}}</section>
+            <div class="card card-pad"><div class="section-head"><div><div class="section-title">优先排查会话</div></div></div><div class="priority-list">{{TOP_IMPACT}}</div></div>
           </div>
           <div class="grid lower-grid">
             <div class="card card-pad"><div class="section-head"><div><div class="section-title">数据库内部资源</div><div class="section-sub">来自数据库会话与等待；主机 CPU、MEM、IO 请参考 Zabbix 等主机监控</div></div><a class="button" href="#evidence">资源与引擎诊断</a></div>{{OVERVIEW_RESOURCES}}</div>
-            <div class="card card-pad"><div class="section-head"><div><div class="section-title">实例与采集信息</div><div class="section-sub">各采集器顺序执行，不构成原子快照</div></div><a class="button" href="#collection-quality">采集完整性</a></div><div class="detail-grid">{{REPORT_INFO}}</div></div>
+            <div class="card card-pad"><div class="section-head"><div><div class="section-title">采集信息</div><div class="section-sub">顺序采样，非原子快照</div></div><a class="button" href="#collection-quality">采集完整性</a></div><div class="detail-grid">{{REPORT_INFO}}</div></div>
           </div>
-          <div class="footer-note">诊断顺序：确认影响面 → 找根阻塞与当前执行 SQL → 核对计划与资源 → 人工决定处置</div>
         </section>
         <section class="page" id="page-sql" data-page-title="当前执行 SQL" aria-label="当前执行 SQL">
-          <div class="page-head"><div><h1 class="page-title">当前执行 SQL</h1><p class="page-desc">本次采集中仍在执行或等待的请求，按影响排序。点击行查看完整 SQL、来源与性能证据。</p></div><div class="head-right"><span class="tag tag-blue">当前活动请求</span><span class="tag tag-gray">单次采集</span></div></div>
+          <div class="page-head"><h1 class="page-title">当前请求</h1></div>
           {{SQL_CONCURRENCY}}
-          <div class="card table-card"><div class="card-pad"><div class="section-head"><div><div class="section-title">当前执行 SQL 列表</div><div class="section-sub">{{SQL_SUMMARY}}</div></div><div class="table-toolbar"><input class="input" id="sqlSearch" type="search" aria-label="搜索当前执行 SQL" placeholder="{{SQL_SEARCH_PLACEHOLDER}}"></div></div></div>{{SQL_LIST}}</div>
+          <div class="card table-card"><div class="card-pad"><div class="section-head"><div><div class="section-title">请求列表</div><div class="section-sub">{{SQL_SUMMARY}}</div></div><div class="table-toolbar"><input class="input" id="sqlSearch" type="search" aria-label="搜索当前执行 SQL" placeholder="{{SQL_SEARCH_PLACEHOLDER}}"></div></div></div>{{SQL_LIST}}<p class="empty" id="sqlNoResults" role="status" hidden>无匹配 SQL。</p></div>
           <section class="panel-group" id="current-requests" aria-label="选中 SQL 详情">{{CURRENT_REQUESTS}}</section>
         </section>
         <section class="page" id="page-blocking" data-page-title="阻塞分析" aria-label="阻塞分析">
-          <div class="page-head"><div><h1 class="page-title">阻塞分析</h1><p class="page-desc">从根阻塞会话出发，查看阻塞链、事务、当前或上一条 SQL、锁资源和下游会话。</p></div><div class="head-right"><span class="tag tag-red">优先恢复业务</span></div></div>
+          <div class="page-head"><div><h1 class="page-title">阻塞分析</h1></div></div>
           {{BLOCKER_BANNER}}
-          <section class="card card-pad" id="blocking-chain"><div class="section-head"><div><div class="section-title">阻塞关系图</div><div class="section-sub">根阻塞 → 直接被阻塞 → 下游会话</div></div></div>{{BLOCKING_CHAIN}}</section>
-          <div class="panel-group" id="manual-action"><p class="note">人工处置参考 · Toolkit 不执行 KILL、TERMINATE 或 CANCEL</p>{{RECOVERY}}</div>
-          <div class="panel-group">{{ROOT_DETAILS}}</div>
+          <section class="card card-pad" id="blocking-chain"><div class="section-head"><div><div class="section-title">阻塞关系图</div></div></div>{{BLOCKING_CHAIN}}</section>
+          <div class="panel-group" id="blocking-relations">{{BLOCKING_LOCKS}}<a href="#session-appendix">采集详情</a></div>
           <section class="panel-group" id="transactions">{{TRANSACTIONS}}</section>
+          <div class="panel-group" id="blocking-details">{{ROOT_DETAILS}}</div>
+          <div class="panel-group" id="manual-action"><p class="note">Toolkit 不执行 KILL、TERMINATE 或 CANCEL</p>{{RECOVERY}}</div>
         </section>
         <section class="page" id="page-plans" data-page-title="执行计划" aria-label="执行计划">
-          <div class="page-head"><div><h1 class="page-title">当前 SQL 执行计划</h1><p class="page-desc">计划只与当前 SQL 按数据库原生标识关联；不重新执行 SQL，不使用其他 SQL 的计划替代，不展示模拟计划。</p></div><div class="head-right"><span class="tag tag-blue">当前请求关联计划</span></div></div>
+          <div class="page-head"><h1 class="page-title">计划获取</h1></div>
           <section id="plans" aria-label="执行计划">{{PLANS}}</section>
         </section>
         <section class="page" id="page-resources" data-page-title="资源与引擎诊断" aria-label="资源与引擎诊断">
-          <div class="page-head"><div><h1 class="page-title">资源与引擎诊断</h1><p class="page-desc">数据库内部的 CPU 调度、内存授予、I/O 等待、并发与引擎专项信号。主机 CPU、MEM、IO 不在 Toolkit 采集范围，请参考 Zabbix 等主机监控；不根据单次快照判断容量瓶颈。</p></div><div class="head-right"><span class="tag tag-blue">容量与引擎健康</span></div></div>
+          <div class="page-head"><div><h1 class="page-title">资源与等待</h1><p class="page-desc">主机 CPU、MEM、IO 请查主机监控。</p></div></div>
           <section id="evidence" aria-label="数据库内部资源">{{RESOURCE_JUDGEMENT}}<div class="grid resource-grid">{{RESOURCE_CARDS}}</div></section>
-          <div class="card card-pad"><div class="section-head"><div><div class="section-title">数据库引擎专项信号</div><div class="section-sub">按数据库类型展示，不跨引擎套用</div></div><span class="tag tag-gray">{{ENGINE_NAME}}</span></div><div class="signal-grid">{{ENGINE_SIGNALS}}</div></div>
+          {{ENGINE_SIGNALS}}
         </section>
         <section class="page" id="page-sessions" data-page-title="活跃会话" aria-label="活跃会话">
-          <div class="page-head"><div><h1 class="page-title">活跃会话</h1><p class="page-desc">会话状态、来源、资源与阻塞关系。点击行查看完整来源、事务和 SQL。</p></div><div class="head-right"><span class="tag tag-blue">会话快照</span></div></div>
+          <div class="page-head"><h1 class="page-title">会话列表</h1></div>
           <div class="card table-card">
-            <div class="card-pad"><div class="section-head"><div><div class="section-title">会话列表</div><div class="section-sub">{{SESSION_SUMMARY}}</div></div><div class="table-toolbar"><span id="filteredCount" class="note"></span><input class="input" id="sessionSearch" type="search" aria-label="搜索会话" placeholder="{{SESSION_SEARCH_PLACEHOLDER}}"><select class="select" id="sessionFilter" aria-label="按分类筛选会话"><option value="all">全部会话</option><option value="blocking">根阻塞</option><option value="blocked">被阻塞</option><option value="active">执行中</option><option value="idle">空闲</option></select></div></div></div>
+            <div class="card-pad"><div class="section-head"><div><div class="section-title">会话列表</div><div class="section-sub">{{SESSION_SUMMARY}}</div></div><div class="table-toolbar"><span id="filteredCount" class="note" role="status"></span><input class="input" id="sessionSearch" type="search" aria-label="搜索会话" placeholder="{{SESSION_SEARCH_PLACEHOLDER}}"><select class="select" id="sessionStateFilter" aria-label="按会话状态筛选"><option value="">全部会话状态</option>{{SESSION_STATES}}</select><select class="select" id="sessionFilter" aria-label="按阻塞角色筛选"><option value="all">全部阻塞角色</option><option value="blocking">根阻塞</option><option value="candidate">根阻塞候选</option><option value="blocked">被阻塞</option><option value="clear">未参与阻塞</option><option value="unknown">未核验</option></select></div></div></div>
             {{SESSION_LIST}}
-            <div id="noResults" class="empty-filter">没有匹配的会话；未采集或被省略的会话不在本地筛选范围内。</div>
+            <div id="noResults" class="empty-filter">无匹配会话。</div>
           </div>
           <div class="session-details" aria-hidden="true">{{SESSION_DETAILS}}</div>
-          <details class="panel-group" id="session-appendix" data-expandable><summary>高级诊断附录 · 采集质量与原始证据</summary><div id="collection-quality-panel"><a href="#collection-quality">查看采集完整性</a>{{QUALITY}}</div>{{APPENDIX}}</details>
+          <details class="panel-group" id="session-appendix" data-expandable><summary>采集详情</summary><div id="collection-quality-panel"><a href="#collection-quality">查看采集完整性</a>{{QUALITY}}</div>{{BLOCKING_RELATIONS}}{{APPENDIX}}</details>
         </section>
       </div>
     </main>
@@ -351,7 +375,7 @@
   <div class="modal-wrap" id="recoveryModal" hidden>
     <div class="modal" role="dialog" aria-modal="true" aria-labelledby="recoveryTitle">
       <div class="dialog-head"><h3 id="recoveryTitle">人工处置参考</h3><button class="dialog-close" id="recoveryClose" type="button" aria-label="关闭人工处置参考">×</button></div>
-      <p class="note">仅为纯文本，Toolkit 不连接数据库执行；执行前须重新核对会话身份、事务归属和回滚风险。</p>
+      {{RECOVERY_NOTE}}
       <div id="recoveryBody"></div>
     </div>
   </div>
@@ -381,6 +405,12 @@
         document.body.removeChild(area);
         return copied;
       }
+      function sampleCopyValue(button) {
+        var key = button.getAttribute('data-copy-key');
+        var entry = key && document.querySelector('#copyTextPool [data-copy-key="' + key + '"]');
+        return entry ? entry.getAttribute('data-copy-value') : button.getAttribute('data-copy');
+      }
+
       function copyText(value, button) {
         var originalLabel = button.textContent;
         button.disabled = true;
@@ -439,9 +469,19 @@
 
       var sqlRows = all('table[data-sql-table] tbody tr');
       var sqlDetails = all('.sql-detail');
+      var sqlSearch = document.getElementById('sqlSearch');
+      var sqlEmpty = document.getElementById('sqlNoResults');
+      var sqlSelected = null;
       function selectSql(index) {
+        sqlSelected = index;
         sqlDetails.forEach(function (item) { item.classList.toggle('selected', item.getAttribute('data-sql-detail') === index); });
-        sqlRows.forEach(function (row) { row.classList.toggle('selected', row.getAttribute('data-sql-index') === index); });
+        sqlRows.forEach(function (row) {
+          var selected = row.getAttribute('data-sql-index') === index;
+          row.classList.toggle('selected', selected);
+          var link = row.querySelector('a');
+          if (link && selected) { link.setAttribute('aria-current', 'true'); }
+          else if (link) { link.removeAttribute('aria-current'); }
+        });
       }
       var planItems = all('[data-plan-select]');
       var planPanels = all('[data-plan-panel]');
@@ -449,15 +489,24 @@
         planItems.forEach(function (item) { item.classList.toggle('selected', item.getAttribute('data-plan-select') === index); });
         planPanels.forEach(function (item) { item.classList.toggle('selected', item.getAttribute('data-plan-panel') === index); });
       }
-      function reveal(id) {
+      function reveal(id, focus) {
         var node = id ? document.getElementById(id) : null;
         if (!node) { return; }
         var page = node.closest('.page');
         if (page) { activate(page.id); }
         var detail = node.closest('.sql-detail');
-        if (detail) { selectSql(detail.getAttribute('data-sql-detail')); }
+        if (detail) {
+          var index = detail.getAttribute('data-sql-detail');
+          var row = sqlRows.find(function (entry) { return entry.getAttribute('data-sql-index') === index; });
+          if (row && row.hidden) { sqlSearch.value = ''; applySqlFilter(); }
+          selectSql(index);
+        }
         for (var parent = node; parent; parent = parent.parentElement) {
           if (parent.tagName === 'DETAILS') { parent.open = true; }
+        }
+        if (focus) {
+          if (node.getAttribute('tabindex') === null) { node.setAttribute('tabindex', '-1'); }
+          node.focus({preventScroll:true});
         }
         updateToggle();
       }
@@ -468,14 +517,16 @@
       var drawerBody = document.getElementById('drawerBody');
       var modal = document.getElementById('recoveryModal');
       var recoveryBody = document.getElementById('recoveryBody');
+      var workspace = document.querySelector('.app');
       var lastFocus = null;
       function closeDialogs() {
         drawer.hidden = true; modal.hidden = true; overlay.hidden = true;
+        workspace.inert = false;
         if (lastFocus && lastFocus.focus) { lastFocus.focus(); }
         lastFocus = null;
       }
       function openDialog(dialog, origin, focusTarget) {
-        lastFocus = origin; overlay.hidden = false; dialog.hidden = false;
+        lastFocus = origin; overlay.hidden = false; dialog.hidden = false; workspace.inert = true;
         if (focusTarget && focusTarget.focus) { focusTarget.focus(); }
       }
       function cloneWithoutIds(source) {
@@ -484,16 +535,18 @@
         all('[id]', copy).forEach(function (item) { item.removeAttribute('id'); });
         return copy;
       }
-      function openDrawer(row) {
-        var source = document.querySelector('[data-session-detail="' + row.getAttribute('data-detail-index') + '"]');
+      function openDrawer(row, origin, sessionId) {
+        var source = row && document.querySelector('[data-session-detail="' + row.getAttribute('data-detail-index') + '"]');
         drawerBody.textContent = '';
         if (source) {
           var copy = cloneWithoutIds(source);
           copy.removeAttribute('data-session-detail');
           drawerBody.appendChild(copy);
+        } else {
+          drawerBody.textContent = '本次报告未保留该会话的详情或身份尚未确认。请查看对应阻塞关系和采集限制。';
         }
-        drawerTitle.textContent = '会话详情：' + (row.getAttribute('data-session') || '');
-        openDialog(drawer, row, document.getElementById('drawerClose'));
+        drawerTitle.textContent = '会话详情：' + sessionId;
+        openDialog(drawer, origin, document.getElementById('drawerClose'));
       }
       function openRecovery(origin) {
         var source = document.getElementById('immediate-recovery');
@@ -514,26 +567,53 @@
       overlay.addEventListener('click', closeDialogs);
       document.getElementById('openRecovery').addEventListener('click', function (event) { openRecovery(event.target); });
       document.addEventListener('keydown', function (event) {
-        if (event.key === 'Escape' && (!drawer.hidden || !modal.hidden)) { closeDialogs(); }
+        var dialog = !drawer.hidden ? drawer : !modal.hidden ? modal : null;
+        if (!dialog) { return; }
+        if (event.key === 'Escape') { event.preventDefault(); closeDialogs(); return; }
+        if (event.key !== 'Tab') { return; }
+        var controls = all('button,a[href],summary,input,select,textarea,[tabindex]', dialog).filter(function (control) {
+          return !control.disabled && control.getAttribute('tabindex') !== '-1' && control.getClientRects().length;
+        });
+        var index = controls.indexOf(document.activeElement);
+        if (event.shiftKey ? index <= 0 : index < 0 || index === controls.length - 1) {
+          event.preventDefault(); controls[event.shiftKey ? controls.length - 1 : 0].focus();
+        }
       });
 
       var sessionRows = all('table[data-session-search] tbody tr');
       document.addEventListener('click', function (event) {
         var target = event.target;
         if (!target || !target.closest) { return; }
-        var copyButton = target.closest('[data-copy]');
-        if (copyButton) { copyText(copyButton.getAttribute('data-copy') || '', copyButton); return; }
+        var copyButton = target.closest('[data-copy],[data-copy-key],[data-copy-ref]');
+        if (copyButton) {
+          var reference = copyButton.getAttribute('data-copy-ref');
+          var section = reference && document.getElementById(reference.slice(1));
+          var source = reference ? section && section.querySelector('[data-copy],[data-copy-key]') : copyButton;
+          if (source) { copyText(sampleCopyValue(source), copyButton); }
+          return;
+        }
+        var sqlToggle = target.closest('[data-sql-expand]');
+        if (sqlToggle) {
+          var fold = sqlToggle.closest('.sql-fold');
+          if (fold) {
+            var opened = fold.classList.toggle('is-open');
+            sqlToggle.textContent = opened ? '收起 SQL' : '展开完整 SQL';
+            sqlToggle.setAttribute('aria-expanded', String(opened));
+          }
+          return;
+        }
         var link = target.closest('a[href^="#"]');
         if (link) {
-          if (!modal.hidden || !drawer.hidden) { closeDialogs(); }
-          reveal((link.getAttribute('href') || '').slice(1));
+          var leavingDialog = !modal.hidden || !drawer.hidden;
+          if (leavingDialog) { closeDialogs(); }
+          reveal((link.getAttribute('href') || '').slice(1), leavingDialog);
           return;
         }
         var opener = target.closest('[data-open-session]');
         if (opener) {
           var sid = opener.getAttribute('data-open-session');
           var match = sessionRows.filter(function (row) { return row.getAttribute('data-session') === sid; })[0];
-          if (match) { openDrawer(match); }
+          openDrawer(match, opener, sid);
           return;
         }
         var planItem = target.closest('[data-plan-select]');
@@ -547,53 +627,70 @@
             action(row);
           });
           row.addEventListener('keydown', function (event) {
-            if (event.key === 'Enter' || event.key === ' ') { if (event.preventDefault) { event.preventDefault(); } action(row); }
+            if (event.target === row && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); action(row); }
           });
         });
       }
-      bindRows(sessionRows, openDrawer);
+      bindRows(sessionRows, function (row) { openDrawer(row, row, row.getAttribute('data-session')); });
       bindRows(sqlRows, function (row) { selectSql(row.getAttribute('data-sql-index')); });
 
       var search = document.getElementById('sessionSearch');
       var filter = document.getElementById('sessionFilter');
+      var stateFilter = document.getElementById('sessionStateFilter');
       var count = document.getElementById('filteredCount');
       var empty = document.getElementById('noResults');
       function applySessionFilter() {
         var query = search.value.trim().toLocaleLowerCase();
         var kind = filter.value || 'all';
+        var state = stateFilter.value;
         var visible = 0;
         sessionRows.forEach(function (row) {
           var match = (!query || row.textContent.toLocaleLowerCase().indexOf(query) !== -1) &&
-            (kind === 'all' || row.getAttribute('data-filter') === kind);
+            (kind === 'all' || row.getAttribute('data-filter') === kind) &&
+            (!state || row.getAttribute('data-native-state') === state);
           row.hidden = !match; if (match) { visible += 1; }
         });
-        count.textContent = (query || kind !== 'all') ? ('筛选命中 ' + visible + ' / ' + sessionRows.length + ' 个会话')
+        count.textContent = (query || state || kind !== 'all') ? ('筛选命中 ' + visible + ' / ' + sessionRows.length + ' 个会话')
           : ('报告展示 ' + sessionRows.length + ' 个会话');
         empty.style.display = sessionRows.length > 0 && visible === 0 ? 'block' : 'none';
       }
       search.addEventListener('input', applySessionFilter);
       filter.addEventListener('change', applySessionFilter);
+      stateFilter.addEventListener('change', applySessionFilter);
       applySessionFilter();
-      var sqlSearch = document.getElementById('sqlSearch');
+      var sqlSamples = new Map(sqlDetails.map(function (detail) {
+        var sample = detail.querySelector('.code-copyable [data-copy],.code-copyable [data-copy-key]');
+        return [detail.getAttribute('data-sql-detail'), sample ? sampleCopyValue(sample) : ''];
+      }));
       function applySqlFilter() {
         var query = sqlSearch.value.trim().toLocaleLowerCase();
-        sqlRows.forEach(function (row) { row.hidden = !!query && row.textContent.toLocaleLowerCase().indexOf(query) === -1; });
+        var matches = [];
+        sqlRows.forEach(function (row) {
+          var index = row.getAttribute('data-sql-index');
+          var sample = sqlSamples.get(index) || '';
+          var context = row.getAttribute('data-sql-context') || '';
+          row.hidden = !!query && ![sample, context].some(function (value) {
+            return value.toLocaleLowerCase().includes(query);
+          });
+          if (!row.hidden && index) { matches.push(index); }
+        });
+        sqlEmpty.hidden = !query || matches.length > 0;
+        selectSql(matches.includes(sqlSelected) ? sqlSelected : matches[0] || null);
       }
       sqlSearch.addEventListener('input', applySqlFilter);
-      if (sqlRows.length) { selectSql(sqlRows[0].getAttribute('data-sql-index')); }
-      else if (sqlDetails.length) { selectSql(sqlDetails[0].getAttribute('data-sql-detail')); }
+      applySqlFilter();
       if (planItems.length) { selectPlan(planItems[0].getAttribute('data-plan-select')); }
 
       var beforePrint = null;
       function preparePrint() {
         if (beforePrint !== null) { return; }
-        beforePrint = expandable.map(function (item) { return item.open; });
-        expandable.forEach(function (item) { item.open = true; });
-        sessionRows.concat(sqlRows).forEach(function (row) { row.hidden = false; }); empty.style.display = 'none';
+        beforePrint = all('details', workspace).map(function (item) { return [item, item.open]; });
+        beforePrint.forEach(function (state) { state[0].open = true; });
+        sessionRows.concat(sqlRows).forEach(function (row) { row.hidden = false; }); empty.style.display = 'none'; sqlEmpty.hidden = true;
       }
       function restorePrint() {
         if (beforePrint === null) { return; }
-        expandable.forEach(function (item, index) { item.open = beforePrint[index]; }); beforePrint = null;
+        beforePrint.forEach(function (state) { state[0].open = state[1]; }); beforePrint = null;
         applySessionFilter(); applySqlFilter(); updateToggle();
       }
       window.addEventListener('beforeprint', preparePrint); window.addEventListener('afterprint', restorePrint);

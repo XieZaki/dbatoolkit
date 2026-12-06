@@ -4,6 +4,19 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
 
+from dba.blocking import (
+    NativeEdge,
+    analyze_edges,
+    asset_samples,
+    project_topology,
+    reachable,
+    shared_graph,
+    shared_root_eligible,
+    sqlserver_blocking_requests,
+    sqlserver_connection_key,
+    sqlserver_request_identity,
+    sqlserver_request_key,
+)
 from dba.collectors import CollectorResult
 from dba.core import (
     DatabaseInstance,
@@ -99,27 +112,12 @@ def blocking_graph(requests: list[dict[str, Any]]) -> dict[str, Any]:
         elif blocker > 0:
             children.setdefault(blocker, set()).add(sid)
             parents.setdefault(sid, set()).add(blocker)
-    roots = sorted(set(children) - set(parents))
-    # Kahn's algorithm: every edge processed once, no recursive stack growth.
-    nodes = set(children) | set(parents)
-    indegree = {node: len(parents.get(node, set())) for node in nodes}
-    queue = [node for node in nodes if indegree[node] == 0]
-    processed: set[int] = set()
-    while queue:
-        node = queue.pop()
-        processed.add(node)
-        for child in children.get(node, set()):
-            indegree[child] -= 1
-            if indegree[child] == 0:
-                queue.append(child)
-    unresolved = sorted(nodes - processed)
+    topology = analyze_edges((parent, child) for parent, kids in children.items() for child in kids)
+    roots = topology.roots
+    unresolved = topology.unresolved
     if unresolved:
-        anomalies.append(
-            {
-                "reason": "cycle or descendant of cycle; root attribution unavailable",
-                "sessions": unresolved,
-            }
-        )
+        anomalies.append({"reason": "cycle or descendant of cycle; root attribution unavailable",
+                          "sessions": unresolved})
     for sid, owners in parents.items():
         if len(owners) > 1:
             anomalies.append(
@@ -129,11 +127,11 @@ def blocking_graph(requests: list[dict[str, Any]]) -> dict[str, Any]:
                     "blockers": sorted(owners),
                 }
             )
-    normalized_children = {k: sorted(v) for k, v in children.items()}
+    normalized_children = topology.children
     root_descendants = {root: descendants(root, normalized_children) for root in roots}
     influence: list[dict[str, Any]] = []
-    for node in sorted(nodes):
-        affected = descendants(node, normalized_children)
+    for node in sorted(topology.children.keys() | topology.parents.keys()):
+        direct, indirect, total = topology.impact(node)
         influence.append({
             "session_id": node,
             "direct_blocker_ids": sorted(parents.get(node, set())),
@@ -144,9 +142,9 @@ def blocking_graph(requests: list[dict[str, Any]]) -> dict[str, Any]:
             "role": "UNKNOWN" if node in unresolved else
                     "INTERMEDIATE_BLOCKER" if node in parents and node in children else
                     "ROOT_BLOCKER" if node in children else "WAITER",
-            "direct_blocked_count": len(children.get(node, set())),
-            "downstream_blocked_count": len(affected),
-            "indirect_blocked_count": len(affected - children.get(node, set())),
+            "direct_blocked_count": direct,
+            "downstream_blocked_count": total,
+            "indirect_blocked_count": indirect,
             "evidence_status": "UNKNOWN" if anomalies else "SAMPLED",
         })
     influence.sort(key=lambda row: (-row["downstream_blocked_count"], -row["direct_blocked_count"],
@@ -161,14 +159,7 @@ def blocking_graph(requests: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def descendants(root: int, children: dict[int, list[int]]) -> set[int]:
-    seen = {root}
-    pending = [root]
-    while pending:
-        for child in children.get(pending.pop(), []):
-            if child not in seen:
-                seen.add(child)
-                pending.append(child)
-    return seen - {root}
+    return reachable(root, children)
 
 
 def _unique_session_rows(
@@ -191,11 +182,9 @@ def _unique_session_rows(
 
 
 def _attach_session_identity_to_normalized_requests(
-    requests: list[dict[str, Any]], sessions: list[dict[str, Any]],
+    requests: list[dict[str, Any]], sessions_by_id: dict[int, dict[str, Any]],
 ) -> None:
     """Fill missing request identity from one exact, unambiguous session row."""
-    sessions_by_id, ambiguous_session_ids = _unique_session_rows(sessions)
-
     identity_sources = (
         ("username", "login_name"),
         ("client_host", "host_name"),
@@ -204,7 +193,7 @@ def _attach_session_identity_to_normalized_requests(
     )
     for request in requests:
         session_id = request.get("session_id")
-        if type(session_id) is not int or session_id in ambiguous_session_ids:
+        if type(session_id) is not int or request.get("request_session_identity") != "MATCHED":
             continue
         matched_session = sessions_by_id.get(session_id)
         normalized_value = request.get("normalized")
@@ -226,6 +215,7 @@ def _attach_client_tcp_ports(
     requests: list[dict[str, Any]],
     sessions: list[dict[str, Any]],
     connections_by_session: dict[int, list[dict[str, Any]]],
+    connections_by_id: dict[str, list[dict[str, Any]]],
     ambiguous_session_ids: set[int],
     sample: CollectorResult | None,
 ) -> None:
@@ -260,15 +250,7 @@ def _attach_client_tcp_ports(
             attach(row, status)
         return
 
-    def key(value: Any) -> str:
-        return str(value).strip().casefold() if value is not None else ""
-
-    connections_by_id: dict[str, list[dict[str, Any]]] = {}
-    for rows in connections_by_session.values():
-        for connection in rows:
-            if identity := key(connection.get("connection_id")):
-                connections_by_id.setdefault(identity, []).append(connection)
-
+    key = sqlserver_connection_key
     missing = "TRUNCATED" if sample.truncated else "NO_MATCH"
 
     def physical(connection_id: Any, sid: int) -> tuple[str, dict[str, Any] | None]:
@@ -292,8 +274,23 @@ def _attach_client_tcp_ports(
 
     for request in requests:
         sid = number(request.get("session_id"))
-        if "connection_id" in request and sid > 0:
-            attach(request, *physical(request["connection_id"], sid))
+        connection_key = sqlserver_connection_key(request.get("connection_id")) if "connection_id" in request else ""
+        if request.get("request_session_identity") == "IDENTITY_CONFLICT":
+            attach(request, "NO_MATCH")
+        elif connection_key and sid > 0:
+            exact = connections_by_id.get(connection_key, [])
+            connection_login = exact[0].get("session_login_time") if len(exact) == 1 else None
+            same_generation = (
+                len(exact) == 1 and connection_login not in (None, "")
+                and sqlserver_request_identity(request.get("start_time"), connection_login) == "MATCHED"
+            )
+            if len(exact) == 1 and not same_generation:
+                # The row exists, but its login generation cannot carry this request's port.
+                attach(request, "IDENTITY_INCOMPLETE")
+            elif len(exact) != 1 and sample.truncated:
+                attach(request, "TRUNCATED")
+            else:
+                attach(request, *physical(request["connection_id"], sid))
         else:
             attach(request, "NOT_COLLECTED" if "connection_id" not in request else "NO_MATCH")
 
@@ -302,7 +299,9 @@ def _attach_client_tcp_ports(
         login_time = session.get("login_time")
         matches = [
             row for row in connections_by_session.get(sid, [])
-            if sid > 0 and (login_time is None or row.get("session_login_time") in (None, login_time))
+            if sid > 0 and login_time not in (None, "")
+            and row.get("session_login_time") not in (None, "")
+            and row.get("session_login_time") == login_time
         ]
         resolved = [physical(row.get("connection_id"), sid) for row in matches]
         physical_sources = {key(source["connection_id"]): source for _, source in resolved if source is not None}
@@ -329,6 +328,7 @@ def build_slow_report(
 ) -> SlowReport:
     if instance.db_type != DatabaseType.SQLSERVER:
         raise ToolkitError("NotImplemented", "Not implemented for this database type.")
+    results = asset_samples(instance, results)
     by_name = {r.collector_name: r for r in results}
     quality: list[str] = [
         "Sequential DMV samples are not an atomic snapshot; counts are observed values."
@@ -351,7 +351,6 @@ def build_slow_report(
     lock_expected = LOCK_COLLECTOR in optional_collectors
     optional_collectors = tuple(name for name in optional_collectors if name != LOCK_COLLECTOR)
     requests, sessions = rows("active_requests"), rows("active_sessions")
-    _attach_session_identity_to_normalized_requests(requests, sessions)
     transactions, connections = rows("transactions"), rows("connections")
     transactions_incomplete, _ = collection_completeness(results, ("transactions",))
     unfinished_transactions = [r for r in transactions if r.get("transaction_state") in (2, 4, 5)
@@ -374,14 +373,41 @@ def build_slow_report(
     transaction_identity_incomplete, _ = collection_completeness(results, ("active_sessions", "transactions"))
     session_map, ambiguous_session_ids = _unique_session_rows(sessions)
     connection_map: dict[int, list[dict[str, Any]]] = {}
+    connections_by_id: dict[str, list[dict[str, Any]]] = {}
     for connection in connections:
         connection_map.setdefault(number(connection.get("session_id")), []).append(connection)
-    _attach_client_tcp_ports(requests, sessions, connection_map, ambiguous_session_ids, by_name.get("connections"))
+        if identity := sqlserver_connection_key(connection.get("connection_id")):
+            connections_by_id.setdefault(identity, []).append(connection)
+    for request in requests:
+        sampled_sid = number(request.get("session_id"))
+        login = session_map.get(sampled_sid, {}).get("login_time")
+        identity = sqlserver_request_identity(request.get("start_time"), login)
+        connection_key = sqlserver_connection_key(request.get("connection_id")) if "connection_id" in request else ""
+        exact = connections_by_id.get(connection_key, []) if connection_key else []
+        if sampled_sid in ambiguous_session_ids or len(exact) > 1:
+            identity = "IDENTITY_CONFLICT"
+        elif connection_key and len(exact) != 1:
+            # A named connection that was not sampled cannot fall back to the old SID.
+            identity = "IDENTITY_INCOMPLETE"
+        elif exact:
+            connection_login = exact[0].get("session_login_time")
+            connection_identity = sqlserver_request_identity(request.get("start_time"), connection_login)
+            same_login = (login not in (None, "") and connection_login not in (None, "")
+                          and login == connection_login)
+            if (exact[0].get("session_id") != sampled_sid or connection_identity == "IDENTITY_CONFLICT"
+                    or login not in (None, "") and connection_login not in (None, "") and not same_login):
+                identity = "IDENTITY_CONFLICT"
+            elif connection_login in (None, "") or connection_identity != "MATCHED" or identity != "MATCHED" or not same_login:
+                identity = "IDENTITY_INCOMPLETE"
+        request["request_session_identity"] = identity
+    _attach_session_identity_to_normalized_requests(requests, session_map)
+    _attach_client_tcp_ports(requests, sessions, connection_map, connections_by_id,
+                             ambiguous_session_ids, by_name.get("connections"))
     session_port_status = {number(row.get("session_id")): row["client_tcp_port_status"] for row in sessions}
     for request in requests:
         session_id = number(request.get("session_id"))
         session = session_map.get(session_id, {})
-        if session_id not in ambiguous_session_ids:
+        if request["request_session_identity"] == "MATCHED":
             for key in (
                 "login_name",
                 "original_login_name",
@@ -400,8 +426,53 @@ def build_slow_report(
     requests.sort(key=lambda row: number(row.get("elapsed_ms")), reverse=True)
     waiting = [r for r in requests
                if r.get("wait_type") or sqlserver_request_status(r.get("status")) == "SUSPENDED"]
-    blocked = [r for r in requests if number(r.get("blocking_session_id")) > 0]
     graph = blocking_graph(requests)
+    matched_request_sessions = {number(row.get("session_id")) for row in requests
+                                if row["request_session_identity"] == "MATCHED"}
+    reused = {number(row.get("session_id")) for row in requests
+              if row["request_session_identity"] == "IDENTITY_CONFLICT"
+              and number(row.get("session_id")) not in ambiguous_session_ids}
+    conflicted_requests = reused - matched_request_sessions
+    if reused:
+        graph["anomalies"].append({"reason": "Request, connection or sampled session lifecycle conflicts",
+                                   "sessions": sorted(reused)})
+    shared = shared_graph(
+        instance, results,
+        ((str(native_sid), row) for row in sessions if (native_sid := number(row.get("session_id"))) > 0),
+        (NativeEdge(str(owner) if 0 < owner <= 32767 else None,
+                    str(waiter) if 0 < waiter <= 32767 else None, "active_requests",
+                    {field: row.get(field) for field in ("session_id", "request_id", "blocking_session_id", "connection_id",
+                                                        "start_time", "wait_type", "wait_resource", "wait_time_ms")},
+                    "SPECIAL_BLOCKER" if owner < 0 else
+                    "OBSERVED" if row["request_session_identity"] == "MATCHED" else row["request_session_identity"],
+                    retain_unverified=True)
+         for row in requests if (owner := number(row.get("blocking_session_id"))) != 0
+         and (waiter := number(row.get("session_id"))) >= 0),
+        collector="active_requests", conflicted=map(str, ambiguous_session_ids | conflicted_requests),
+        limited=bool(graph["anomalies"]) or any(row["request_session_identity"] != "MATCHED" for row in requests
+                                               if number(row.get("blocking_session_id")) > 0),
+        limits=graph["anomalies"],
+    )
+    project_topology(graph, shared)
+    request_edges = sqlserver_blocking_requests(shared)
+    native_status = {sqlserver_request_key(edge["native"]): edge["status"] for edge in shared["native_edges"]}
+    for request in requests:
+        request_key = sqlserver_request_key(request)
+        if request_key in native_status:
+            blocker_key = str(request.get("blocking_session_id"))
+            endpoints_matched = all(shared["nodes"].get(node, {}).get("identity_status") == "MATCHED"
+                                    for node in (str(request.get("session_id")), blocker_key))
+            edge_status = native_status[request_key]
+            if request_key in request_edges and endpoints_matched and request["request_session_identity"] == "MATCHED":
+                edge_status = request_edges[request_key]
+            elif edge_status == "OBSERVED":
+                edge_status = "IDENTITY_INCOMPLETE"
+            request["blocking_attribution_status"] = edge_status
+        if number(request.get("blocking_session_id")) and request.get("blocking_attribution_status") not in (
+            "OBSERVED", "CYCLE"
+        ) and isinstance(request.get("normalized"), dict):
+            request["normalized"] = {**request["normalized"], "blocking_session_id": None}
+    blocked = [row for row in requests if row.get("blocking_attribution_status") in {"OBSERVED", "CYCLE"}]
     lock_wait_by_blocker: dict[int, int] = {}
     for request in blocked:
         request_sid = number(request.get("session_id"))
@@ -434,7 +505,8 @@ def build_slow_report(
             continue
         request["request_kind"] = "ACTIVE_WAIT"
         blocker = request.get("blocking_session_id")
-        transaction_count = session_map.get(sid, {}).get("open_transaction_count") if type(sid) is int else None
+        transaction_count = session_map.get(sid, {}).get("open_transaction_count") if (
+            type(sid) is int and request["request_session_identity"] == "MATCHED") else None
         if (wait_evidence_incomplete or type(sid) is not int or sid <= 0
                 or type(blocker) is not int or blocker != 0
                 or type(transaction_count) is not int or transaction_count != 0):
@@ -450,7 +522,7 @@ def build_slow_report(
     )
     graph_nodes = set(graph["children"]) | {child for kids in graph["children"].values() for child in kids}
     in_graph = sum(number(r.get("session_id")) in graph_nodes for r in requests)
-    graph_complete = requests_complete and not graph["anomalies"]
+    graph_complete = shared["completeness"] == "COMPLETE"
     concurrency = {
         "connected_sessions": len(session_map),
         "active_sessions": len({r.get("session_id") for r in requests}),
@@ -482,7 +554,9 @@ def build_slow_report(
                        "samples are sequential, lock-object association is incomplete")
     findings: list[Finding] = []
     if blocked:
-        blocking_evidence: dict[str, Any] = {"blocked_requests": len(blocked), "edges": graph["children"]}
+        blocking_evidence: dict[str, Any] = {"blocked_requests": len(blocked), "edges": graph["children"],
+                                             "completeness": shared["completeness"],
+                                             "scope": "OBSERVED_SUBGRAPH"}
         if concurrency_from_blocking:
             blocking_evidence.update(active_requests=len(requests), requests_in_blocking_graph=in_graph,
                                      high_concurrency_threshold=settings.high_concurrency_threshold)
@@ -504,9 +578,11 @@ def build_slow_report(
             )
         )
     roots: list[dict[str, Any]] = []
+    impact_by_node = {row["node"]: row for row in shared["impact"]}
     for sid in graph["roots"]:
+        impact = impact_by_node[str(sid)]
         session = session_map.get(sid, {})
-        active = [r for r in requests if r.get("session_id") == sid]
+        active = [r for r in requests if r.get("session_id") == sid and r["request_session_identity"] == "MATCHED"]
         associated = [r for r in transactions if r.get("session_id") == sid]
         unfinished = [r for r in unfinished_transactions if r.get("session_id") == sid]
         identity_quality = "CONFIRMED"
@@ -531,7 +607,8 @@ def build_slow_report(
                                 False if transaction_observed is False and identity_quality == "CONFIRMED"
                                 and session.get("open_transaction_count") == 0
                                 else None)
-        sources = connection_map.get(sid, [])
+        sources = [row for row in connection_map.get(sid, [])
+                   if row.get("session_login_time") in (None, session_login_time)]
         last = [r.get("last_sql") for r in sources if r.get("last_sql")]
         affected = descendants(sid, graph["children"])
         root: dict[str, Any] = {
@@ -579,7 +656,8 @@ def build_slow_report(
                 ),
                 default=None,
             ),
-            "blocked_session_count": len(affected),
+            "blocked_session_count": impact["total"],
+            "root_status": impact["root_status"],
             "blocked_sessions": sorted(affected),
             "longest_blocked_lock_wait_ms": max(
                 (lock_wait_by_blocker[blocker] for blocker in affected | {sid} if blocker in lock_wait_by_blocker),
@@ -597,7 +675,7 @@ def build_slow_report(
         reference_evidence_complete = all(
             by_name.get(name) is not None and by_name[name].success and not by_name[name].truncated
             for name in ("active_requests", "active_sessions", "transactions")
-        ) and not graph["anomalies"]
+        ) and not graph["anomalies"] and shared_root_eligible(shared, str(sid))
         identity_complete = all(session.get(key) not in (None, "") for key in (
             "login_time", "login_name", "host_name", "program_name"
         ))
@@ -736,6 +814,7 @@ def build_slow_report(
                 "all_requests": requests,
                 "long_running": long[: settings.slow_top_n],
                 "blocking_graph": graph,
+                "shared_blocking_graph": shared,
                 "roots": roots,
                 "lock_resources": lock_evidence,
                 "transactions": transactions,
@@ -837,6 +916,7 @@ def collect_slow_phase(adapter: SQLServerAdapter, names: tuple[str, ...],
 
 def build_slow_phase_report(adapter: SQLServerAdapter, results: tuple[CollectorResult, ...],
                             *, emergency: bool, version: str) -> SlowReport:
+    results = asset_samples(adapter.instance, results)
     required = (emergency_collectors_for_adapter(adapter) if emergency else
                 required_collectors_for_adapter(
                     adapter, ("active_requests", "active_sessions", "transactions", "connections")))

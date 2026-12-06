@@ -217,6 +217,36 @@ def _python_findings(relative: str, content: str) -> list[ScanFinding]:
     return list(dict.fromkeys(findings))
 
 
+_UNTRACKED_SUFFIXES = {
+    ".py", ".sql", ".yml", ".yaml", ".toml", ".json", ".ini", ".cfg", ".conf", ".env",
+}
+
+
+def _untracked_paths(root: Path, run: Callable[..., subprocess.CompletedProcess[bytes]]) -> list[str]:
+    result = run(
+        ["git", "-C", str(root), "ls-files", "--others", "--exclude-standard", "-z"],
+        check=False,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    if result.returncode != 0:
+        detail = result.stderr.decode("utf-8", errors="replace").strip()
+        raise RuntimeError(detail or "Cannot list untracked files.")
+    return [item.decode("utf-8") for item in result.stdout.split(b"\0") if item]
+
+
+def _content_findings(relative: str, content: str) -> list[ScanFinding]:
+    if Path(relative).suffix.lower() == ".py":
+        return _python_findings(relative, content)
+    findings: list[ScanFinding] = []
+    for line_number, line in enumerate(content.splitlines(), 1):
+        findings.extend(
+            ScanFinding(item.path, item.reason, line_number)
+            for item in _line_findings(relative, line)
+        )
+    return findings
+
+
 def scan_repository(
     root: Path,
     run: Callable[..., subprocess.CompletedProcess[bytes]] = subprocess.run,
@@ -234,14 +264,19 @@ def scan_repository(
             content = data.decode("utf-8")
         except UnicodeDecodeError:
             continue
-        if Path(relative).suffix.lower() == ".py":
-            findings.extend(_python_findings(normalized, content))
-        else:
-            for line_number, line in enumerate(content.splitlines(), 1):
-                findings.extend(
-                    ScanFinding(item.path, item.reason, line_number)
-                    for item in _line_findings(normalized, line)
-                )
+        findings.extend(_content_findings(normalized, content))
+    for relative in _untracked_paths(root, run):
+        normalized = relative.replace("\\", "/")
+        path = root / relative
+        if path.is_dir() or _FORBIDDEN_ARTIFACT.search(normalized):
+            continue
+        if path.suffix.lower() not in _UNTRACKED_SUFFIXES and path.name != ".env":
+            continue
+        try:
+            content = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        findings.extend(_content_findings(normalized, content))
     return findings
 
 
@@ -258,7 +293,8 @@ def main() -> int:
             print(f"FINDING {item.path}{location}: {item.reason}")
         print(f"Repository secret scan failed: {len(findings)} finding(s).")
         return 1
-    print("Repository secret scan passed: no tracked artifacts or likely literal secrets found.")
+    print("Repository secret scan passed: no tracked artifacts or likely literal secrets found "
+          "in tracked files or untracked source, tests, and configuration.")
     return 0
 
 

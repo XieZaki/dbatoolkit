@@ -127,16 +127,28 @@ def adapter(driver: FakeDriver | None = None,
 
 def result(name: str, rows: list[dict[str, Any]], truncated: bool = False) -> CollectorResult:
     now = datetime.now(timezone.utc)
+    if name == "blocking":
+        rows = [{"edge_sampled_at": now,
+                 "blocked_backend_start": "2026-01-01T00:00:00", "blocker_backend_start": "2026-01-01T00:00:00",
+                 "blocked_datid": 25, "blocker_datid": 25, **row} for row in rows]
     return CollectorResult("pg", name, now, now, 1.0, tuple(rows), len(rows), truncated, True)
 
 
 def session(pid: int, state: str = "active", **extra: Any) -> dict[str, Any]:
-    return {"pid": pid, "state": state, "datname": "postgres", "usename": "app",
+    return {"pid": pid, "state": state, "datid": 25, "datname": "postgres", "usename": "app",
             "application_name": "fixture", "client_addr": "127.0.0.1", "client_hostname": None,
             "backend_start": "2026-01-01T00:00:00",
             "client_port": 40000 + pid, "query": "SELECT 1", "query_start": "2026-01-01",
             "xact_start": "2026-01-01", "transaction_age_seconds": 120,
             "wait_event_type": None, "wait_event": None, "duration_ms": 120000, **extra}
+
+
+def pg_sleep_session(pid: int, query: str, **overrides: Any) -> dict[str, Any]:
+    row = session(pid, query=query, query_truncated=False, wait_event="PgSleep", wait_event_type="Timeout",
+                  source_text_view="pg_stat_activity.query", source_text_setting="track_activity_query_size",
+                  source_text_limit_bytes=1024, source_text_encoding="UTF8",
+                  source_text_bytes=len(query.encode("utf-8")), source_same_database=True)
+    return {**row, **overrides}
 
 
 def test_adapter_preflight_credentials_timeout_and_close() -> None:
@@ -154,13 +166,13 @@ def test_adapter_preflight_credentials_timeout_and_close() -> None:
     assert driver.connection.closed and all(cursor.closed for cursor in driver.connection.cursors)
 
 
-@pytest.mark.parametrize("settings,timeout_seconds", [
-    (PostgreSQLSettings(sslmode="disable"), 5),
-    (PostgreSQLSettings(sslmode="disable", diagnostic_sql_timeout_seconds=3), 3),
-    (PostgreSQLSettings(sslmode="disable", diagnostic_sql_timeout_seconds=20, query_timeout=4), 4),
+@pytest.mark.parametrize("settings,timeout_seconds,blocking_timeout", [
+    (PostgreSQLSettings(sslmode="disable"), 5, 10),
+    (PostgreSQLSettings(sslmode="disable", diagnostic_sql_timeout_seconds=3), 3, 3),
+    (PostgreSQLSettings(sslmode="disable", diagnostic_sql_timeout_seconds=20, query_timeout=7), 5, 7),
 ])
 def test_statement_timeout_uses_global_effective_timeout_and_audits_enforced_value(
-    monkeypatch: pytest.MonkeyPatch, settings: PostgreSQLSettings, timeout_seconds: int,
+    monkeypatch: pytest.MonkeyPatch, settings: PostgreSQLSettings, timeout_seconds: int, blocking_timeout: int,
 ) -> None:
     target, driver = adapter(settings=settings)
     audits: list[tuple[str, dict[str, Any]]] = []
@@ -169,10 +181,15 @@ def test_statement_timeout_uses_global_effective_timeout_and_audits_enforced_val
     statement_ms = timeout_seconds * 1000 - 500
     with target:
         assert f"statement_timeout={statement_ms}" in driver.options["options"]
+        assert target.execute_readonly(target.registry.get("blocking", DatabaseType.POSTGRESQL)).success
     preflight = next(details for script, details in audits if script == "preflight")
     assert preflight["timeout_seconds"] == timeout_seconds
     assert preflight["server_statement_timeout_ms"] == statement_ms
     assert preflight["effective_timeout_seconds"] == settings.effective_sql_timeout(5)
+    blocking = next(details for script, details in audits if script == "blocking")
+    assert blocking["timeout_seconds"] == blocking["effective_timeout_seconds"] == blocking_timeout
+    assert blocking["script_timeout_seconds"] == 10
+    assert 0 < blocking["server_statement_timeout_ms"] <= blocking_timeout * 1000 - 500
 
 
 @pytest.mark.parametrize(("before_setup", "setup_elapsed", "expected_ms", "error_type", "phase"), [
@@ -567,9 +584,16 @@ def test_postgres_action_suppresses_ambiguous_or_incomplete_identity(
                result("blocking", blocking_rows or [{"blocked_pid": 51, "blocker_pid": 50}]))
     report = build_slow_report(INSTANCE, results, PostgreSQLSettings(), "160015",
                                required_collectors=("active_sessions", "transactions", "blocking"))
-    finding = next(item for item in report.findings if item.title == "ROOT_BLOCKER")
-    assert finding.reference_commands == ()
-    assert reason in finding.evidence["manual_action"]["reason"]
+    if session_updates.get("backend_start", True) is None:
+        assert not report.details["roots"]
+        graph = report.details["shared_blocking_graph"]
+        assert graph["completeness"] == "PARTIAL"
+        assert graph["native_edges"][0]["status"] == "IDENTITY_INCOMPLETE"
+        assert all(not item.reference_commands for item in report.findings)
+    else:
+        finding = next(item for item in report.findings if item.title == "ROOT_BLOCKER")
+        assert finding.reference_commands == ()
+        assert reason in finding.evidence["manual_action"]["reason"]
 
 
 @pytest.mark.parametrize("results", [
@@ -602,8 +626,13 @@ def test_postgres_action_suppressed_for_duplicate_or_incomplete_graph_evidence(r
                                           {"blocked_pid": 73, "blocker_pid": 72}])
     report = build_slow_report(INSTANCE, tuple(samples), PostgreSQLSettings(), "160015",
                                required_collectors=("active_sessions", "transactions", "blocking"))
-    finding = next(item for item in report.findings if item.title == "ROOT_BLOCKER")
-    assert not finding.reference_commands
+    if results in {"duplicate_session", "missing_root_session"}:
+        assert not report.details["roots"]
+        assert "70" in report.details["shared_blocking_graph"]["unresolved_nodes"]
+        assert all(not item.reference_commands for item in report.findings)
+    else:
+        finding = next(item for item in report.findings if item.title == "ROOT_BLOCKER")
+        assert not finding.reference_commands
 
 
 def test_active_postgres_root_uses_cancel_only() -> None:
@@ -644,8 +673,7 @@ def test_suppressed_postgres_decision_is_identical_across_cli_html_and_json() ->
 @pytest.mark.parametrize("query", ["SELECT pg_sleep(120);", "SELECT pg_sleep($1)",
                                     "select pg_catalog.pg_sleep(1.5);"])
 def test_pg_sleep_wait_is_separated_from_long_sql(query: str) -> None:
-    rows = (result("active_sessions", [session(65, query=query, wait_event_type="Timeout",
-                                                  wait_event="PgSleep", duration_ms=65000)]),
+    rows = (result("active_sessions", [pg_sleep_session(65, query, duration_ms=65000)]),
             result("long_running", [session(65, query=query, duration_ms=65000)]),
             result("transactions", []), result("blocking", []))
     report = build_slow_report(INSTANCE, rows, PostgreSQLSettings(long_running_seconds=60), "160015")
@@ -670,13 +698,30 @@ def test_pg_sleep_recognition_requires_timeout_event_simple_sql_and_no_blocker()
         ("SELECT pg_sleep(120)", "Timeout", "PgSleep", True, False),
         ("SELECT pg_sleep(120)", "Timeout", "PgSleep", False, True),
     ):
-        results = (result("active_sessions", [session(65, query=query, wait_event_type=wait_type,
-                                                        wait_event=wait_event,
-                                                        query_truncated=truncated)]),
+        results = (result("active_sessions", [pg_sleep_session(65, query, wait_event_type=wait_type,
+                                                               wait_event=wait_event,
+                                                               query_truncated=truncated)]),
                    result("long_running", []), result("transactions", []),
                    result("blocking", [{"blocked_pid": 65, "blocker_pid": 66}] if blocked else []))
         report = build_slow_report(INSTANCE, results, PostgreSQLSettings(), "160015")
         assert report.details["active_waits"] == []
+
+
+@pytest.mark.parametrize("same_database", [True, False], ids=["same-db", "cross-db"])
+def test_pg_sleep_diagnosis_uses_native_same_database_flag(same_database: bool) -> None:
+    target, driver = adapter()
+    driver.connection.results["preflight"] = [{**PREFLIGHT, "server_version_num": 160015}]
+    driver.connection.results["active_sessions"] = [
+        pg_sleep_session(65, "SELECT pg_sleep(1)", source_same_database=same_database)
+    ]
+    target.connect()
+    try:
+        report = diagnose_slow(target)
+    finally:
+        target.disconnect()
+    assert driver.connection.executed.count("active_sessions") == 1
+    assert bool(report.details["active_waits"]) is same_database
+    assert bool(report.details["active_requests"]) is not same_database
 
 
 def test_incomplete_snapshot_suppresses_reference() -> None:
@@ -749,7 +794,9 @@ def test_pg_cli_connection_collect_and_diagnose(tmp_path: Path,
     report = tmp_path / "slow.html"
     assert main([*common, "diagnose", "pg", "slow", "--format", "json",
                  "--report", str(report)], provider=provider, driver=driver) == 0
-    assert json.loads(capsys.readouterr().out)["success"] and report.exists()
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["success"] and report.exists()
+    assert json.loads(report.with_suffix(".json").read_text(encoding="utf-8")) == payload
     import builtins
 
     first_stage: list[tuple[str, ...]] = []

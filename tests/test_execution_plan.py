@@ -245,6 +245,8 @@ def test_cli_plan_report_and_no_secret(tmp_path: Path, capsys: pytest.CaptureFix
             "--json"]
     assert main(args, provider=MemoryCredentialProvider(), driver=driver) == 0
     result = json.loads(capsys.readouterr().out)
+    assert json.loads(report_path.with_suffix(".json").read_bytes().decode("utf-8")) == result
+    assert len(driver.calls) == 1 and driver.connection.executed.count("plan_request") == 1
     assert result["success"] and result["report"]["details"]["operator_count"] == 6
     assert result["incident_summary"]["observed_now"] == "ACTIVE"
     assert result["incident_summary"]["report_path"] == str(report_path)

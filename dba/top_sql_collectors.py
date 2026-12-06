@@ -7,7 +7,9 @@ from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
+from dba.collectors import CollectorResult
 from dba.core import DatabaseInstance, DatabaseType
+from dba.database_errors import sanitize_vendor_text
 from dba.errors import ToolkitError
 from dba.mysql import MYSQL_TOP_SQL_METRICS, MySQLAdapter
 from dba.oracle import ORACLE_TOP_SQL_METRICS, OracleAdapter
@@ -76,6 +78,53 @@ ORACLE_METRICS: dict[str, tuple[str, str]] = {
     "disk_reads": ("disk_reads", "reads"),
     "executions": ("executions", "executions"),
 }
+
+
+_QUERY_TIMEOUT_MECHANISMS = {
+    "MYSQL_MAX_EXECUTION_TIME", "POSTGRESQL_STATEMENT_TIMEOUT",
+    "ORACLE_CALL_TIMEOUT", "ODBC_QUERY_TIMEOUT_ATTENTION",
+}
+
+
+def _query_failure(
+    result: CollectorResult,
+) -> tuple[CollectionStatus, DataVisibility, Limitation, dict[str, Any]]:
+    native = result.database_error or {}
+    timeout = native.get("timeout")
+    category = native.get("error_category")
+    status = CollectionStatus.FAILED
+    visibility = DataVisibility.UNAVAILABLE
+    limitation = Limitation.COLLECTION_FAILED
+    top_sql_category = "COLLECTION_FAILED"
+    if category == "PERMISSION_DENIED":
+        status = CollectionStatus.PERMISSION_DENIED
+        limitation = Limitation.PERMISSION_DENIED
+        top_sql_category = "PERMISSION_DENIED"
+    elif (category == "TIMEOUT" and isinstance(timeout, dict)
+          and timeout.get("execution_phase") in ("Execute", "Fetch")
+          and timeout.get("mechanism") in _QUERY_TIMEOUT_MECHANISMS
+          and native.get("vendor_code") != 1222):
+        limitation = Limitation.COLLECTOR_TIMEOUT
+        top_sql_category = "TIMEOUT"
+    elif result.error_type == "TopSQLSourceNotConfigured":
+        status = CollectionStatus.SOURCE_NOT_CONFIGURED
+        visibility = DataVisibility.NOT_CONFIGURED
+        limitation = Limitation.SOURCE_NOT_CONFIGURED
+        top_sql_category = "SOURCE_NOT_CONFIGURED"
+    elif result.error_type == "CapabilityUnavailable":
+        status = CollectionStatus.SOURCE_UNAVAILABLE
+        limitation = Limitation.SOURCE_UNAVAILABLE
+        top_sql_category = "SOURCE_UNAVAILABLE"
+    return status, visibility, limitation, {
+        **native,
+        "collector": result.collector_name,
+        "top_sql_category": top_sql_category,
+        "error_type": result.error_type or "CollectionFailed",
+        "message": sanitize_vendor_text(
+            native.get("message") or result.error_message
+            or "Top SQL collection failed without additional error details."
+        ),
+    }
 
 
 def _numeric(value: Any) -> int | float:
@@ -166,19 +215,14 @@ class SQLServerTopSQLCollector:
         if metric == "physical_reads":
             limitations.append(Limitation.NOT_DEVICE_IO)
         if not result.success:
-            error = (result.error_type or "").lower()
-            permission_failure = "permission" in error or "denied" in error
-            limitation = (Limitation.PERMISSION_DENIED if permission_failure else
-                          Limitation.COLLECTOR_TIMEOUT if "timeout" in error else
-                          Limitation.COLLECTION_FAILED)
+            status, visibility, limitation, database_error = _query_failure(result)
             return TopSQLResult(instance.id, DatabaseType.SQLSERVER,
                 self.profile.detected_raw_version or "UNKNOWN", SQL_PROFILE_ID, now, metric,
                 RankingDirection.DESCENDING, metric_name, unit, MetricSemantics.CUMULATIVE,
                 MetricScope.SQL_STATEMENT, "sys.dm_exec_query_stats",
-                DataVisibility.UNAVAILABLE, Completeness.UNKNOWN,
-                CollectionStatus.PERMISSION_DENIED if permission_failure else CollectionStatus.FAILED,
+                visibility, Completeness.UNKNOWN, status,
                 limitations=(limitation,), collection_scope=CollectionScope.INSTANCE,
-                database_error=result.database_error)
+                database_error=database_error)
         rows = result.rows
         partial = bool(result.truncated)
         items: list[TopSQLItem] = []
@@ -299,15 +343,6 @@ class PostgreSQLTopSQLCollector:
             source_metadata=metadata or {}, database_error=database_error,
         )
 
-    @staticmethod
-    def _query_failure(result: Any) -> tuple[CollectionStatus, DataVisibility, Limitation]:
-        error = (result.error_type or "").casefold()
-        if "denied" in error or "permission" in error:
-            return CollectionStatus.PERMISSION_DENIED, DataVisibility.UNAVAILABLE, Limitation.PERMISSION_DENIED
-        limitation = (Limitation.COLLECTOR_TIMEOUT if "timeout" in error
-                      else Limitation.COLLECTION_FAILED)
-        return CollectionStatus.FAILED, DataVisibility.UNAVAILABLE, limitation
-
     def collect(self, instance: DatabaseInstance, metric: str = "total_exec_time",
                 top_n: int = 10) -> TopSQLResult:
         if instance != self.adapter.instance:
@@ -330,9 +365,9 @@ class PostgreSQLTopSQLCollector:
 
         source = self.adapter.execute_readonly(scripts["top_sql_source"])
         if not source.success:
-            status, visibility, limitation = self._query_failure(source)
+            status, visibility, limitation, database_error = _query_failure(source)
             return self._result(instance, metric, status, visibility, (limitation,),
-                                timestamp=source.finished_at, database_error=source.database_error)
+                                timestamp=source.finished_at, database_error=database_error)
         if source.truncated or len(source.rows) != 1:
             return self._result(instance, metric, CollectionStatus.SOURCE_UNAVAILABLE,
                                 DataVisibility.UNAVAILABLE,
@@ -356,8 +391,6 @@ class PostgreSQLTopSQLCollector:
                                 (Limitation.SOURCE_UNAVAILABLE,), timestamp=source.finished_at)
 
         limitations: list[Limitation] = []
-        source_error: dict[str, Any] | None = None
-
         metadata: dict[str, Any] = {
             "extension_version": source_row.get("extension_version"),
             "compute_query_id": source_row.get("compute_query_id"),
@@ -368,6 +401,17 @@ class PostgreSQLTopSQLCollector:
             "dealloc": None,
             "identity_unavailable_rows": 0,
         }
+        data = self.adapter.execute_top_sql_readonly(scripts["top_sql"], top_n, metric)
+        timestamp = data.finished_at
+        if not data.success:
+            status, visibility, limitation, database_error = _query_failure(data)
+            return self._result(instance, metric, status, visibility, (limitation,), metadata=metadata,
+                                timestamp=timestamp, database_error=database_error)
+        if len(data.rows) > top_n:
+            raise ToolkitError("InvalidTopSQLResult", "PostgreSQL Top SQL Registry exceeded the requested Top N.")
+
+        # The adapter discards connections on SQL errors. Collect ranking before optional metadata.
+        source_error = None
         partial = source_row.get("info_view_available") is not True
         if partial:
             limitations.extend((Limitation.COUNTER_EPOCH_UNKNOWN, Limitation.SOURCE_UNAVAILABLE))
@@ -390,25 +434,9 @@ class PostgreSQLTopSQLCollector:
             else:
                 partial = True
                 limitations.extend((Limitation.COUNTER_EPOCH_UNKNOWN, Limitation.SOURCE_UNAVAILABLE))
-                if "denied" in (info.error_type or "").casefold() or "permission" in (
-                        info.error_type or "").casefold():
-                        limitations.append(Limitation.PERMISSION_DENIED)
-                source_error = info.database_error
-
-        data = self.adapter.execute_top_sql_readonly(scripts["top_sql"], top_n, metric)
-        timestamp = data.finished_at or datetime.now(timezone.utc)
-        if not data.success:
-            if data.error_type == "TopSQLSourceNotConfigured":
-                return self._result(instance, metric, CollectionStatus.SOURCE_NOT_CONFIGURED,
-                                DataVisibility.NOT_CONFIGURED,
-                                    (Limitation.SOURCE_NOT_CONFIGURED,), metadata=metadata,
-                                    timestamp=timestamp)
-            status, visibility, limitation = self._query_failure(data)
-            return self._result(instance, metric, status, visibility,
-                                tuple(dict.fromkeys((*limitations, limitation))), metadata=metadata,
-                                timestamp=timestamp, database_error=data.database_error)
-        if len(data.rows) > top_n:
-            raise ToolkitError("InvalidTopSQLResult", "PostgreSQL Top SQL Registry exceeded the requested Top N.")
+                if not info.success:
+                    _, _, limitation, source_error = _query_failure(info)
+                    limitations.append(limitation)
 
         if str(metadata.get("compute_query_id") or "").casefold() == "off":
             partial = True
@@ -494,18 +522,6 @@ class MySQLTopSQLCollector:
             completeness, status, items, limitations, CollectionScope.INSTANCE, metadata or {}, database_error,
         )
 
-    @staticmethod
-    def _query_failure(result: Any) -> tuple[CollectionStatus, DataVisibility, Limitation]:
-        error = (result.error_type or "").casefold()
-        if "denied" in error or "permission" in error:
-            return (CollectionStatus.PERMISSION_DENIED, DataVisibility.UNAVAILABLE, Limitation.PERMISSION_DENIED)
-        if "capability" in error or "unavailable" in error or "notconfigured" in error:
-            return (CollectionStatus.SOURCE_UNAVAILABLE,
-                                DataVisibility.UNAVAILABLE, Limitation.SOURCE_UNAVAILABLE)
-        limitation = (Limitation.COLLECTOR_TIMEOUT if "timeout" in error
-                      else Limitation.COLLECTION_FAILED)
-        return CollectionStatus.FAILED, DataVisibility.UNAVAILABLE, limitation
-
     def collect(self, instance: DatabaseInstance, metric: str = "sum_timer_wait",
                 top_n: int = 10) -> TopSQLResult:
         if instance != self.adapter.instance:
@@ -531,9 +547,9 @@ class MySQLTopSQLCollector:
 
         source = self.adapter.execute_readonly(scripts["top_sql_source"])
         if not source.success:
-            status, visibility, limitation = self._query_failure(source)
+            status, visibility, limitation, database_error = _query_failure(source)
             return self._result(instance, metric, status, visibility, (limitation,),
-                                timestamp=source.finished_at, database_error=source.database_error)
+                                timestamp=source.finished_at, database_error=database_error)
         if source.truncated or len(source.rows) != 1:
             return self._result(instance, metric, CollectionStatus.SOURCE_UNAVAILABLE,
                                 DataVisibility.UNAVAILABLE,
@@ -573,11 +589,22 @@ class MySQLTopSQLCollector:
                                 timestamp=source.finished_at)
 
         limitations: list[Limitation] = [Limitation.COUNTER_EPOCH_UNKNOWN]
-        source_error: dict[str, Any] | None = None
         partial = disabled_count > 0 or (metric in MYSQL_TIMER_METRICS and untimed_count > 0)
         if partial:
             limitations.append(Limitation.SOURCE_COVERAGE_INCOMPLETE)
 
+        data = self.adapter.execute_top_sql_readonly(scripts["top_sql"], top_n, metric)
+        timestamp = data.finished_at
+        if not data.success:
+            status, visibility, limitation, database_error = _query_failure(data)
+            return self._result(instance, metric, status, visibility,
+                                tuple(dict.fromkeys((*limitations, limitation))), metadata=metadata,
+                                timestamp=timestamp, database_error=database_error)
+        if len(data.rows) > top_n:
+            raise ToolkitError("InvalidTopSQLResult",
+                               "MySQL Top SQL Registry exceeded the requested Top N.")
+
+        source_error = None
         info = self.adapter.execute_readonly(scripts["top_sql_info"])
         if info.success and not info.truncated and len(info.rows) == 1:
             info_row = info.rows[0]
@@ -598,21 +625,9 @@ class MySQLTopSQLCollector:
         else:
             partial = True
             limitations.append(Limitation.SOURCE_UNAVAILABLE)
-            source_error = info.database_error
-            error = (info.error_type or "").casefold()
-            if "denied" in error or "permission" in error:
-                limitations.append(Limitation.PERMISSION_DENIED)
-
-        data = self.adapter.execute_top_sql_readonly(scripts["top_sql"], top_n, metric)
-        timestamp = data.finished_at or datetime.now(timezone.utc)
-        if not data.success:
-            status, visibility, limitation = self._query_failure(data)
-            return self._result(instance, metric, status, visibility,
-                                tuple(dict.fromkeys((*limitations, limitation))), metadata=metadata,
-                                timestamp=timestamp, database_error=data.database_error)
-        if len(data.rows) > top_n:
-            raise ToolkitError("InvalidTopSQLResult",
-                               "MySQL Top SQL Registry exceeded the requested Top N.")
+            if not info.success:
+                _, _, limitation, source_error = _query_failure(info)
+                limitations.append(limitation)
         if data.truncated:
             partial = True
             limitations.append(Limitation.TRUNCATED)
@@ -713,20 +728,6 @@ class OracleTopSQLCollector:
             metadata or {}, database_error,
         )
 
-    @staticmethod
-    def _query_failure(result: Any) -> tuple[CollectionStatus, DataVisibility, Completeness, Limitation]:
-        error = (result.error_type or "").casefold()
-        if "denied" in error or "permission" in error:
-            return (CollectionStatus.PERMISSION_DENIED, DataVisibility.UNAVAILABLE,
-                    Completeness.UNKNOWN, Limitation.PERMISSION_DENIED)
-        if "capability" in error or "unavailable" in error:
-            return (CollectionStatus.SOURCE_UNAVAILABLE, DataVisibility.UNAVAILABLE,
-                    Completeness.UNKNOWN, Limitation.SOURCE_UNAVAILABLE)
-        limitation = (Limitation.COLLECTOR_TIMEOUT if "timeout" in error
-                      else Limitation.COLLECTION_FAILED)
-        return (CollectionStatus.FAILED, DataVisibility.UNAVAILABLE,
-                Completeness.UNKNOWN, limitation)
-
     def collect(self, instance: DatabaseInstance, metric: str = "cpu_time",
                 top_n: int = 10) -> TopSQLResult:
         if instance != self.adapter.instance:
@@ -765,10 +766,10 @@ class OracleTopSQLCollector:
                 raise ToolkitError("ProfileRegistryMismatch", "Oracle Top SQL container route does not match the profile.")
             context = self.adapter.execute_readonly(context_script)
             if not context.success:
-                status, visibility, completeness, limitation = self._query_failure(context)
-                return self._result(instance, metric, status, visibility, completeness,
+                status, visibility, limitation, database_error = _query_failure(context)
+                return self._result(instance, metric, status, visibility, Completeness.UNKNOWN,
                                     (limitation,), timestamp=context.finished_at, metadata=source_metadata,
-                                    database_error=context.database_error)
+                                    database_error=database_error)
             if context.truncated or len(context.rows) != 1:
                 return self._result(instance, metric, CollectionStatus.SOURCE_UNAVAILABLE,
                                 DataVisibility.UNAVAILABLE,
@@ -798,10 +799,10 @@ class OracleTopSQLCollector:
         result = self.adapter.execute_top_sql_readonly(script, top_n, metric, con_id=con_id)
         timestamp = result.finished_at or datetime.now(timezone.utc)
         if not result.success:
-            status, visibility, completeness, limitation = self._query_failure(result)
-            return self._result(instance, metric, status, visibility, completeness,
+            status, visibility, limitation, database_error = _query_failure(result)
+            return self._result(instance, metric, status, visibility, Completeness.UNKNOWN,
                                 (limitation,), timestamp=timestamp, metadata=source_metadata,
-                                database_error=result.database_error)
+                                database_error=database_error)
         if len(result.rows) > top_n:
             raise ToolkitError("InvalidTopSQLResult", "Oracle Top SQL Registry exceeded the requested Top N.")
 

@@ -47,6 +47,26 @@ class BlockingCollector(PostgreSQLCollector):
     script_name = "blocking"
 
 
+def collect_blocking_locks(adapter: PostgreSQLAdapter, blocking: CollectorResult) -> CollectorResult | None:
+    if not blocking.success:
+        return None
+    pids = sorted({pid for row in blocking.rows
+                   for pid in (row.get("blocked_pid"), row.get("blocker_pid"))
+                   if type(pid) is int and 0 < pid <= 2147483647})
+    if not pids:
+        return None
+    version = adapter.get_server_version()
+    major = int(version) // 10000 if version.isdecimal() and int(version) >= 10000 else 0
+    if major not in {13, 14, 15, 16, 17, 18}:
+        raise ToolkitError("UNSUPPORTED_VERSION", "Scoped PostgreSQL lock evidence supports existing routes 13–18.")
+    name = "blocking_locks_pg13" if major == 13 else "blocking_locks"
+    script = adapter.registry.get(name, DatabaseType.POSTGRESQL)
+    limit = script.metadata.max_rows
+    collected = adapter.execute_blocking_locks(script, pids[:limit])
+    return replace(collected, collector_name="blocking_locks",
+                   truncated=collected.truncated or len(pids) > limit)
+
+
 class LongRunningCollector(PostgreSQLCollector):
     script_name = "long_running"
 

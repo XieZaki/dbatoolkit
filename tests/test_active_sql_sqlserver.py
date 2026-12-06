@@ -358,6 +358,8 @@ def test_active_sql_cli_entry_uses_one_collector_call_and_writes_json_and_offlin
 
     assert main(command, provider=MemoryCredentialProvider(), driver=driver) == 0
     payload = json.loads(capsys.readouterr().out)
+    assert json.loads(report_path.with_suffix(".json").read_bytes().decode("utf-8")) == payload
+    assert len(driver.calls) == 1
 
     assert payload["active_sql"]["sort"] == "logical-reads"
     assert payload["active_sql"]["top_n"] == 3

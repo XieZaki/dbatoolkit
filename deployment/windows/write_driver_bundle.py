@@ -99,6 +99,8 @@ def main() -> int:
             if not path.is_file() or path.is_symlink():
                 continue
             relative = path.relative_to(package_root).as_posix()
+            if "__pycache__" in path.relative_to(package_root).parts or path.suffix.lower() in {".pyc", ".pyo"}:
+                continue
             info = zipfile.ZipInfo(f"site-packages/{relative}", (1980, 1, 1, 0, 0, 0))
             info.compress_type = zipfile.ZIP_DEFLATED
             info.external_attr = 0o100600 << 16

@@ -374,6 +374,8 @@ def test_memory_grant_cli_wires_json_and_html(
                  str(report_path), "--json"], provider=MemoryCredentialProvider(), driver=driver) == 0
     json_output = capsys.readouterr().out
     payload = json.loads(json_output)
+    assert json.loads(report_path.with_suffix(".json").read_bytes().decode("utf-8")) == payload
+    assert len(driver.calls) == 1
     assert payload["memory_grant"]["waiting_count"] == 1
     assert payload["memory_grant"]["granted_count"] == 1
     assert "permission_readiness" not in payload

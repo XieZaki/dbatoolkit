@@ -113,6 +113,7 @@ class FakeElement {
     return copy;
   }
   focus() { document.activeElement = this; }
+  getClientRects() { return this.hidden ? [] : [{}]; }
 }
 const el = (tag, options, ...children) => new FakeElement(tag, options).append(...children);
 
@@ -133,14 +134,18 @@ const priorityItem = el('button', {classes: ['priority-item'], attrs: {'data-ope
 const overview = el('section', {id: 'page-overview', classes: ['page', 'active'], attrs: {'data-page-title': '诊断总览'}},
   blockingLink, sqlLink, openRecovery, priorityItem);
 
-const sqlRow = (index, text) => el('tr', {attrs: {'data-sql-index': String(index)}}, el('td', {text}), el('td', {text: '00:00:05'}));
+const sqlRow = (index, text) => el('tr', {attrs: {'data-sql-index': String(index),
+  'data-sql-context': ['1:58 oracle-client', '68 middleware'][index]}},
+  el('td', {text}), el('td', {text: '00:00:05'}));
 const sqlRows = [sqlRow(0, 'UPDATE alpha_rows'), sqlRow(1, 'SELECT beta_rows')];
 const sqlTable = el('table', {attrs: {'data-sql-table': ''}}, el('tbody', {}, ...sqlRows));
 const sqlSearch = el('input', {id: 'sqlSearch'});
+const sqlEmpty = el('p', {id: 'sqlNoResults'});
 const sqlDetails = [0, 1].map((index) => el('div', {classes: ['sql-detail'], attrs: {'data-sql-detail': String(index)}},
-  el('section', {id: `current-request-00${index + 1}`})));
+  el('section', {id: `current-request-00${index + 1}`}, el('div', {classes: ['code-copyable']},
+    el('button', {attrs: {'data-copy': ['UPDATE alpha_rows -- tail_only', 'SELECT beta_rows'][index]}})))));
 const sqlPage = el('section', {id: 'page-sql', classes: ['page'], attrs: {'data-page-title': '当前执行 SQL'}},
-  sqlSearch, sqlTable, el('section', {id: 'current-requests'}, ...sqlDetails));
+  sqlSearch, sqlTable, sqlEmpty, el('section', {id: 'current-requests'}, ...sqlDetails));
 
 const evidenceDetails = el('details', {attrs: {'data-expandable': ''}}, el('section', {id: 'blocking-chain'}));
 const recoveryCopy = el('button', {text: '复制文本', attrs: {'data-copy': 'manual reference text'}});
@@ -155,13 +160,15 @@ const plans = el('section', {id: 'page-plans', classes: ['page'], attrs: {'data-
   ...planItems, ...planPanels);
 
 const sessionRow = (sid, user, kind, index) => el('tr', {attrs: {
-  'data-session': sid, 'data-filter': kind, 'data-detail-index': String(index)}},
+  'data-session': sid, 'data-filter': kind, 'data-native-state': index ? 'active' : 'idle',
+  'data-detail-index': String(index)}},
   el('td', {text: sid}), el('td', {text: user}));
 const rows = [sessionRow('51', ' monitor ', 'blocking', 0), sessionRow('52', 'analyst', 'blocked', 1)];
 const table = el('table', {id: 'sessionTable', attrs: {'data-session-search': 'true'}}, el('tbody', {}, ...rows));
 const search = el('input', {id: 'sessionSearch'});
 const filter = el('select', {id: 'sessionFilter'});
 filter.value = 'all';
+const stateFilter = el('select', {id: 'sessionStateFilter'});
 const filteredCount = el('span', {id: 'filteredCount'});
 const noResults = el('div', {id: 'noResults'});
 const detailLink = el('a', {attrs: {href: '#current-request-001'}, text: '查看当前执行 SQL'});
@@ -170,7 +177,7 @@ const sessionDetails = el('div', {classes: ['session-details']},
   el('div', {attrs: {'data-session-detail': '1'}}, el('dd', {text: 'beta source'})));
 const appendix = el('details', {id: 'session-appendix', attrs: {'data-expandable': ''}});
 const sessions = el('section', {id: 'page-sessions', classes: ['page'], attrs: {'data-page-title': '活跃会话'}},
-  filteredCount, search, filter, table, noResults, sessionDetails, appendix);
+  filteredCount, search, filter, stateFilter, table, noResults, sessionDetails, appendix);
 const overlay = el('div', {id: 'overlay'});
 const drawerTitle = el('h3', {id: 'drawerTitle'});
 const drawerBody = el('div', {id: 'drawerBody'});
@@ -180,8 +187,12 @@ const recoveryBody = el('div', {id: 'recoveryBody'});
 const recoveryClose = el('button', {id: 'recoveryClose'});
 const modal = el('div', {id: 'recoveryModal'}, recoveryClose, recoveryBody);
 [overlay, drawer, modal].forEach((node) => { node.hidden = true; });
-const body = el('body', {}, toast, toggle, copySummary, printButton, crumb, tabOverview, tabSessions, tabSql,
-  overview, sqlPage, blocking, plans, sessions, overlay, drawer, modal);
+const graphOnlyOpener = el('button', {attrs: {'data-open-session': '9:152'}});
+const graphDetails = el('details', {}, graphOnlyOpener);
+blocking.appendChild(graphDetails);
+const workspace = el('div', {classes: ['app']}, toggle, copySummary, printButton, crumb, tabOverview,
+  tabSessions, tabSql, overview, sqlPage, blocking, plans, sessions);
+const body = el('body', {}, toast, workspace, overlay, drawer, modal);
 const root = el('html', {}, body);
 
 const document = {
@@ -274,9 +285,32 @@ fire(sqlRows[0].children[0], 'click');
 assert.deepEqual(selected(sqlDetails), [true, false]);
 fire(sqlRows[1], 'keydown', {key: 'Enter'});
 assert.deepEqual(selected(sqlDetails), [false, true]);
-sqlSearch.value = 'alpha';
+sqlSearch.value = 'tail_only';
 fire(sqlSearch, 'input');
 assert.deepEqual(sqlRows.map((row) => row.hidden), [false, true]);
+assert.deepEqual(selected(sqlDetails), [true, false]);
+sqlSearch.value = '1:58';
+fire(sqlSearch, 'input');
+assert.deepEqual(selected(sqlDetails), [true, false]);
+sqlSearch.value = 'middleware';
+fire(sqlSearch, 'input');
+assert.deepEqual(selected(sqlDetails), [false, true]);
+sqlSearch.value = 'missing';
+fire(sqlSearch, 'input');
+assert.deepEqual(selected(sqlDetails), [false, false]);
+assert.equal(sqlEmpty.hidden, false);
+sqlSearch.value = 'alpha';
+fire(sqlSearch, 'input');
+assert.deepEqual(selected(sqlDetails), [true, false]);
+stateFilter.value = 'idle';
+fire(stateFilter, 'change');
+assert.deepEqual(rows.map((row) => row.hidden), [false, true]);
+filter.value = 'blocked';
+fire(filter, 'change');
+assert.deepEqual(rows.map((row) => row.hidden), [true, true]);
+filter.value = 'all';
+stateFilter.value = '';
+fire(stateFilter, 'change');
 
 fire(planItems[1], 'click');
 assert.deepEqual(selected(planPanels), [false, true]);
@@ -293,10 +327,17 @@ assert.equal(drawerCopy.querySelectorAll('[id]').length, 0);
 assert.equal(drawerBody.textContent.includes('alpha source'), true);
 assert.equal(document.getElementById('detail-anchor-51').parentElement.getAttribute('data-session-detail'), '0');
 assert.equal(document.activeElement, drawerClose);
+assert.equal(workspace.inert, true);
+const detailControl = drawerBody.querySelector('a[href]');
+fire(drawerClose, 'keydown', {key: 'Tab', shiftKey: true});
+assert.equal(document.activeElement, detailControl);
+fire(detailControl, 'keydown', {key: 'Tab'});
+assert.equal(document.activeElement, drawerClose);
 fire(body, 'keydown', {key: 'Escape'});
 assert.equal(drawer.hidden, true);
 assert.equal(overlay.hidden, true);
 assert.equal(document.activeElement, rows[0]);
+assert.equal(workspace.inert, false);
 fire(rows[1], 'keydown', {key: 'Enter'});
 assert.equal(drawerTitle.textContent, '会话详情：52');
 assert.equal(drawerBody.textContent, 'beta source');
@@ -307,6 +348,12 @@ fire(priorityItem.children[0], 'click');
 assert.equal(drawer.hidden, false);
 assert.equal(drawerTitle.textContent, '会话详情：52');
 fire(overlay, 'click');
+assert.equal(document.activeElement, priorityItem);
+fire(graphOnlyOpener, 'click');
+assert.equal(drawerTitle.textContent, '会话详情：9:152');
+assert.match(drawerBody.textContent, /未保留该会话的详情/);
+fire(body, 'keydown', {key: 'Escape'});
+assert.equal(document.activeElement, graphOnlyOpener);
 fire(rows[0], 'keydown', {key: ' '});
 fire(drawerBody.querySelector('a[href^="#"]'), 'click');
 assert.equal(drawer.hidden, true);
@@ -331,11 +378,13 @@ search.value = 'analyst';
 fire(search, 'input');
 windowListeners.get('beforeprint')();
 assert.equal(details.every((item) => item.open), true);
+assert.equal(graphDetails.open, true);
 assert.equal(rows.concat(sqlRows).every((row) => !row.hidden), true);
 assert.equal(noResults.style.display, 'none');
 fire(printButton, 'click');
 assert.equal(printCount, 1);
 windowListeners.get('afterprint')();
+assert.equal(graphDetails.open, false);
 assert.deepEqual(rows.map((row) => row.hidden), [true, false]);
 assert.deepEqual(sqlRows.map((row) => row.hidden), [false, true]);
 

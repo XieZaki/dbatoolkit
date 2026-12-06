@@ -47,6 +47,7 @@ class ReportTable:
     rows: tuple[tuple[str, ...], ...]
     cell_links: tuple[tuple[int, int, str], ...] = ()
     row_states: tuple[str, ...] = ()
+    row_ids: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -56,6 +57,7 @@ class ReportCodeBlock:
     language: str = "text"
     collapsed: bool = False
     anchor_id: str | None = None
+    copy_content: str | None = None
 
 
 @dataclass(frozen=True)

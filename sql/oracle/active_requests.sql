@@ -12,6 +12,7 @@ SELECT TO_NUMBER(SYS_CONTEXT('USERENV', 'INSTANCE')) AS inst_id,
  q.cpu_time AS sql_cumulative_cpu_us, q.buffer_gets AS sql_cumulative_buffer_gets,
  q.disk_reads AS sql_cumulative_disk_reads, q.executions AS sql_cumulative_executions,
  q.rows_processed AS sql_cumulative_rows_processed,
+ s.port AS client_port, s.process AS client_process, s.osuser, s.action,
  s.module, s.machine, s.program, s.username, s.event, s.wait_class, s.state,
  s.status AS session_status,
  CASE WHEN q.sql_text IS NULL OR LENGTH(q.sql_text) >= 1000

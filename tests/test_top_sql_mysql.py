@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import sqlite3
+from contextlib import closing
 from datetime import datetime, timezone
 from decimal import Decimal
 from pathlib import Path
@@ -15,6 +17,7 @@ from test_sqlserver import ROOT
 from dba.cli import main
 from dba.collectors import CollectorResult
 from dba.core import DatabaseType
+from dba.database_errors import normalize_mysql_error
 from dba.errors import ToolkitError
 from dba.incident import build_incident_summary
 from dba.mysql import MYSQL_TOP_SQL_METRICS, MySQLAdapter
@@ -122,8 +125,11 @@ def _row(value: Any, *, digest: str | None = "ab" * 32,
 def _result(name: str, rows: list[dict[str, Any]], *, success: bool = True,
             error: str | None = None, truncated: bool = False) -> CollectorResult:
     now = datetime.now(timezone.utc)
+    detail = None
+    if error == "QueryDenied":
+        detail = normalize_mysql_error(RuntimeError(1142, "SELECT command denied")).to_dict()
     return CollectorResult(INSTANCE.id, name, now, now, 1.0, tuple(rows), len(rows),
-                           truncated, success, error)
+                           truncated, success, error, database_error=detail)
 
 
 def _collect(adapter: FakeTopSQLAdapter, metric: str = "sum_timer_wait",
@@ -361,6 +367,36 @@ def test_mysql_top_sql_equal_values_follow_schema_then_digest_stable_order() -> 
     ]
 
 
+@pytest.mark.parametrize("top_n", [3, 5], ids=["cutoff", "all-ties"])
+def test_mysql_top_sql_tie_order_is_independent_of_text_collation(top_n: int) -> None:
+    sql = SqlScriptRegistry(ROOT / "sql").get("top_sql", DatabaseType.MYSQL).text
+    # Model column collation and byte ordering in memory without a MySQL server.
+    order_by = sql[sql.index("ORDER BY"):].replace("AS BINARY)", "AS BLOB)").replace("%s", "?")
+    with closing(sqlite3.connect(":memory:")) as model:
+        model.row_factory = sqlite3.Row
+        rows = model.execute("""
+            WITH candidates(schema_name, digest, ranking_value) AS (
+                VALUES ('a_schema', 'dd', 10), ('Z_schema', 'bb', 10),
+                       ('z_top', 'ff', 20), (NULL, 'ee', 10), ('Z_schema', 'aa', 10)
+            ), ranked AS (
+                SELECT schema_name COLLATE NOCASE AS schema_name, digest, ranking_value
+                FROM candidates
+            )
+            SELECT * FROM ranked
+        """ + order_by, (top_n,)).fetchall()
+
+    result = _collect(FakeTopSQLAdapter(rows=[dict(row) for row in rows]), "count_star", top_n)
+    payload = result.to_dict()
+    expected = [("z_top", "ff", 20), (None, "ee", 10), ("Z_schema", "aa", 10),
+                ("Z_schema", "bb", 10), ("a_schema", "dd", 10)]
+    assert result.collection_status is CollectionStatus.COLLECTED
+    assert [
+        (item["sql_identity"]["fields"]["schema_name"],
+         item["sql_identity"]["fields"]["digest"], item["metric_value"])
+        for item in payload["items"]
+    ] == expected[:top_n]
+
+
 def test_mysql_top_sql_truncated_fetch_is_partial() -> None:
     result = _collect(FakeTopSQLAdapter(rows=[_row(10)], data_truncated=True))
     assert result.completeness is Completeness.PARTIAL
@@ -409,7 +445,7 @@ def test_mysql_top_sql_cli_default_and_json_html_route(tmp_path: Path, capsys: p
     assert payload["top_sql"]["ranking_metric"] == "sum_timer_wait"
     assert payload["top_sql"]["collection_status"] == "COLLECTED"
     assert payload["top_sql"]["items"][0]["sql_identity"]["fields"]["digest"] == "de" * 32
-    assert driver.connection.executed_parameters[-1] == ("sum_timer_wait", 4)
+    assert driver.connection.executed_parameters[driver.connection.executed.index("top_sql")] == ("sum_timer_wait", 4)
     assert "sum_timer_wait" in report.read_text(encoding="utf-8")
 
 

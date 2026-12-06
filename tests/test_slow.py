@@ -78,8 +78,12 @@ def report(
     )
 
 
+FIXTURE_LOGIN = "2026-01-01T10:00:00"
+FIXTURE_REQUEST_START = "2026-11-28T12:00:00"
+
+
 def edge(child: int, parent: int, **kwargs: Any) -> dict[str, Any]:
-    return {"session_id": child, "blocking_session_id": parent, **kwargs}
+    return {"session_id": child, "blocking_session_id": parent, "start_time": FIXTURE_REQUEST_START, **kwargs}
 
 
 @pytest.mark.parametrize(
@@ -120,7 +124,7 @@ def test_concurrency_and_ranking() -> None:
             edge(53, 0, status="running", elapsed_ms=60000),
             edge(53, 0, status="runnable", elapsed_ms=90000),
         ],
-        [{"session_id": n} for n in range(51, 60)],
+        [{"session_id": n, "login_time": FIXTURE_LOGIN} for n in range(51, 60)],
         slow_top_n=2,
         long_running_seconds=60,
         high_concurrency_threshold=3,
@@ -153,6 +157,7 @@ def _waitfor_request(**overrides: Any) -> dict[str, Any]:
     return {
         "session_id": 51, "request_id": 0, "blocking_session_id": 0,
         "command": "WAITFOR", "wait_type": "WAITFOR", "status": "suspended",
+        "start_time": FIXTURE_REQUEST_START,
         "elapsed_ms": 29_000, "wait_ms": 29_000, "cpu_ms": 1, "logical_reads": 2,
         "reads": 0, "writes": 0, "statement_sql_text": "WAITFOR DELAY '00:00:30';",
         **overrides,
@@ -165,7 +170,7 @@ def _waitfor_request(**overrides: Any) -> dict[str, Any]:
     [_waitfor_request()],
 ])
 def test_clear_sqlserver_snapshot_has_no_performance_warning(requests: list[dict[str, Any]]) -> None:
-    value = report(requests, [{"session_id": 51, "open_transaction_count": 0}])
+    value = report(requests, [{"session_id": 51, "open_transaction_count": 0, "login_time": FIXTURE_LOGIN}])
     summary = build_incident_summary(value)
     triage = build_performance_triage(value)
     assert value.findings == ()
@@ -187,8 +192,8 @@ def test_clear_sqlserver_snapshot_has_no_performance_warning(requests: list[dict
         page = HtmlReportRenderer().render(build_report_model(value, summary))
         assert kpi(page, "未结束事务") == "0"
         performance = page.split('id="sql-resource-001"', 1)[1].split('id="blocking-chain"', 1)[0]
-        assert "当前 SQL 正在执行 WAITFOR 主动等待" in performance
-        assert "持有已核验的未结束事务" not in performance
+        assert "WAITFOR（主动延迟）" in performance
+        assert "根阻塞事务已核验" not in performance
 
 
 @pytest.mark.parametrize(("count", "transactions"), [
@@ -239,7 +244,7 @@ def test_waitfor_does_not_hide_blocking_chain_or_blocking_anomalies() -> None:
         _waitfor_request(),
         edge(52, 51, elapsed_ms=100, wait_type="LCK_M_X"),
         edge(53, 52, elapsed_ms=200, wait_type="LCK_M_S"),
-    ], [{"session_id": sid, "open_transaction_count": 0} for sid in (51, 52, 53)])
+    ], [{"session_id": sid, "open_transaction_count": 0, "login_time": FIXTURE_LOGIN} for sid in (51, 52, 53)])
     assert {"BLOCKING", "ROOT_BLOCKER", "WAITING_SQL"} <= {f.title for f in value.findings}
     summary = build_incident_summary(value)
     assert summary.primary_problem == "BLOCKING" and summary.observed_now == "ACTIVE"
@@ -294,7 +299,7 @@ def test_waitfor_downstream_blocking_report_uses_shared_transaction_and_graph_ev
     assert kpi(page, "未结束事务") == "2"
     assert "已观测到事务" in page and "事务身份已核验" in page
     assert "已确认参与阻塞" in page
-    assert '<div class="kpi-foot">最长受阻锁等待 00:00:11</div>' in page
+    assert '<div class="kpi-foot">最长受阻锁等待 11,000 ms（本次采样）</div>' in page
     blocking = next(section for section in model.sections if section.section_id == "blocking")
     assert len(blocking.tables[0].rows) == 2
     assert not blocking.fields and "Wait Time" not in blocking.tables[0].headers
@@ -306,7 +311,7 @@ def test_lock_wait_duration_stays_on_its_own_blocking_edge() -> None:
         edge(52, 51, request_id=1, wait_type="LCK_M_X", wait_ms=11_000),
         edge(52, 53, request_id=2, wait_type="LCK_M_S", wait_ms=19_000),
         edge(52, -2, request_id=3, wait_type="LCK_M_X", wait_ms=45_000),
-    ])
+    ], [{"session_id": sid, "login_time": FIXTURE_LOGIN} for sid in (51, 52, 53)])
     assert {root["session_id"]: root["longest_blocked_lock_wait_ms"] for root in value.details["roots"]} == {
         51: 11_000, 53: 19_000,
     }
@@ -357,14 +362,14 @@ def test_slow_workbench_explains_mixed_waitfor_and_keeps_technical_evidence_sepa
     main, appendix = page.split('<details class="panel-group" id="session-appendix" data-expandable>', 1)
     problems = [section.title for section in model.sections if section.section_id.startswith("diagnosis-problem-")]
     assert problems == ["锁与阻塞"]
-    assert "涉及会话 51、55" in main
+    assert 'data-blocking-parent="51" data-blocking-child="55"' in main
     assert "根会话当前语句为 WAITFOR，事务内获取锁的具体语句暂无法确认。" in main
-    assert "根阻塞关联证据" in main and "发生原因" not in main
+    assert "未结束事务已核验" in main and "发生原因" not in main
     assert "会话 51 已确认处于阻塞链根节点，并关联到已核验的未结束事务 510。" in main
     assert "事务内实际取得锁的具体语句尚无法确认" in main
     blocking_page = main.split('id="page-blocking"', 1)[1].split('id="page-plans"', 1)[0]
     assert "00:00:11" in main and "KEY: synthetic" in blocking_page and "KEY: synthetic" in appendix
-    assert blocking_page.count("锁对象（库 / 表 / 索引）") == 1 and "本次未采集锁 DMV。" in blocking_page
+    assert "锁对象（库 / 表 / 索引）" not in blocking_page and "本次未采集锁 DMV。" in appendix
     start = datetime.fromisoformat(value.details["transactions"][0]["transaction_begin_time"])
     displayed = start.astimezone().isoformat(sep=" ", timespec="seconds")
     assert displayed in main and displayed in appendix
@@ -434,8 +439,8 @@ def test_slow_workbench_root_blocker_previous_sql_and_lock_states(last_sql: list
     assert [row[0] for row in victims.rows] == ["55"] and victims.rows[0][5] == victims.rows[0][6] == "51"
     page = HtmlReportRenderer().render(model)
     blocking = page.split('id="page-blocking"', 1)[1].split('id="page-plans"', 1)[0]
-    assert blocking.count("<code>BEGIN TRAN; UPDATE fixture_rows") == (0 if last_sql is None else 1)
-    assert blocking.count("BEGIN TRAN; UPDATE fixture_rows") == (0 if last_sql is None else 2)
+    drawers = page.split('class="session-details"', 1)[1].split('id="session-appendix"', 1)[0]
+    assert drawers.count("BEGIN TRAN; UPDATE fixture_rows") == (0 if last_sql is None else 2)
     assert "Toolkit 不执行 KILL、TERMINATE 或 CANCEL" in blocking
     assert asdict(value) == original
 
@@ -515,9 +520,9 @@ def test_workbench_resources_and_activity_use_evidence_without_repeating_blockin
     page = HtmlReportRenderer().render(model)
     performance = "".join(page.split(f'id="sql-resource-{index:03d}"', 1)[1].split("</section>", 1)[0]
                           for index in (1, 2))
-    sql_list = page.split("当前执行 SQL 列表", 1)[1].split('id="current-requests"', 1)[0]
+    sql_list = page.split("请求列表", 1)[1].split('id="current-requests"', 1)[0]
     assert 'href="#current-request-001"' in sql_list and 'href="#current-request-002"' in sql_list
-    assert all(fragment in performance for fragment in ("LCK_M_X", "00:00:11", "当前锁等待占请求运行时间的大部分"))
+    assert all(fragment in performance for fragment in ("LCK_M_X", "00:00:11", "当前锁等待占已运行时间"))
     assert all(fragment not in performance for fragment in ("资源证据判断", "长运行请求", "--session"))
     resources = page.split('id="evidence"', 1)[1].split('id="page-sessions"', 1)[0]
     assert "LCK_M_X" not in resources and "UPDATE fixture_rows" not in resources
@@ -534,7 +539,7 @@ def test_workbench_resources_and_activity_use_evidence_without_repeating_blockin
 
 
 @pytest.mark.parametrize(("event", "expected"), [
-    (None, "暂无法判断主要资源消耗"), ("RESOURCE_SEMAPHORE", "当前正在等待查询内存授予"),
+    (None, "未采集"), ("RESOURCE_SEMAPHORE", "RESOURCE_SEMAPHORE"),
 ])
 def test_workbench_distinguishes_missing_memory_and_unverified_blocking(event: str | None, expected: str) -> None:
     value = report([edge(51, 0, wait_type=event)])
@@ -546,21 +551,23 @@ def test_workbench_distinguishes_missing_memory_and_unverified_blocking(event: s
         "CPU 时间（自请求开始累计）", "逻辑读取（自请求开始累计）", "物理读取（自请求开始累计）",
         "写入计数（自请求开始累计）", "当前等待时长",
     ))
-    assert expected in metrics["性能分析"] and "阻塞者" not in metrics["性能分析"]
+    assert metrics["当前等待事件"] == expected
+    assert {"资源判断", "阻塞者"}.isdisjoint(metrics)
     quality = next(section for section in model.sections if section.section_id == "collection-quality").tables[0]
     request_sample = next(row for row in quality.rows if row[0] == "活动请求（active_requests）")
     assert request_sample[2] == "已达到采集行数上限"
 
 
 def test_workbench_reports_observed_blocking_without_claiming_missing_lock_timing() -> None:
-    value = report([edge(55, 51, wait_type="LCK_M_X")])
+    value = report([edge(55, 51, wait_type="LCK_M_X")],
+                   [{"session_id": sid, "login_time": FIXTURE_LOGIN} for sid in (51, 55)])
     value.details["samples"][0]["truncated"] = True
     model = build_report_model(value, build_incident_summary(value))
     resource = next(section for section in model.sections if section.section_id == "sql-resource-001")
     metrics = dict(resource.fields)
-    assert "等待会话 51" in metrics["性能分析"] and metrics["当前等待时长"] == "未采集"
-    assert "已观测到锁等待，当前等待时长未采集" in metrics["性能分析"]
-    assert "占请求运行时间的大部分" not in metrics["性能分析"]
+    assert metrics["阻塞者"] == "51" and metrics["当前等待时长"] == "未采集"
+    assert metrics["当前等待事件"].startswith("LCK_M_X")
+    assert "资源判断" not in metrics
 
 
 def mixed_waitfor_resource_fixture() -> Any:
@@ -599,14 +606,15 @@ def test_sqlserver_resource_cards_show_observed_request_costs_and_keep_transacti
              if section.section_id.startswith("sql-resource-")}
     metrics = {sid: dict(card.fields) for sid, card in cards.items()}
     assert metrics["51"]["CPU 时间（自请求开始累计）"] == "2 ms" and metrics["51"]["当前等待时长"] == "未采集"
-    assert all(text in metrics["51"]["性能分析"] for text in (
-        "WAITFOR 主动等待", "已确认的根阻塞节点", "已核验的未结束事务", "取得锁的具体语句仍待核查",
-    ))
+    assert metrics["51"]["资源判断"] == "主动等待；根阻塞事务已核验"
+    root = next(section for section in model.sections if section.section_id == "wb-root-blocker-001")
+    assert "51" in root.title
+    assert "不据此推断锁源头" in " ".join(value for _, value in root.fields)
     assert metrics["55"]["当前等待时长"] == "9,600,000 ms（02:40:00）"
-    assert "当前锁等待占请求运行时间的大部分" in metrics["55"]["性能分析"]
-    assert "等待会话 51" in metrics["55"]["性能分析"]
-    assert "截至采集时，当前请求累计 CPU 时间为零。" in metrics["55"]["性能分析"]
-    assert "截至采集时，当前请求累计物理读取为零。" in metrics["55"]["性能分析"]
+    assert metrics["55"]["资源判断"].startswith("当前锁等待占已运行时间")
+    assert metrics["55"]["阻塞者"] == "51"
+    assert metrics["55"]["CPU 时间（自请求开始累计）"] == "0 ms"
+    assert metrics["55"]["物理读取（自请求开始累计）"] == "0 页"
     for row in exported["all_requests"]:
         sid = str(row["session_id"])
         assert metrics[sid]["CPU 时间（自请求开始累计）"] == f"{row['cpu_ms']} ms"
@@ -623,12 +631,12 @@ def test_sqlserver_resource_cards_show_observed_request_costs_and_keep_transacti
     region = page.split('id="current-requests"', 1)[1].split('id="blocking-chain"', 1)[0]
     activity = "".join(page.split(f'id="current-request-{index:03d}"', 1)[1].split(
         f'id="sql-resource-{index:03d}"', 1)[0] for index in (1, 2))
-    blocking = page.split('id="blocking-chain"', 1)[1].split('id="manual-action"', 1)[0]
-    transactions = page.split('id="transactions"', 1)[1].split('id="page-plans"', 1)[0]
+    blocking = page.split('id="blocking-chain"', 1)[1].split('id="blocking-relations"', 1)[0]
+    transactions = page.split('id="transactions"', 1)[1].split('id="blocking-details"', 1)[0]
     performance = "".join(page.split(f'id="sql-resource-{index:03d}"', 1)[1].split("</section>", 1)[0]
                           for index in (1, 2))
     assert region.count('id="sql-resource-') == 2 and region.count('id="current-request-') == 2
-    assert "00:01:31" in activity and "请求 ID" in activity and activity.count("复制文本") == 2
+    assert "00:01:31" in activity and "请求 ID" in activity and activity.count("复制采样 SQL") == 2
     assert all(text not in activity for text in (
         "CPU 时间", "逻辑读取", "物理读取", "写入", "等待类型", "等待时间", "LCK_M_X", "阻塞者",
     ))
@@ -643,7 +651,7 @@ def test_sqlserver_resource_cards_show_observed_request_costs_and_keep_transacti
     appendix = page.split('id="session-appendix"', 1)[1]
     assert 'id="blocking-evidence"' in appendix and 'id="transaction-start-source"' in appendix
     assert "sys.dm_tran_active_transactions.transaction_begin_time" in appendix
-    sql_list = page.split("当前执行 SQL 列表", 1)[1].split('id="current-requests"', 1)[0]
+    sql_list = page.split("请求列表", 1)[1].split('id="current-requests"', 1)[0]
     assert "自开始累计至采集时刻的值，不是采样区间增量" in sql_list
     headings = re.findall(r'id="(?:current-request|sql-resource)-\d+">.*?</h2>', region, re.DOTALL)
     assert len(headings) == 4 and all('class="badge INFO"' not in heading for heading in headings)
@@ -692,7 +700,9 @@ def test_sqlserver_concurrency_report_matches_json_requests_and_keeps_sql_copy_i
     assert 'id="diagnosis-sql-concurrency"' in diagnosis and 'href="#current-request-001"' in diagnosis
     activity = page.split('id="current-requests"', 1)[1].split('id="blocking-chain"', 1)[0]
     bodies = [unescape(sql) for sql in re.findall(r"<code>(.*?)</code>", activity, re.DOTALL)]
-    copies = [unescape(sql) for sql in re.findall(r'data-copy="([^"]*)"', activity)]
+    pool = dict(re.findall(r'<span data-copy-key="([^"]+)" data-copy-value="([^"]*)">', page))
+    copies = [unescape(pool[value] if kind else value)
+              for kind, value in re.findall(r'data-copy(-key)?="([^"]*)"', activity)]
     assert bodies == copies == [row["statement_sql_text"] for row in exported]
     assert asdict(value) == original
 
@@ -834,12 +844,13 @@ def test_workbench_uses_one_blocking_row_per_session_with_multiple_roots(shared_
     requests = [edge(52, 51), edge(53, 52), edge(55, 54)]
     if shared_victim:
         requests.append(edge(52, 54))
-    value = report(requests)
+    value = report(requests, [{"session_id": sid, "login_time": FIXTURE_LOGIN} for sid in (51, 52, 53, 54, 55)])
     model = build_report_model(value, build_incident_summary(value))
     blocking = next(section for section in model.sections if section.section_id == "blocking")
     rows = {row[0].split()[-1]: row for row in blocking.tables[0].rows}
     assert len(rows) == len(blocking.tables[0].rows) == 5
-    assert {sid for sid, row in rows.items() if row[1] == "Root Blocker"} == {"51", "54"}
+    root_role = "根阻塞候选" if shared_victim else "Root Blocker"
+    assert {sid for sid, row in rows.items() if row[1] == root_role} == {"51", "54"}
     assert rows["53"][2:4] == ("52", "2") and rows["55"][2] == "54"
     assert rows["52"][2] == ("51、54" if shared_victim else "51")
     assert ("阻塞证据不完整" in blocking.summary) is shared_victim
@@ -854,10 +865,14 @@ def test_workbench_distinguishes_complete_empty_samples_from_collection_failure(
     value = build_slow_report(INSTANCE, results, SQLServerSettings())
     summary = build_incident_summary(value)
     page = HtmlReportRenderer().render(build_report_model(value, summary))
-    expected = "未知" if failed else "0"
-    assert kpi(page, "活动请求") == expected
-    assert kpi(page, "根阻塞会话") == expected
-    assert ("活动请求采集失败" if failed else "本次采样没有活动请求") in page
+    if failed:
+        assert "活动请求采集失败" in page
+        assert '<span class="metric-label">活动请求</span>' not in page
+        assert '<span class="metric-label">根阻塞会话</span>' not in page
+    else:
+        assert kpi(page, "活动请求") == "0"
+        assert kpi(page, "根阻塞会话") == "0"
+        assert "本次采样没有活动请求" in page
 
 
 @pytest.mark.parametrize("limitation", ["failed", "truncated", "missing_identity", "missing_state"])
@@ -900,7 +915,8 @@ def test_observed_lock_edge_does_not_verify_a_reused_session(
                truncated=requests_truncated),
         sample("active_sessions", [{"session_id": 51, "login_time": "2026-10-18T13:00:00",
                                     "open_transaction_count": 1, "login_name": "fixture", "host_name": "host",
-                                    "program_name": "test"}]),
+                                    "program_name": "test"},
+                                   {"session_id": 52, "login_time": FIXTURE_LOGIN}]),
         sample("transactions", [{"session_id": 51, "login_time": "2026-10-18T14:00:00", "transaction_id": 401,
                                   "transaction_state": 2, "transaction_type": 1}]),
         sample("connections", []),
@@ -930,7 +946,7 @@ def test_mixed_waitfor_and_real_wait_stay_separate_in_summary_triage_and_html() 
         _waitfor_request(database_name="test-db"),
         edge(52, 0, status="suspended", command="SELECT", elapsed_ms=11_000,
              wait_type="PAGEIOLATCH_SH", statement_sql_text="SELECT long_io"),
-    ], [{"session_id": 51, "open_transaction_count": 0, "login_name": "fixture-user",
+    ], [{"session_id": 51, "open_transaction_count": 0, "login_name": "fixture-user", "login_time": FIXTURE_LOGIN,
          "host_name": "fixture-host", "client_net_address": "192.0.2.51", "program_name": "fixture-app"}],
         slow_top_n=1)
     assert [r["session_id"] for r in value.details["top_requests"]] == [51]
@@ -947,7 +963,7 @@ def test_mixed_waitfor_and_real_wait_stay_separate_in_summary_triage_and_html() 
     long_section = next(s for s in model.sections if s.section_id == "nonblocked-long-running")
     assert [row[0] for row in long_section.tables[0].rows] == ["52"]
     html = HtmlReportRenderer().render(model)
-    for fragment in ("WAITFOR DELAY", "WAITFOR 主动等待", "fixture-user", "fixture-host",
+    for fragment in ("WAITFOR DELAY", "WAITFOR（主动延迟）", "fixture-user", "fixture-host",
                      "192.0.2.51", "fixture-app", "29000", "PAGEIOLATCH_SH"):
         assert fragment in html
 
@@ -978,6 +994,7 @@ def _request_with_empty_normalized_identity(session_id: int, **values: Any) -> d
         "status": "running",
         "elapsed_ms": 30000,
         "blocking_session_id": 0,
+        "start_time": FIXTURE_REQUEST_START,
         "normalized": {
             "session_id": session_id,
             "username": None,
@@ -993,7 +1010,7 @@ def test_active_request_normalized_identity_uses_matching_session_and_stays_equa
     request = _request_with_empty_normalized_identity(51)
     original_normalized = dict(request["normalized"])
     session = {
-        "session_id": 51,
+        "session_id": 51, "login_time": FIXTURE_LOGIN,
         "login_name": "sa",
         "host_name": "ZAKKY",
         "client_net_address": "172.17.0.1",
@@ -1031,7 +1048,7 @@ def test_active_request_without_matching_session_keeps_normalized_identity_null(
 def test_active_request_missing_session_source_fields_remain_null() -> None:
     request = _request_with_empty_normalized_identity(51)
     session = {
-        "session_id": 51,
+        "session_id": 51, "login_time": FIXTURE_LOGIN,
         "host_name": "ZAKKY",
         "program_name": "Navicat",
     }
@@ -1050,7 +1067,7 @@ def test_active_request_normalized_identity_does_not_overwrite_existing_values()
         51, username="request-user", client_ip="192.0.2.4",
     )
     session = {
-        "session_id": 51,
+        "session_id": 51, "login_time": FIXTURE_LOGIN,
         "login_name": "session-user",
         "host_name": "ZAKKY",
         "client_net_address": "172.17.0.1",
@@ -1068,17 +1085,17 @@ def test_active_request_normalized_identity_does_not_overwrite_existing_values()
 
 def test_active_request_sources_match_each_session_and_preserve_request_values() -> None:
     requests = [
-        {"session_id": 51, "request_id": 1, "elapsed_ms": 2000,
+        {"session_id": 51, "request_id": 1, "start_time": FIXTURE_REQUEST_START, "elapsed_ms": 2000,
          "login_name": "request-user", "normalized": {"username": "request-user"}},
-        {"session_id": 52, "request_id": 1, "elapsed_ms": 1000,
+        {"session_id": 52, "request_id": 1, "start_time": FIXTURE_REQUEST_START, "elapsed_ms": 1000,
          "normalized": {"username": None}},
     ]
     sessions = [
-        {"session_id": 51, "login_name": "session-user-a", "original_login_name": "original-a",
+        {"session_id": 51, "login_time": FIXTURE_LOGIN, "login_name": "session-user-a", "original_login_name": "original-a",
          "nt_user_name": "DOMAIN\\user-a", "host_name": "same-host",
          "client_net_address": "192.0.2.51", "program_name": "client-a",
          "client_interface_name": "ODBC", "host_process_id": 5100},
-        {"session_id": 52, "login_name": "session-user-b", "original_login_name": "original-b",
+        {"session_id": 52, "login_time": FIXTURE_LOGIN, "login_name": "session-user-b", "original_login_name": "original-b",
          "nt_user_name": "DOMAIN\\user-b", "host_name": "same-host",
          "client_net_address": "192.0.2.52", "program_name": "client-b",
          "client_interface_name": ".Net SqlClient", "host_process_id": 5200},
@@ -1123,7 +1140,8 @@ def test_idle_transaction_evidence_source_age_and_last_sql() -> None:
                 "host_name": "app",
                 "login_name": "business",
                 "program_name": "client",
-            }
+            },
+            {"session_id": 52, "login_time": "2026-10-13T09:00:00"},
         ],
         [
             {
@@ -1392,7 +1410,8 @@ def test_cli_diagnose(tmp_path: Path, capsys: pytest.CaptureFixture[str], active
     if active_wait:
         driver.connection.results.update(
             active_requests=[_waitfor_request()],
-            active_sessions=[{"session_id": 51, "open_transaction_count": 0, "login_name": "fixture-user"}],
+            active_sessions=[{"session_id": 51, "open_transaction_count": 0, "login_name": "fixture-user",
+                              "login_time": FIXTURE_LOGIN}],
         )
     inventory = tmp_path / "inventory.yaml"
     inventory.write_text(
@@ -1426,10 +1445,11 @@ def test_cli_diagnose(tmp_path: Path, capsys: pytest.CaptureFixture[str], active
         "--format",
         "json",
     ]
-    json_path = tmp_path / "slow.json"
+    json_path = tmp_path / "显式 JSON" / "capture.json"
     assert main([*args, "--json-report", str(json_path)], provider=MemoryCredentialProvider(), driver=driver) == 0
     payload = json.loads(capsys.readouterr().out)
     assert json.loads(json_path.read_text(encoding="utf-8")) == payload
+    assert not output.with_suffix(".json").exists()
     assert payload["success"] and output.exists() and driver.connection.closed
     assert payload["incident_summary"]["data_completeness"] == "COMPLETE"
     assert payload["incident_summary"]["report_path"] == str(output)
@@ -1451,7 +1471,7 @@ def test_cli_diagnose(tmp_path: Path, capsys: pytest.CaptureFixture[str], active
         assert payload["report"]["details"]["performance_triage"]["assessments"] == []
         assert payload["incident_summary"]["status"] == "HEALTHY"
         assert payload["incident_summary"]["severity"] == "INFO"
-        assert "WAITFOR 主动等待" in html and "fixture-user" in html
+        assert "WAITFOR（主动延迟）" in html and "fixture-user" in html
     assert set(driver.connection.executed) <= {
         "monitor_capabilities",
         "monitor_permissions",
@@ -1475,20 +1495,31 @@ def test_cli_diagnose(tmp_path: Path, capsys: pytest.CaptureFixture[str], active
     console_driver = FakeDriver()
     console_driver.connection.results.update(transactions=[], connections=[])
     assert main(human_args, provider=MemoryCredentialProvider(), driver=console_driver) == 0
+    assert console_path.with_suffix(".json").is_file()
     human_output = capsys.readouterr().out
     assert "数据库性能应急诊断" in human_output and "详细中文报告已写入" in human_output
     assert "Current SQL" not in human_output and "Blocking Tree" not in human_output
     if not active_wait:
+        quiet_path = tmp_path / "默认 报告"
+        monkeypatch.chdir(tmp_path)
+        quiet_driver = FakeDriver()
+        quiet_driver.connection.results.update(transactions=[], connections=[])
+        assert main([*args[:-4], "--quiet"], provider=MemoryCredentialProvider(), driver=quiet_driver) == 0
+        default_html, = (tmp_path / "reports").glob("test_slow_*.html")
+        assert default_html.with_suffix(".json").is_file()
+        assert "数据库性能应急诊断" not in capsys.readouterr().out
         monkeypatch.setattr(cli, "write_json_report", Mock(side_effect=ValueError("test validation failure")))
-        failed_json = tmp_path / "invalid.json"
-        failed_args = [*args, "--json-report", str(failed_json)]
-        failed_args[failed_args.index(str(output))] = str(tmp_path / "invalid.html")
+        failed_json = quiet_path / "invalid.json"
+        failed_args = list(args)
+        failed_args[failed_args.index(str(output))] = str(failed_json.with_suffix(".html"))
         failed_driver = FakeDriver()
         failed_driver.connection.results.update(transactions=[], connections=[])
         assert main(failed_args, provider=MemoryCredentialProvider(), driver=failed_driver) == 1
         failure = json.loads(capsys.readouterr().out)
         assert not failure["success"] and failure["error_type"] == "JsonReportWriteFailed"
+        assert failed_json.with_suffix(".html").exists()
         assert not failed_json.exists()
+        assert failed_driver.connection.executed.count("active_requests") == 1
     for option in ("--execute", "--force"):
         with pytest.raises(SystemExit) as exc:
             main([*args, option])

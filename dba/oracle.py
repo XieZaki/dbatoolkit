@@ -217,7 +217,7 @@ class OracleAdapter(Adapter):
         self.rac_enabled = False
         self.preflight_checks: dict[str, bool] = {}
         self.capabilities: dict[str, bool] = {}
-        self.blocking_script = "blocking"
+        self.blocking_script = "blocking_basic"
 
     def _audit(self, script: str, started: float, error: ToolkitError | None,
                details: dict[str, Any] | None = None) -> None:

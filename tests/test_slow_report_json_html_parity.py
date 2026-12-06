@@ -319,6 +319,17 @@ def test_json_report_keeps_existing_file_if_staged_validation_fails(
     assert list(tmp_path.iterdir()) == [path]
 
 
+def test_default_json_report_never_replaces_an_existing_file(tmp_path: Path) -> None:
+    path = tmp_path / "report.json"
+    write_json_report(path, {"previous": True}, overwrite=False)
+    with pytest.raises(FileExistsError):
+        write_json_report(path, {"previous": False}, overwrite=False)
+    assert json.loads(path.read_bytes()) == {"previous": True}
+    assert list(tmp_path.iterdir()) == [path]
+    write_json_report(path, {"previous": False})
+    assert json.loads(path.read_bytes()) == {"previous": False}
+
+
 def _top_sql_section(model: ReportModel) -> ReportSection:
     return next(section for section in model.sections if section.section_id == "top-sql")
 
@@ -546,6 +557,7 @@ def test_sqlserver_session_identity_is_consistent_in_json_and_html() -> None:
     )
     sessions = [{
         "session_id": 51,
+        "login_time": "2026-11-28T11:00:00",
         "login_name": "sa",
         "host_name": "ZAKKY",
         "client_net_address": "172.17.0.1",
@@ -555,6 +567,7 @@ def test_sqlserver_session_identity_is_consistent_in_json_and_html() -> None:
     request = {
         "session_id": 51,
         "status": "running",
+        "start_time": "2026-11-28T12:00:00",
         "elapsed_ms": 30000,
         "blocking_session_id": 0,
         "normalized": {

@@ -1,0 +1,16 @@
+name: blocking_locks
+database_type: postgresql
+risk: READ_ONLY
+timeout_seconds: 10
+max_rows: 5000
+reviewed: true
+description: Bounded native lock evidence for observed blocking PIDs including PG14 waitstart.
+feature: slow
+version_families:
+- '14'
+- '15'
+- '16'
+- '17'
+- '18'
+runtime_variants:
+- default

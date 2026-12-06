@@ -4,18 +4,27 @@ from __future__ import annotations
 
 import re
 from collections import deque
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import replace
 from datetime import datetime
 from math import isfinite
 from typing import Any, Callable
 
 from dba.active_sql_report import active_sql_sections
-from dba.core import DatabaseType, DiagnosticReport, Finding
+from dba.blocking import (
+    blocking_view,
+    shared_impact,
+    sqlserver_blocking_requests,
+    sqlserver_request_key,
+    verified_blocking_parents,
+)
+from dba.core import DatabaseType, DiagnosticReport, Finding, Severity
 from dba.incident import IncidentSummary
 from dba.inventory import ValidationError
 from dba.logging import redact
 from dba.memory_grant_report import memory_grant_sections
+from dba.mysql_slow import mysql_innodb_waits
+from dba.postgresql_blocking import IdentityStatus, backend_identity, verified_lock_wait
 from dba.reporting.model import (
     DEFAULT_HUMAN_REPORT_POLICY,
     HumanReportPolicy,
@@ -25,6 +34,7 @@ from dba.reporting.model import (
     ReportTable,
 )
 from dba.reporting.normalizers import (
+    blocking_counts_summary,
     diagnostic_configuration_label,
     diagnostic_configuration_value,
     display_finding,
@@ -38,15 +48,27 @@ from dba.reporting.normalizers import (
     display_slow_label,
     display_slow_value,
     display_slow_wait,
+    postgresql_client_source,
     postgresql_server_version_num,
     postgresql_version_label,
     report_model_label,
     report_model_value,
     sqlserver_transaction_label,
 )
+from dba.reporting.workbench import (
+    shared_root_role,
+    sqlserver_root_transaction_label,
+    workbench_sections,
+)
 from dba.security import check_sql
 from dba.slow import sqlserver_request_counts
+from dba.sql_text_evidence import (
+    PLAN_REFERENCE_SKIP_REASON,
+    plan_reference_skip_reason,
+    sql_text_evidence_label,
+)
 from dba.sqlserver_locks import describe_object, describe_raw, root_lock_fields
+from dba.top_sql_report import top_sql_error_fields
 
 
 def _local_time(value: Any) -> str:
@@ -65,6 +87,18 @@ def _local_time(value: Any) -> str:
     else:
         return "UNKNOWN"
     return moment.isoformat(sep=" ", timespec="seconds")
+
+
+def _request_title(session_id: str | None, request_id: Any, role: str) -> str:
+    """Show a verified session and a real request id. Omit a request that was not collected."""
+    title = ""
+    if session_id not in (None, ""):
+        title = f"会话 {session_id}"
+        if request_id is not None:
+            title += f" / 请求 {request_id}"
+    if role:
+        title = f"{title} · {role}".strip(" ·") if title else role
+    return title
 
 
 def _human(value: Any) -> str:
@@ -142,9 +176,11 @@ def _table(rows: list[dict[str, Any]], columns: tuple[tuple[str, tuple[str, ...]
 
 def _omitted(total: int, displayed: int, noun: str) -> str:
     omitted = max(0, total - displayed)
+    if not omitted:
+        return f"共 {total} 条。"
     text = f"共{total}条，显示{displayed}条，省略{omitted}条。"
     if omitted:
-        text += f" 人工报告省略其余{noun}；结构化数据请使用 --json。"
+        text += " 其余记录见同名 JSON。"
     return text
 
 
@@ -174,7 +210,7 @@ def _top_sql_section(value: Any) -> ReportSection | None:
             elif key == "database_version" and payload.get("database_engine") == "postgresql":
                 field_value = postgresql_version_label(field_value)
             fields_list.append((_label(key), _human(field_value)[:256]))
-    fields = tuple(fields_list)
+    fields = (*fields_list, *top_sql_error_fields(payload))
     rows: list[tuple[str, ...]] = []
     for item in raw_items[:10]:
         if not isinstance(item, dict) or item.get("rank") is None:
@@ -234,7 +270,8 @@ def render_report_section_text(section: ReportSection) -> str:
     return "\n".join(lines)
 
 
-def _sql_block(row: dict[str, Any], policy: HumanReportPolicy, label: str = "SQL") -> ReportCodeBlock | None:
+def _sql_block(row: dict[str, Any], policy: HumanReportPolicy, label: str = "SQL", *,
+               copy_sample: bool = False) -> ReportCodeBlock | None:
     sql = (row.get("statement_sql_text") if "statement_sql_text" in row else
            _first(row, "sql_text", "query", "sql_fulltext", "current_sql", "previous_sql"))
     if not isinstance(sql, str) or not sql:
@@ -247,7 +284,8 @@ def _sql_block(row: dict[str, Any], policy: HumanReportPolicy, label: str = "SQL
     if is_truncated:
         title += "（已截断）"
         clipped += "\n[SQL 文本因人工报告长度上限而省略。]" if len(sql) > policy.max_sql_chars else ""
-    return ReportCodeBlock(title, str(redact(clipped)), "sql", True)
+    return ReportCodeBlock(title, str(redact(clipped)), "sql", True,
+                           copy_content=str(redact(sql)) if copy_sample else None)
 
 
 _SQLSERVER_STATEMENT_TEXT_UNAVAILABLE_LABELS = {
@@ -323,21 +361,25 @@ def _current_request_sections(
         ),
         "mysql": (("登录账号", ("user_name", "processlist_user")),
                   ("客户端主机", ("host_raw", "processlist_host", "host_name")),
+                  ("客户端 IP", ("host_ip",)),
                   ("应用程序", ("application_name", "program_name"))),
-        "postgresql": (("登录账号", ("usename", "user_name")),
-                       ("客户端主机", ("client_hostname",)),
-                       ("客户端地址", ("client_addr",)),
-                       ("应用程序", ("application_name",))),
+        "postgresql": (("登录账号", ("usename", "user_name")), ("应用程序", ("application_name",))),
         "oracle": (("登录账号", ("username", "user_name")), ("操作系统用户", ("osuser",)),
                    ("客户端主机", ("machine",)), ("应用模块", ("module",)),
+                   ("应用动作", ("action",)), ("客户端 OS 进程", ("client_process",)),
                    ("客户端程序", ("program",)), ("客户端标识", ("client_identifier",)),
                    ("会话序列号", ("serial_number", "serial_num", "serial#"))),
     }
     for index, request in enumerate(visible, start=1):
         sid = _session_id(request)
         session = session_by_id.get(sid or "", {})
+        request_identity = request.get("request_session_identity")
+        if database_type == "postgresql" or request_identity not in (None, "MATCHED"):
+            session = {}
         fields: list[tuple[str, str]] = []
         detail_fields: list[tuple[str, str]] = []
+        if database_type == "mysql" and request_identity not in (None, "MATCHED"):
+            detail_fields.append(("原生请求归属（待核验）", str(request_identity)))
         db = field(request, session, sid, "数据库", ("database_name", "datname", "processlist_db"),
                    required=True,
                    reason="请求数据库名称不可见；未使用 database_id 代替数据库名称",
@@ -365,27 +407,50 @@ def _current_request_sections(
             fields.append(("已执行时间", f"{_duration_ms(elapsed_ms)}（{_human(elapsed_ms)} 毫秒）"))
         elif isinstance(elapsed_seconds, (int, float)) and not isinstance(elapsed_seconds, bool) \
                 and elapsed_seconds >= 0:
-            scope = "活动调用时长，" if request.get("duration_source") == "LAST_CALL_ET_ACTIVE" else ""
+            scope = ""
+            if database_type == "oracle":
+                scope = {"SQL_EXEC_START": "当前执行，", "LAST_CALL_ET_ACTIVE": "活动调用估计，"}.get(
+                    str(request.get("duration_source")), "来源未知，")
             fields.append(("运行时长估计" if database_type == "oracle" else "已执行时间",
                            f"{_duration_seconds(elapsed_seconds)}（{scope}{_human(elapsed_seconds)} 秒）"))
         else:
             fields.append(("已执行时间", "未采集（原因：当前请求没有返回耗时）"))
 
+        if database_type == "oracle" and (
+            sid in {str(item) for item in details.get("oracle_unbound_blocker_keys") or []}
+            or any(request.get(key) is None or request[key] != session.get(key)
+                   for key in ("serial_number", "logon_time"))
+        ):
+            session = {}
         for label, keys in source_fields.get(database_type, ()):
             primary = label == "登录账号"
-            item = field(request, session, sid, label, keys, required=primary)
+            identity_status = request.get("request_session_identity")
+            reason = f"请求与会话身份未核验（{identity_status}）" if identity_status not in (None, "MATCHED") else None
+            item = field(request, session, sid, label, keys, required=primary, reason=reason)
             if item is not None:
                 (fields if primary else detail_fields).append(item)
         if database_type == "postgresql":
-            port = field(request, session, sid, "客户端源端口", ("client_port",), required=True)
-            if port is not None:
-                detail_fields.append(port)
+            ip, port, endpoint, host = postgresql_client_source(request)
+            detail_fields.extend((("客户端 IP", ip), ("客户端源端口", port),
+                                  ("数据库观测对端", endpoint)))
+            if host:
+                detail_fields.append(("客户端主机", host))
         elif database_type == "sqlserver":
             detail_fields.append(("客户端源端口", _sqlserver_client_port(request)))
-        elif database_type in _CLIENT_PORT_UNAVAILABLE:
-            detail_fields.append(("客户端源端口", _CLIENT_PORT_UNAVAILABLE[database_type]))
+        elif database_type in {"mysql", "oracle"}:
+            detail_fields.append(("客户端源端口", _wb_client_port(database_type, request, session)))
 
         if database_type == "oracle":
+            if request.get("sql_id") and request.get("child_number") is not None:
+                cumulative = (("CPU", "sql_cumulative_cpu_us", "µs"),
+                              ("经过时间", "sql_cumulative_elapsed_us", "µs"),
+                              ("Buffer Gets", "sql_cumulative_buffer_gets", "次"),
+                              ("Disk Reads", "sql_cumulative_disk_reads", "次"),
+                              ("执行次数", "sql_cumulative_executions", "次"))
+                for label, key, unit in cumulative:
+                    value = _resource_counter(request.get(key))
+                    if value is not None:
+                        detail_fields.append((f"V$SQL 子游标历次执行累计 · {label}", f"{value:,} {unit}"))
             for label, key in (("SQL_ID", "sql_id"), ("CHILD_NUMBER", "child_number")):
                 item = field(request, session, sid, label, (key,))
                 if item is not None:
@@ -415,6 +480,8 @@ def _current_request_sections(
             if database_type == "sqlserver" and isinstance(raw_reason, str):
                 reason = _SQLSERVER_STATEMENT_TEXT_UNAVAILABLE_LABELS.get(raw_reason, reason)
             fields.append(("SQL 文本", f"未采集（原因：{reason}）"))
+        if evidence_label := sql_text_evidence_label(request):
+            fields.append(("SQL 文本完整性", evidence_label))
 
         sql_row = dict(request)
         if "statement_sql_text" in request:
@@ -422,15 +489,21 @@ def _current_request_sections(
             sql_row["sql_text_truncated"] = request.get("statement_sql_text_truncated")
         elif sqlserver_statement_missing:
             sql_row["statement_sql_text"] = None
-        block = _sql_block(sql_row, policy, "当前执行语句")
+        sql_role = "当前执行语句"
+        if database_type == "mysql" and request_identity not in (None, "MATCHED"):
+            sql_role = "原生请求 SQL（待核验，未归属已核验会话）"
+        elif database_type == "mysql" and session.get("command_name") == "Sleep":
+            sql_role = "历史 SQL（不是当前执行语句）"
+        elif database_type == "oracle" and sid in {
+            str(item) for item in details.get("oracle_unbound_blocker_keys") or []
+        }:
+            sql_role = "独立请求观察（未用于阻塞身份）"
+        block = _sql_block(sql_row, policy, sql_role, copy_sample=True)
         if block is not None:
             suffix = "（已截断）" if "已截断" in block.title else ""
-            block = replace(block, title=f"会话 {sid or '未知'} / 请求 "
-                            f"{request_id if request_id is not None else '未知'} · 当前执行语句{suffix}",
+            block = replace(block, title=_request_title(sid, request_id, f"{sql_role}{suffix}"),
                             collapsed=False)
-        title = f"会话 {sid or '未知'}"
-        if request_id is not None:
-            title += f" / 请求 {request_id}"
+        title = _request_title(sid, request_id, "")
         if database_type == "oracle" and request.get("sql_id"):
             title += f" / SQL_ID {request['sql_id']}"
         sections.append(ReportSection(
@@ -473,7 +546,7 @@ def _blocking_state(report: DiagnosticReport, details: dict[str, Any]) -> tuple[
     blocking_collector = "active_requests" if report.instance.db_type.value == "sqlserver" else "blocking"
     complete = (_collector_complete(details, blocking_collector) and
                 _collector_complete(details, "active_sessions"))
-    graph_value = details.get("blocking_graph")
+    graph_value = blocking_view(details)
     if not isinstance(graph_value, dict):
         return False, set()
     roots = graph_value.get("roots")
@@ -485,6 +558,8 @@ def _blocking_state(report: DiagnosticReport, details: dict[str, Any]) -> tuple[
         complete = False
         roots = roots if isinstance(roots, list) else []
         children = children if isinstance(children, dict) else {}
+    if "shared_blocking_graph" in details:
+        complete = graph_value["completeness"] == "COMPLETE"
     blocked = {str(root) for root in roots}
     for parent, descendants in children.items():
         if isinstance(descendants, list):
@@ -528,7 +603,54 @@ def _active_request_rows(report: DiagnosticReport, details: dict[str, Any]) -> l
         rows.extend({**row, "query": row.get("sql"), "request_interpretation": "已识别独立主动等待。"}
                     for row in _dict_rows(details.get("active_waits"))
                     if _session_id(row) not in shown)
+    if report.instance.db_type == DatabaseType.ORACLE:
+        rows = _oracle_wait_projection(rows, details)
+    if report.instance.db_type == DatabaseType.MYSQL:
+        waits = mysql_innodb_waits(details)
+        rows = [dict(row, workbench_innodb_lock_wait=True)
+                if row.get("request_session_identity") == "MATCHED"
+                and _session_id(row) in waits else row for row in rows]
     return rows
+
+
+def _oracle_wait_projection(requests: list[dict[str, Any]], details: dict[str, Any]) -> list[dict[str, Any]]:
+    """Attribute an observed session wait to a uniquely identified request for display."""
+    if not all(_collector_complete(details, name) for name in ("active_sessions", "active_requests")):
+        return requests
+    identity_fields = ("inst_id", "sid", "serial_number", "logon_time")
+    sessions: dict[str, list[dict[str, Any]]] = {}
+    for session in _dict_rows(details.get("sessions")):
+        if (sid := _session_id(session)) is not None:
+            sessions.setdefault(sid, []).append(session)
+    counts: dict[str | None, int] = {}
+    for request in requests:
+        sid = _session_id(request)
+        counts[sid] = counts.get(sid, 0) + 1
+    victims = {row.get("session_key"): row for row in _dict_rows(details.get("blocked_victims"))}
+    projected = []
+    for request in requests:
+        sid = _session_id(request)
+        matches = sessions.get(sid, []) if sid is not None else []
+        victim = victims.get(sid, {})
+        if (request.get("event") or request.get("state") not in (None, "", "WAITING")
+                or counts[sid] != 1 or len(matches) != 1):
+            projected.append(request)
+            continue
+        session = matches[0]
+        event = session.get("event")
+        if (not event or session.get("state") != "WAITING" or victim.get("event") != event
+                or any(request.get(key) in (None, "") or request[key] != session.get(key)
+                       or request[key] != victim.get(key) for key in identity_fields)
+                or any(request.get(left) not in (None, "") and session.get(right) not in (None, "")
+                       and request[left] != session[right] for left, right in (
+                           ("sql_id", "sql_id"), ("child_number", "sql_child_number"),
+                           ("sql_exec_start", "sql_exec_start"), ("sql_exec_id", "sql_exec_id")))):
+            projected.append(request)
+            continue
+        projected.append({**request, "event": event,
+                          "workbench_wait_source": "V$SESSION 活跃会话采样",
+                          "workbench_wait_us": victim.get("lock_wait_us")})
+    return projected
 
 
 def _blocking_sections(
@@ -541,6 +663,11 @@ def _blocking_sections(
     for parent, victim in edges:
         parents.setdefault(victim, []).append(parent)
     root_ids = {str(root) for root in roots}
+    scope = details.get("shared_blocking_graph")
+    partial = isinstance(scope, dict) and scope["completeness"] != "COMPLETE"
+    root_role = ("根阻塞候选" if partial or (not complete and
+                 ("mysql_blocking_evidence" in details or "pg_blocking_evidence" in details)) else "Root Blocker")
+    waiter_role = "受阻待核验（已观察子图）" if partial else "Blocked"
     related = root_ids | set(children) | set(parents)
     requests_by_id: dict[str, list[dict[str, Any]]] = {}
     anchors: dict[int, str] = {}
@@ -564,7 +691,8 @@ def _blocking_sections(
             if branch_rows >= policy.max_blocking_nodes_per_root:
                 continue
             branch_rows += 1
-            candidates = requests_by_id.get(sid, [])
+            unbound_oracle = sid in {str(item) for item in details.get("oracle_unbound_blocker_keys") or []}
+            candidates = [] if unbound_oracle else requests_by_id.get(sid, [])
             request = candidates[0] if len(candidates) == 1 else {}
             if sqlserver and sid in parents:
                 victim_requests = [row for row in candidates
@@ -574,9 +702,12 @@ def _blocking_sections(
                     _first(row, "wait_time_ms", "wait_ms") or 0), default={})
             anchor = anchors.get(id(request))
             rows.append({"session": f"{'  ' * depth}{'└─ ' if depth else ''}{sid}", "anchor": anchor,
-                         "role": "Root Blocker" if sid in root_ids else "Blocked" if sid in parents else "上游会话待核验",
-                         "parent": "、".join(parents.get(sid, [])) or "—", "depth": depth,
-                         "status": (_first(request, "status", "state", "session_status", "state_name") or
+                         "role": root_role if sid in root_ids else waiter_role if sid in parents else "上游会话待核验",
+                         "parent": (f"{len(parents[sid])} 个（见直接阻塞关系详情）"
+                                    if "pg_blocking_evidence" in details and len(parents.get(sid, [])) > 1
+                                    else "、".join(parents.get(sid, [])) or "—"), "depth": depth,
+                         "status": (None if unbound_oracle else
+                                    _first(request, "status", "state", "session_status", "state_name") or
                                     _first(sessions.get(sid, {}), "status", "state", "session_status", "state_name")),
                          "sql": "查看当前活动 SQL" if anchor else "无可定位的当前请求"})
     table = _table(rows, (("Session", ("session",)), ("Role", ("role",)), ("Direct Blocker", ("parent",)),
@@ -592,7 +723,7 @@ def _blocking_sections(
     evidence = _table([{"parent": parent, "victim": victim} for parent, victim in
                        edges[:policy.max_related_sessions]],
                       (("Direct Blocker", ("parent",)), ("被阻塞会话", ("victim",))))
-    graph = details.get("blocking_graph") or {}
+    graph = blocking_view(details) or {}
     limitations = tuple(("不确定因素", _human(row)) for row in
                         _dict_rows(graph.get("anomalies"))[:policy.max_wait_rows])
     return [ReportSection("blocking", "Blocking Analysis", summary=summary,
@@ -608,7 +739,7 @@ def _session_and_request_sections(report: DiagnosticReport, details: dict[str, A
     sessions_list = _dict_rows(details.get("all_sessions", details.get("sessions")))
     requests_list = _active_request_rows(report, details)
     long_rows = _long_running_rows(report, details)
-    graph_value = details.get("blocking_graph")
+    graph_value = blocking_view(details)
     graph = graph_value if isinstance(graph_value, dict) else {}
     roots_value = graph.get("roots")
     roots: list[Any] = roots_value if isinstance(roots_value, list) else []
@@ -628,6 +759,12 @@ def _session_and_request_sections(report: DiagnosticReport, details: dict[str, A
         details, roots, children, session_by_id, requests_list, blocking_complete, policy,
         sqlserver=report.instance.db_type.value == "sqlserver")
     roles = _role_map(roots, children)
+    shared_for_roles = details.get("shared_blocking_graph")
+    if isinstance(shared_for_roles, dict) and shared_for_roles.get("completeness") != "COMPLETE":
+        roles = {sid: ("根阻塞候选" if role == "Root Blocker" else "受阻待核验" if role == "Blocked" else role)
+                 for sid, role in roles.items()}
+    elif not blocking_complete and ("mysql_blocking_evidence" in details or "pg_blocking_evidence" in details):
+        roles.update({str(root): "根阻塞候选" for root in roots})
     long_by_id = {(_session_id(row) or ""): row for row in long_rows}
     for sid in long_by_id:
         if sid:
@@ -635,14 +772,30 @@ def _session_and_request_sections(report: DiagnosticReport, details: dict[str, A
             roles.setdefault(sid, "Long Running")
 
     def session_order(sid: str) -> tuple[int, int, str]:
-        role_order = {"Root Blocker": 0, "Blocked": 1, "Long Running": 2}.get(roles.get(sid, ""), 3)
+        role_order = {"Root Blocker": 0, "根阻塞候选": 0, "Blocked": 1, "受阻待核验": 1,
+                      "Long Running": 2}.get(roles.get(sid, ""), 3)
         numeric = int(sid) if sid.isdigit() else 0
         return role_order, numeric, sid
 
+    unbound_oracle = {str(item) for item in details.get("oracle_unbound_blocker_keys") or []}
     related_rows = []
     for sid in sorted(related, key=session_order):
-        session = session_by_id.get(sid, {})
         request = request_by_id.get(sid, {})
+        if report.instance.db_type.value == "mysql":
+            matched_requests = [row for row in requests_list if _session_id(row) == sid
+                                and row.get("request_session_identity") == "MATCHED"]
+            request = matched_requests[0] if len(matched_requests) == 1 else {}
+        elif request.get("request_session_identity") not in (None, "MATCHED"):
+            request = {}
+        session = session_by_id.get(sid, {}) if (
+            report.instance.db_type.value == "mysql" or request.get("request_session_identity") in (None, "MATCHED")
+            or not request_by_id.get(sid)
+        ) else {}
+        if report.instance.db_type.value != "mysql" and request_by_id.get(sid, {}).get(
+                "request_session_identity") not in (None, "MATCHED"):
+            session = {}
+        if sid in unbound_oracle:
+            session, request = {}, {}
         related_rows.append({"session": sid, "role": roles.get(sid, "Related"),
                              "database": _first(request, "database_name", "datname") or
                                          _first(session, "database_name", "datname"),
@@ -659,8 +812,9 @@ def _session_and_request_sections(report: DiagnosticReport, details: dict[str, A
                              "open_txn": _first(session, "open_transaction_count", "open_tran"),
                              "mysql_processlist_id": _first(session, "processlist_id", "session_id") or
                                                      _first(request, "processlist_id", "session_id"),
-                             "mysql_thread_id": _first(session, "thread_id", "performance_schema_thread_id") or
-                                                _first(request, "thread_id", "performance_schema_thread_id"),
+                             "mysql_thread_id": _first(session, "thread_id", "performance_schema_thread_id") or (
+                                 _first(request, "thread_id", "performance_schema_thread_id")
+                                 if request.get("request_session_identity") in (None, "MATCHED") else None),
                              "oracle_inst_id": _first(session, "inst_id") or _first(request, "inst_id"),
                              "oracle_sid": _first(session, "sid") or _first(request, "sid"),
                              "oracle_serial": _first(session, "serial_number", "serial_num", "serial#") or
@@ -695,7 +849,9 @@ def _session_and_request_sections(report: DiagnosticReport, details: dict[str, A
                         if report.instance.db_type.value == "postgresql" else
                         "Oracle 会话身份按 INST_ID/SID 区分；事务关联依据会话地址及 SERIAL#/LOGON_TIME 交叉核验。"
                         if report.instance.db_type.value == "oracle" else
-                        "会话级 open_transaction_count 与事务 DMV 返回的事务行数语义不同。")
+                        "会话级 open_transaction_count 与事务 DMV 返回的事务行数语义不同。"
+                        if report.instance.db_type == DatabaseType.SQLSERVER else
+                        "MySQL 会话身份使用 PROCESSLIST_ID 与 THREAD_ID。")
     sections.append(ReportSection(
         "session-sources", "Session Identity",
         summary=identity_summary + " " +
@@ -711,25 +867,49 @@ def _session_and_request_sections(report: DiagnosticReport, details: dict[str, A
 
     root_ids = {str(item) for item in roots}
     blocked_ids = {str(child) for values in children.values() for child in values}
-    parent_of = {str(child): str(parent) for parent, values in children.items() for child in values}
+    parent_of: dict[str, set[str]] = {}
+    for parent, victims in children.items():
+        for child in victims:
+            parent_of.setdefault(str(child), set()).add(str(parent))
 
     def root_for(session_id: str) -> str | None:
-        seen: set[str] = set()
-        current = session_id
-        while current not in seen:
+        pending, seen, found = [session_id], set(), set()
+        while pending:
+            current = pending.pop()
+            if current in seen:
+                continue
             seen.add(current)
-            parent = parent_of.get(current)
-            if parent is None:
-                return current if current in root_ids else None
-            current = parent
-        return None
+            if current in root_ids:
+                found.add(current)
+            upstream = parent_of.get(current, ())
+            pending.extend(upstream)
+        if report.instance.db_type == DatabaseType.POSTGRESQL and (
+            not blocking_complete or seen & set(graph.get("identity_status", {}))
+        ):
+            return "待核验"
+        return " / ".join(sorted(found)) if found else None
+    shared = details.get("shared_blocking_graph")
+    request_edges = sqlserver_blocking_requests(shared) if isinstance(shared, dict) and (
+        report.instance.db_type == DatabaseType.SQLSERVER) else {}
+
+    verified_parents = verified_blocking_parents(shared) if isinstance(shared, dict) else {}
+
+    def observed_request_blocker(row: dict[str, Any]) -> Any:
+        native = _first(row, "blocking_session_id", "blocking_pid", "blocking_sid")
+        if not isinstance(shared, dict):
+            return native
+        if report.instance.db_type == DatabaseType.SQLSERVER:
+            return native if (sqlserver_request_key(row) in request_edges and
+                              row.get("blocking_attribution_status") in {"OBSERVED", "CYCLE"}) else None
+        return " / ".join(verified_parents.get(_session_id(row) or "", ())) or None
+
     root_related: list[dict[str, Any]] = []
     blocked_long: list[dict[str, Any]] = []
     nonblocked: list[dict[str, Any]] = []
     for row in long_rows:
         sid = _session_id(row) or "UNKNOWN"
-        blocker = _first(row, "blocking_session_id", "blocking_pid", "blocking_sid")
-        is_blocked = blocker not in (None, "", 0, "0") or sid in blocked_ids
+        blocker = observed_request_blocker(row)
+        is_blocked = blocker not in (None, "", 0, "0")
         if sid in roles and (sid in root_ids or sid in blocked_ids):
             root_related.append(row)
         elif is_blocked:
@@ -770,7 +950,7 @@ def _session_and_request_sections(report: DiagnosticReport, details: dict[str, A
                                _duration_seconds(row.get("duration_seconds")),
                      "wait": _first(row, "wait_type", "wait_event", "current_wait"),
                      "wait_resource": row.get("wait_resource"),
-                     "blocker": _first(row, "blocking_session_id", "blocking_pid", "blocking_sid"),
+                     "blocker": observed_request_blocker(row),
                      "root_blocker": root_for(str(_session_id(row) or "")),
                      "interpretation": (row.get("request_interpretation")
                          if report.instance.db_type.value == "sqlserver" else
@@ -785,8 +965,7 @@ def _session_and_request_sections(report: DiagnosticReport, details: dict[str, A
                      "database": _first(row, "database_name", "datname")} for row in visible]
             row_states = tuple(
                 "blocked" if (str(_session_id(row) or "") in blocking_participants or
-                              _first(row, "blocking_session_id", "blocking_pid", "blocking_sid")
-                              not in (None, "", 0, "0")) else
+                              observed_request_blocker(row) not in (None, "", 0, "0")) else
                 "clear" if blocking_complete and _session_id(row) is not None else "partial"
                 for row in visible)
             table = _table(rows, (("Session", ("session",)), ("Status", ("status",)),
@@ -814,7 +993,7 @@ def _session_and_request_sections(report: DiagnosticReport, details: dict[str, A
     wait_rows = [{"session": _session_id(row),
                   "wait": _first(row, "wait_type", "wait_event", "current_wait"),
                   "duration": _duration_ms(_first(row, "wait_time_ms", "wait_time", "wait_ms")),
-                  "blocker": _first(row, "blocking_session_id", "blocking_pid", "blocking_sid"),
+                  "blocker": observed_request_blocker(row),
                   "resource": row.get("wait_resource")}
                  for row in wait_source if _first(row, "wait_type", "wait_event", "current_wait")]
     shown_waits = wait_rows[:policy.max_wait_rows]
@@ -862,6 +1041,12 @@ _SQLSERVER_TRANSACTION_BEGIN_SOURCE = "sys.dm_tran_active_transactions.transacti
 _SQLSERVER_TRANSACTION_BEGIN_LABEL = "SQL Server 事务 DMV"
 
 
+def _mysql_verified_transaction(details: dict[str, Any], sid: str) -> dict[str, Any]:
+    reasons = details.get("mysql_transaction_reasons") or {}
+    bound = (details.get("mysql_session_transactions") or {}).get(sid)
+    return bound if sid not in reasons and isinstance(bound, dict) and bound.get("trx_id") not in (None, "") else {}
+
+
 def _transaction_sections(details: dict[str, Any], database_type: str,
                           policy: HumanReportPolicy,
                           report: DiagnosticReport, incident: IncidentSummary) -> list[ReportSection]:
@@ -869,6 +1054,10 @@ def _transaction_sections(details: dict[str, Any], database_type: str,
     count = incident.impact.get("open_transactions")
     summary = (f"未结束事务数：{count}。" if count is not None else
                "未结束事务总数未知；明细仅展示实际采样的事务。")
+    tx_fields: tuple[tuple[str, str], ...] = ()
+    if database_type == "postgresql":
+        tx_fields = (("已核验事务记录", str(len(details.get("pg_transaction_evidence") or {}))),)
+        summary = "未结束事务总数未知。"
     requests = _active_request_rows(report, details)
     request_anchors: dict[str, str] = {}
     for index, request in enumerate(requests[:policy.max_related_sessions], 1):
@@ -900,6 +1089,10 @@ def _transaction_sections(details: dict[str, Any], database_type: str,
         if database_type == "postgresql" and started is not None:
             verified = any(str(session) == _session_id(root) and started == root.get("xact_start")
                            and root.get("unfinished_transaction_confirmed") is True for root in roots)
+        if database_type == "mysql":
+            bound = _mysql_verified_transaction(details, str(session))
+            verified = bool(bound and txid == bound["trx_id"] and row.get("thread_id") == bound.get("thread_id")
+                            and started == bound.get("trx_started"))
         output.append({"session": session,
                        "transaction_id": txid,
                        "begin": _local_time(started) if started is not None else "未采集（事务记录缺少开始时间）",
@@ -907,7 +1100,9 @@ def _transaction_sections(details: dict[str, Any], database_type: str,
                        "age": _duration_seconds(age), "type": kind,
                        "state": _human(_first(row, "trx_state")) if database_type == "mysql"
                        else state,
-                       "verification": ("已确认" if verified else "部分确认（已观测，关联身份未核验）"
+                        "verification": ("已确认" if verified else
+                                        ("已观察，关联身份未核验" if database_type == "oracle"
+                                         else "部分确认（已观测，关联身份未核验）")
                                         if session not in (None, "") and (txid is not None or
                                                                            database_type == "postgresql" and started)
                                         else
@@ -936,9 +1131,9 @@ def _transaction_sections(details: dict[str, Any], database_type: str,
             source_column = table.headers.index("Begin Time Source")
             links += tuple((index, source_column, "#transaction-start-source") for index in dmv_rows)
         table = replace(table, cell_links=links)
-    sections = [ReportSection("transaction-analysis", "未结束事务",
+    sections = [ReportSection("transaction-analysis", "事务记录" if tx_fields else "未结束事务",
                               summary=summary + _omitted(len(output), len(shown), "transactions"),
-                              tables=(table,) if table else ())]
+                              fields=tx_fields, tables=(table,) if table else ())]
     if dmv_rows:
         sections.append(ReportSection("transaction-start-source", "事务开始时间来源",
                                       fields=((_SQLSERVER_TRANSACTION_BEGIN_LABEL, _SQLSERVER_TRANSACTION_BEGIN_SOURCE),)))
@@ -953,9 +1148,12 @@ def _recovery_section(incident: IncidentSummary, details: dict[str, Any], scenar
         "mysql": "connection_id、user、host、transaction id/start",
         "oracle": "SID、SERIAL#、INST_ID（适用时）、USERNAME、事务和 SQL 上下文",
     }.get(database_type, "会话标识、登录时间、用户、来源、事务及 SQL 上下文")
-    safety_fields = (("人工身份复核", identity),
+    safety_fields: tuple[tuple[str, str], ...] = (("人工身份复核", identity),
                      ("处置风险", "终止不等于立即恢复；可能发生回滚并增加 I/O、日志/Undo 压力和应用错误。"),
                      ("Toolkit 是否执行", "否"))
+    if scenario == "slow" and database_type == "sqlserver":
+        safety_fields += tuple((f"会话 {_session_id(row)} · 事务", sqlserver_root_transaction_label(row))
+                               for row in _dict_rows(details.get("roots")) if _session_id(row))
     actions = incident.recovery_actions
     if not actions:
         root_finding = next((finding for finding in report.findings
@@ -972,16 +1170,18 @@ def _recovery_section(incident: IncidentSummary, details: dict[str, Any], scenar
             reason = "完整 Profile 证据不完整；人工处置参考仍按根阻塞身份证据单独判定。"
         elif scenario != "slow":
             reason = "此诊断场景不适用会话处置参考命令。"
-        elif not isinstance(details.get("blocking_graph"), dict) or not details["blocking_graph"].get("roots"):
-            reason = "未观察到具有业务影响的已确认根阻塞。"
+        elif not blocking_view(details).get("roots"):
+            reason = "未观察到已确认的根阻塞。"
         else:
             reason = "当前证据不足以生成安全的人工处置参考。"
         return ReportSection("immediate-recovery", "Immediate Recovery", summary=reason,
-                             fields=(("需要 DBA 审批", "如后续决定处置，必须先经 DBA 审核"),
+                             fields=() if scenario == "slow" else
+                             (("需要 DBA 审批", "如后续决定处置，必须先经 DBA 审核"),
                                      *safety_fields))
     rows = [{"session": action.target_session, "action": action.action_type,
              "reason": action.reason, "open_txn": action.open_transaction,
-             "risk": action.rollback_risk, "duration": action.rollback_duration,
+             "risk": display_slow_label(action.rollback_risk) if scenario == "slow" else action.rollback_risk,
+             "duration": display_slow_label(action.rollback_duration) if scenario == "slow" else action.rollback_duration,
              "approval": "YES" if action.approval_required else "NO",
              "executed": "NO"} for action in actions]
     table = _table(rows, (("Target Session", ("session",)), ("Action", ("action",)),
@@ -1120,11 +1320,27 @@ def _finding_section(report: DiagnosticReport) -> ReportSection | None:
     return ReportSection("findings", "Findings and Recommendations", tables=(table,) if table else ())
 
 
+def _mysql_truncated_overview(details: dict[str, Any]) -> tuple[int, list[str]]:
+    graph = details.get("shared_blocking_graph", {})
+    relations = {(edge["blocker"], edge["blocked"]) for edge in graph.get("edges", ())
+                 if edge["status"] in {"OBSERVED", "CYCLE"}}
+    transactions = details.get("mysql_session_transactions", {})
+    preferred = [sid for root in _dict_rows(details.get("roots"))
+                 if (sid := _session_id(root)) is not None
+                 and root.get("transaction_identity_quality") == "VERIFIED"
+                 and transactions.get(sid, {}).get("trx_state") == "RUNNING"
+                 and transactions[sid].get("trx_id") == root.get("transaction_id")
+                 and root.get("transaction_id") is not None]
+    return len(relations), preferred
+
+
 def _slow_problem_sections(report: DiagnosticReport, incident: IncidentSummary,
                            policy: HumanReportPolicy) -> list[ReportSection]:
     details = getattr(report, "details", {})
     sqlserver = report.instance.db_type.value == "sqlserver"
-    graph = details.get("blocking_graph") or {}
+    mysql_truncated = (report.instance.db_type == DatabaseType.MYSQL
+                       and details.get("mysql_blocking_evidence", {}).get("status") == "TRUNCATED")
+    graph = blocking_view(details) or {}
     children = graph.get("children") or {}
     edges = [(str(parent), str(victim)) for parent, victims in children.items()
              if isinstance(victims, list) for victim in victims]
@@ -1148,6 +1364,12 @@ def _slow_problem_sections(report: DiagnosticReport, incident: IncidentSummary,
         findings.append(finding)
     has_blocking = any(finding.title == "BLOCKING" for finding in findings)
     findings = [finding for finding in findings if not (has_blocking and finding.title == "ROOT_BLOCKER")]
+    if incident.primary_problem == "INNODB_LOCK_WAIT":
+        findings.insert(0, Finding("INNODB_LOCK_WAIT", Severity.WARNING, {},
+                                  "核对 InnoDB 锁等待及阻塞采集状态。"))
+    elif incident.primary_problem == "LOCK_WAIT":
+        findings.insert(0, Finding("LOCK_WAIT", Severity.WARNING, {},
+                                  "复核原生锁等待及阻塞采集状态。"))
     if not findings:
         return [ReportSection("diagnosis-result", "本次诊断结论", summary=(
             "现有采样未识别出性能异常。" if incident.status == "HEALTHY" and
@@ -1156,13 +1378,23 @@ def _slow_problem_sections(report: DiagnosticReport, incident: IncidentSummary,
     for index, finding in enumerate(findings[:policy.max_wait_rows], 1):
         title = display_finding(finding.title)
         impact = f"会话 {finding.session}" if finding.session else "影响范围未确认"
-        conclusion = f"本次采样记录了{title}。"
+        count = _first(finding.evidence, "count", "active_requests", "active_queries", "active_statements")
+        conclusion = f"活动请求 {count} 条。" if finding.title == "HIGH_CONCURRENCY" and type(count) is int else ""
         cause_label = "发生原因"
         cause = "现有证据尚不能确定根因。"
         evidence = "见对应的活动请求、事务或采集质量记录。"
         uncertainty = "单次采样不能说明问题的持续趋势。"
         confidence = "部分确认" if incident.data_completeness != "COMPLETE" else "已确认观测结果"
-        if finding.title in {"BLOCKING", "ROOT_BLOCKER"}:
+        if finding.title == "INNODB_LOCK_WAIT":
+            conclusion = (f"{incident.impact['innodb_lock_wait_sessions']} 个会话已核验处于 InnoDB LOCK WAIT。")
+            cause = "阻塞会话总数未知；未取得完整阻塞关系。"
+            evidence, impact, uncertainty = "", "", ""
+        elif finding.title == "LOCK_WAIT":
+            lock_events = "、".join(f"{event} {count}" for event, count in details["pg_lock_wait_events"].items())
+            conclusion = f"{incident.impact['lock_wait_sessions']} 个已观测锁等待会话（{lock_events}）。"
+            cause = "阻塞会话总数及根节点未知；仅展示已取得的阻塞关系。"
+            evidence, impact, uncertainty = "", "", ""
+        elif finding.title in {"BLOCKING", "ROOT_BLOCKER"}:
             root = incident.root_cause_candidate or {}
             root_position_confirmed = False
             if sqlserver:
@@ -1176,16 +1408,43 @@ def _slow_problem_sections(report: DiagnosticReport, incident: IncidentSummary,
                 if key in incident.impact:
                     impact = f"本次样本观测到 {incident.impact[key]} {unit}"
                     break
-            if sqlserver and edges:
-                sessions = list(dict.fromkeys(sid for edge in edges for sid in edge))
-                impact += "；涉及会话 " + "、".join(sessions[:policy.max_related_sessions])
-                if len(sessions) > policy.max_related_sessions:
-                    impact += _omitted(len(sessions), policy.max_related_sessions, "阻塞会话")
-            elif roots_shown:
-                impact += "；根阻塞候选会话 " + "、".join(roots_shown)
-            conclusion = "本次采样观察到请求被其他会话阻塞。"
+            confirmed = [sid for sid in roots_shown if shared_root_role(details, sid) == "根阻塞"]
+            if roots_shown and not mysql_truncated:
+                candidates = [sid for sid in roots_shown if sid not in confirmed]
+                labels = []
+                if confirmed:
+                    labels.append("根阻塞会话 " + "、".join(confirmed))
+                if candidates:
+                    labels.append("根阻塞候选会话 " + "、".join(candidates))
+                if labels:
+                    impact += "；" + "；".join(labels)
+            conclusion, impact = impact + "。", ""
+            if mysql_truncated:
+                conclusion = (f"{incident.impact.get('innodb_lock_wait_sessions', 0)} 个已核验 InnoDB 锁等待会话。"
+                              if incident.impact.get("innodb_lock_wait_sessions") else "")
+                relations, sessions = _mysql_truncated_overview(details)
+                conclusion += f"本次确认 {relations:,} 条会话级阻塞关系，完整阻塞范围未知。"
+                cause = "阻塞采集达到行数上限。"
+                if sessions:
+                    cause += f"优先核查会话 {'、'.join(sessions)} 的已核验未结束事务。"
             event = (incident.wait or {}).get("event")
             evidence = f"阻塞关系图；当前等待事件 {event}。" if event and event != "UNKNOWN" else "见阻塞关系图。"
+            if report.instance.db_type == DatabaseType.ORACLE:
+                root_session = root.get("session")
+                if root.get("open_transaction") == "YES":
+                    cause = f"根会话 {confirmed[0] if confirmed else root_session} 的未结束事务已核验。"
+                if (lock_limit := _oracle_lock_failure(details)):
+                    cause += f" {lock_limit}；具体锁资源和取得锁的语句未确认。"
+                observed = []
+                for row in _active_request_rows(report, details):
+                    if not row.get("workbench_wait_source"):
+                        continue
+                    wait = _wb_wait("oracle", row)
+                    duration = row.get("workbench_wait_us")
+                    elapsed = f" · {duration / 1000:,.3f} ms" if type(duration) is int else ""
+                    observed.append(f"会话 {_session_id(row)} · {wait}{elapsed}")
+                if observed:
+                    evidence = "；".join(dict.fromkeys(observed[:5]))
             if sqlserver and edges:
                 graph_complete, _ = _blocking_state(report, details)
                 confidence = "阻塞关系已确认" if graph_complete else "已观测阻塞边，完整链路待核验"
@@ -1193,13 +1452,15 @@ def _slow_problem_sections(report: DiagnosticReport, incident: IncidentSummary,
                                            {str(sid) for sid in graph.get("roots", [])})
                 observed_edges = set(edges)
                 locks = list(dict.fromkeys(
-                    f"会话 {_session_id(row)} 已观测到 {display_slow_wait(row['wait_type'])}"
+                    display_slow_wait(row["wait_type"])
                     for row in _active_request_rows(report, details)
                     if (str(row.get("blocking_session_id")), str(_session_id(row))) in observed_edges
+                    and ("shared_blocking_graph" not in details or
+                         row.get("blocking_attribution_status") in {"OBSERVED", "CYCLE"})
                     and str(row.get("wait_type") or "").startswith("LCK_M_")))
                 if locks:
                     evidence = "阻塞关系图。" + "；".join(locks[:5]) + "。"
-            if sqlserver and root.get("transaction_identity_verified") is True:
+            if sqlserver and root.get("open_transaction") == "YES":
                 session_id = root.get("session")
                 position = (f"会话 {session_id} 已确认处于阻塞链根节点" if root_position_confirmed else
                             f"会话 {session_id} 是根阻塞候选")
@@ -1218,14 +1479,21 @@ def _slow_problem_sections(report: DiagnosticReport, incident: IncidentSummary,
                           if (event := _first(row, "wait_type", "wait_event", "event"))))
             count = finding.evidence.get("count")
             if type(count) is int:
-                impact = f"涉及 {count} 条采样请求"
+                conclusion = (f"{count} 个带等待事件的请求。" if report.instance.db_type == DatabaseType.POSTGRESQL
+                              and finding.title == "WAITING_SQL" else f"{title} {count} 条。")
+            elif rows and finding.title == "LONG_RUNNING_SQL":
+                conclusion = f"慢请求样本 {len(rows)} 条。"
             if sessions:
                 impact += "；样例会话 " + "、".join(sessions[:5])
             if events:
-                evidence = "当前等待事件：" + "、".join(display_slow_wait(event) for event in events[:5])
+                evidence = ("" if report.instance.db_type == DatabaseType.POSTGRESQL and finding.title == "WAITING_SQL"
+                            else "当前等待事件：" + "、".join(display_slow_wait(event) for event in events[:5]))
         elif finding.title in {"INCOMPLETE_SNAPSHOT", "BLOCKING_GRAPH_ANOMALY"}:
             confidence = "无法确认"
             uncertainty = "采集或关联证据不完整，详细原因见高级诊断附录。"
+            failed = [f"{sample['collector']}（{sample.get('error_type') or '采集失败'}）"
+                      for sample in _dict_rows(details.get("samples")) if sample.get("success") is False]
+            conclusion = "采集失败：" + "、".join(failed) if failed else ""
         severity = {"CRITICAL": "高", "HIGH": "高", "WARNING": "中", "INFO": "信息"}.get(
             finding.severity.value, "低")
         sections.append(ReportSection(
@@ -1247,20 +1515,17 @@ _REQUEST_RESOURCE_METRICS = {
     "mysql": (("检查行数（当前语句截至采集）", "rows_examined", "行"),
               ("影响行数（当前语句截至采集）", "rows_affected", "行")),
 }
-# Engines whose Slow collectors return no per-execution resource counters. V$SQL child-cursor
-# totals span every execution of the cursor and must not be shown as current-request metrics.
-_REQUEST_RESOURCE_UNAVAILABLE = {
-    "oracle": "未采集：Slow 未采集本次执行的 CPU、逻辑读或物理读；V$SQL 子游标累计统计覆盖该游标的全部执行，不作为当前请求指标。",
-    "postgresql": "不支持：pg_stat_activity 不提供单条执行的 CPU 或读取计数。",
-}
-_RESOURCE_COUNTER_SCOPE = {
-    "sqlserver": "自请求开始累计至采集时刻，单次采集，不是采样区间增量。",
-    "mysql": "当前语句截至采集时刻的计数，单次采集，不是采样区间增量。",
-}
-_CLIENT_PORT_UNAVAILABLE = {
-    "oracle": "未采集（原因：当前 Slow 采集未读取客户端源端口）",
-    "mysql": "未单独采集（原因：客户端主机为 PROCESSLIST_HOST 原值，TCP 连接通常包含端口）",
-}
+def _wb_client_port(engine: str, request: dict[str, Any], session: dict[str, Any]) -> str:
+    if engine == "oracle":
+        port = request.get("client_port", session.get("client_port"))
+        return str(port) if type(port) is int and 0 < port <= 65535 else "未知（V$SESSION.PORT 无有效值）"
+    source = request.get("client_host_source") or session.get("client_host_source")
+    if source == "PROCESSLIST":
+        return "未单独采集（PROCESSLIST.HOST 保留原值）"
+    if source == "THREADS" or "host_raw" in request or "host_raw" in session:
+        return "未采集"
+    return "未知（客户端主机来源未确认）"
+
 
 
 def _sqlserver_client_port(row: dict[str, Any]) -> str:
@@ -1272,6 +1537,7 @@ def _sqlserver_client_port(row: dict[str, Any]) -> str:
         "NOT_PROVIDED": "未提供",
         "AMBIGUOUS": "无法唯一确认",
         "NO_MATCH": "未找到对应连接",
+        "IDENTITY_INCOMPLETE": "连接生命周期未核验",
         "TRUNCATED": "连接采集已截断",
         "PERMISSION_DENIED": "功能受限（权限不足）",
         "TIMEOUT": "执行超时",
@@ -1442,51 +1708,21 @@ def _sqlserver_concurrency_section(details: dict[str, Any], policy: HumanReportP
                          fields=fields, tables=(table,))
 
 
-def _sqlserver_resource_observation(row: dict[str, Any], event: str, blockers: list[str],
+def _sqlserver_resource_observation(row: dict[str, Any], event: str,
                                     root: dict[str, Any] | None) -> str:
     elapsed = _resource_counter(row.get("elapsed_ms"))
     cpu = _resource_counter(_first(row, "cpu_ms", "cpu_time"))
     wait = _resource_counter(_first(row, "wait_ms", "wait_time_ms"))
-    logical = _resource_counter(row.get("logical_reads"))
-    physical = _resource_counter(row.get("reads"))
-    writes = _resource_counter(row.get("writes"))
     if event.startswith("LCK_M_"):
-        result = "当前锁等待占请求运行时间的大部分。" if elapsed and wait is not None and elapsed / 2 < wait <= elapsed else (
-            "当前正在等待锁。" if wait is not None else "已观测到锁等待，当前等待时长未采集。")
-        if blockers:
-            result += f"请求正在等待会话 {'、'.join(blockers)} 释放锁。"
-    elif event == "WAITFOR" and (
-            str(row.get("command") or "").upper() == "WAITFOR" or row.get("request_kind") == "ACTIVE_WAIT"):
-        result = "当前 SQL 正在执行 WAITFOR 主动等待。"
-        if root is not None and root.get("transaction_identity_verified") is True:
-            result += ("该会话是已确认的根阻塞节点，且持有已核验的未结束事务。"
-                       "取得锁的具体语句仍待核查。")
-    elif event == "RESOURCE_SEMAPHORE":
-        result = "当前正在等待查询内存授予。授予量和实例内存压力仍需核查。"
-    elif event.startswith("PAGEIOLATCH_") or event in {"IO_COMPLETION", "ASYNC_IO_COMPLETION", "WRITELOG"}:
-        result = "当前观测到 I/O 相关等待。单次等待无法确认存储瓶颈。"
-    elif event:
-        result = "已采集当前等待事件，单次采样无法确定请求的主要耗时来源。"
-    elif elapsed and cpu is not None and elapsed / 2 < cpu <= elapsed:
-        result = "截至采集时，累计 CPU 时间超过已运行时间的一半，计算开销值得优先核查。"
-    elif elapsed and cpu is not None and cpu > elapsed:
-        result = "截至采集时，累计 CPU 时间超过已运行时间，可能涉及并行执行，无法直接比较两者占比。"
-    elif writes:
-        result = f"截至采集时，该请求累计写入 {writes:,} 次。单次观测无法判断写入是否主导耗时。"
-    elif all(value is None for value in (cpu, logical, physical, writes)):
-        result = "本次未取得请求资源计数，暂无法判断主要资源消耗。"
-    else:
-        result = "本次未观测到明确的主导等待或资源异常，判断仍限于已采集的请求指标。"
-    if blockers and not event.startswith("LCK_M_"):
-        result += f"本次请求采样记录的阻塞者为会话 {'、'.join(blockers)}。"
-    if event.startswith("LCK_M_") or event == "WAITFOR":
-        if cpu == 0:
-            result += "截至采集时，当前请求累计 CPU 时间为零。"
-        elif elapsed and cpu is not None and cpu <= elapsed:
-            result += f"截至采集时，累计 CPU 时间相当于已运行时间的 {100 * cpu / elapsed:.3g}%。"
-        if physical == 0:
-            result += "截至采集时，当前请求累计物理读取为零。"
-    return result
+        return f"当前锁等待占已运行时间 {100 * wait / elapsed:.3g}%" if (
+            elapsed and wait is not None and elapsed / 2 < wait <= elapsed) else ""
+    if event == "WAITFOR" and root is not None and root.get("transaction_identity_verified") is True:
+        return "主动等待；根阻塞事务已核验"
+    if not event and elapsed and cpu is not None and cpu > elapsed:
+        return "累计 CPU 时间超过已运行时间，可能涉及并行执行"
+    if not event and elapsed and cpu is not None and elapsed / 2 < cpu <= elapsed:
+        return f"累计 CPU 时间占已运行时间 {100 * cpu / elapsed:.3g}%"
+    return ""
 
 
 def _slow_resource_sections(report: DiagnosticReport, details: dict[str, Any],
@@ -1494,7 +1730,7 @@ def _slow_resource_sections(report: DiagnosticReport, details: dict[str, Any],
     engine = report.instance.db_type.value
     requests = _active_request_rows(report, details)
     visible = requests[:policy.max_related_sessions]
-    graph = details.get("blocking_graph")
+    graph = blocking_view(details)
     graph = graph if isinstance(graph, dict) else {}
     children = graph.get("children")
     parents: dict[str, list[str]] = {}
@@ -1507,6 +1743,10 @@ def _slow_resource_sections(report: DiagnosticReport, details: dict[str, Any],
     root_ids = {str(sid) for sid in graph.get("roots", [])} if complete else set()
     roots = {_session_id(row): row for row in _dict_rows(details.get("roots")) if _session_id(row) in root_ids}
     active_waits = {_session_id(row) for row in _dict_rows(details.get("active_waits"))}
+    shared = details.get("shared_blocking_graph")
+    if isinstance(shared, dict):
+        parents = verified_blocking_parents(shared)
+    request_edges = sqlserver_blocking_requests(shared) if engine == "sqlserver" and isinstance(shared, dict) else {}
     sections = []
     for index, row in enumerate(visible, 1):
         sid = _session_id(row)
@@ -1531,40 +1771,40 @@ def _slow_resource_sections(report: DiagnosticReport, details: dict[str, Any],
             if key == "logical_reads" and value is not None:
                 display += f"（按 8 KiB/页折合 {value * 8:,} KiB）"
             rows.append((label, display))
-        if engine in _RESOURCE_COUNTER_SCOPE:
-            rows.append(("统计口径", _RESOURCE_COUNTER_SCOPE[engine]))
-        elif engine in _REQUEST_RESOURCE_UNAVAILABLE:
-            rows.append(("请求级资源计数", _REQUEST_RESOURCE_UNAVAILABLE[engine]))
         event = str(row.get(_REQUEST_WAIT_FIELDS.get(engine, "")) or "")
         blockers = parents.get(sid or "", []) if engine != "sqlserver" else []
         if engine == "sqlserver":
             native_blocker = row.get("blocking_session_id")
             if type(native_blocker) is int and native_blocker > 0:
-                blockers = [str(native_blocker)]
+                request_key = sqlserver_request_key(row)
+                if not isinstance(shared, dict) or (request_key in request_edges
+                        and row.get("blocking_attribution_status") in {"OBSERVED", "CYCLE"}):
+                    blockers = [str(native_blocker)]
+                else:
+                    status = row.get("blocking_attribution_status", "UNRESOLVED")
+                    rows.append(("原生阻塞观察（待核验）", f"{native_blocker} · {status}"))
             elif type(native_blocker) is int and native_blocker < 0:
                 rows.append(("特殊阻塞标识", str(native_blocker)))
         event_label = "当前等待事件"
-        if engine == "oracle" and event and row.get("state") != "WAITING":
+        if engine == "oracle" and event and row.get("state") != "WAITING" and not row.get("workbench_wait_source"):
             event_label = "采样事件（当前等待未确认）"
-        rows.append((event_label, display_slow_wait(event) if event else "未取得等待事件"))
+        if engine == "mysql" and event and row.get("wait_matches_statement") != 1:
+            event_label = "线程等待事件（请求关联未确认）"
+        rows.append((event_label, _wb_wait(engine, row) if row.get("workbench_wait_source")
+                     or row.get("workbench_innodb_lock_wait") else
+                     display_slow_wait(event) if event else "未采集"))
         if engine == "sqlserver" or event_label == "当前等待事件" and event:
             wait = _resource_counter(_first(row, "wait_ms", "wait_time_ms")) if engine == "sqlserver" else None
-            rows.append(("当前等待时长", f"{wait:,} ms（{_duration_ms(wait)}）" if wait is not None else "未采集"))
+            wait_us = row.get("workbench_wait_us") if engine == "oracle" else None
+            rows.append(("当前等待时长", f"{wait:,} ms（{_duration_ms(wait)}）" if wait is not None else
+                         f"{wait_us / 1000:,.3f} ms（阻塞边采样）" if type(wait_us) is int else "未采集"))
+        if blockers:
+            rows.append(("阻塞者", "、".join(blockers)))
         if engine == "sqlserver":
-            analysis = _sqlserver_resource_observation(row, event.upper(), blockers, roots.get(sid))
+            if analysis := _sqlserver_resource_observation(row, event.upper(), roots.get(sid)):
+                rows.append(("资源判断", analysis))
         elif row.get("request_kind") == "ACTIVE_WAIT" or sid is not None and sid in active_waits:
-            analysis = "当前语句已识别为主动等待语句。"
-        elif blockers:
-            analysis = f"采样阻塞关系显示请求正在等待会话 {'、'.join(blockers)}。"
-        elif event and event_label == "当前等待事件":
-            io_wait = ((engine == "mysql" and event.startswith("wait/io/")) or
-                       (engine == "postgresql" and row.get("wait_event_type") == "IO") or
-                       (engine == "oracle" and row.get("wait_class") in {"User I/O", "System I/O"}))
-            observed = "已观测 I/O 相关等待。" if io_wait else "已观测当前等待事件。"
-            analysis = observed + "等待时长未采集，无法判断该事件占本次执行耗时的比例。"
-        else:
-            analysis = "本次样本展示已采集的运行和资源指标，未确认主导等待。"
-        rows.append(("性能分析", analysis))
+            rows.append(("请求类型", "主动等待"))
         sections.append(ReportSection(f"sql-resource-{index:03d}", title,
                                       summary=f"SQL 摘要：{excerpt}" if excerpt else "查看当前 SQL 采样详情",
                                       summary_link=f"#current-request-{index:03d}",
@@ -1590,15 +1830,15 @@ _WB_COUNTERS = {
                   "物理读": ("reads", "页"), "写入": ("writes", "次")},
 }
 _WB_COUNTER_STATES = {
-    "mysql": {"CPU": "待开发", "逻辑读": "不支持", "物理读": "不支持", "写入": "不支持"},
+    "mysql": {"CPU": "未采集", "逻辑读": "不支持", "物理读": "不支持", "写入": "不支持"},
     "postgresql": dict.fromkeys(_WB_COUNTER_LABELS, "不支持"),
-    "oracle": dict.fromkeys(_WB_COUNTER_LABELS, "待开发"),
+    "oracle": dict.fromkeys(_WB_COUNTER_LABELS, "未采集"),
 }
 _WB_COUNTER_SCOPE = {
     "sqlserver": "CPU、读取和写入为当前请求自开始累计至采集时刻的值，不是采样区间增量。",
-    "mysql": "MySQL 当前语句不提供逻辑读、物理读计数；单语句 CPU 采集待开发。",
+    "mysql": "检查行数与影响行数按原生语句事件展示。当前报告未采集单语句 CPU 和读计数。",
     "postgresql": "pg_stat_activity 不提供单条执行的 CPU 或读取计数。",
-    "oracle": "单次执行的 CPU 与读取计数待开发；V$SQL 子游标累计值不作为当前请求指标。",
+    "oracle": "未采集当前执行的 CPU 与读取计数；V$SQL 子游标累计值不作为单次执行指标。",
 }
 _WB_PREVIOUS_SQL_SOURCE = {
     "sqlserver": "最近批处理 SQL（上下文参考）",
@@ -1625,7 +1865,7 @@ def _wb_resource_wait(engine: str, kind: str) -> Callable[[dict[str, Any]], bool
         return str(row.get(key) or "").strip().upper()
 
     def oracle_waiting(row: dict[str, Any], classes: set[str]) -> bool:
-        return row.get("wait_class") in classes and upper(row, "state") in {"", "WAITING"}
+        return row.get("wait_class") in classes and upper(row, "state") == "WAITING"
 
     rules: dict[tuple[str, str], Callable[[dict[str, Any]], bool]] = {
         ("sqlserver", "cpu"): lambda row: upper(row, "status") == "RUNNABLE"
@@ -1634,7 +1874,8 @@ def _wb_resource_wait(engine: str, kind: str) -> Callable[[dict[str, Any]], bool
         ("sqlserver", "io"): lambda row: upper(row, "wait_type").startswith("PAGEIOLATCH_")
         or upper(row, "wait_type") in _WB_SQLSERVER_IO_WAITS,
         ("postgresql", "io"): lambda row: upper(row, "wait_event_type") == "IO",
-        ("mysql", "io"): lambda row: str(row.get("current_wait") or "").startswith("wait/io/"),
+        ("mysql", "io"): lambda row: row.get("wait_matches_statement") == 1
+        and str(row.get("current_wait") or "").startswith("wait/io/"),
         ("oracle", "cpu"): lambda row: oracle_waiting(row, {"Scheduler"}),
         ("oracle", "io"): lambda row: oracle_waiting(row, {"User I/O", "System I/O"}),
     }
@@ -1663,8 +1904,65 @@ def _wb_counter(engine: str, row: dict[str, Any] | None, label: str) -> str:
 
 
 def _wb_wait(engine: str, row: dict[str, Any] | None) -> str:
-    event = (row or {}).get(_REQUEST_WAIT_FIELDS.get(engine, ""))
-    return display_slow_wait(str(event)) if event not in (None, "") else "—"
+    if not row:
+        return "—"
+    event = row.get(_REQUEST_WAIT_FIELDS.get(engine, ""))
+    if event in (None, ""):
+        if engine == "mysql" and row.get("workbench_innodb_lock_wait"):
+            return "InnoDB 锁等待"
+        return "—"
+    shown = display_slow_wait(str(event))
+    if engine == "oracle" and row.get("workbench_wait_source"):
+        return f"{shown}（{row['workbench_wait_source']}）"
+    if engine == "oracle" and row.get("state") != "WAITING":
+        return f"{shown}（当前等待未确认）"
+    if engine == "mysql" and row.get("wait_matches_statement") != 1:
+        return f"{shown}（请求关联未确认）"
+    return shown
+
+
+def _oracle_lock_failure(details: dict[str, Any]) -> str:
+    sample = next((row for row in _dict_rows(details.get("samples"))
+                   if row.get("collector") == "blocking_locks" and row.get("success") is False), None)
+    if sample is None:
+        return ""
+    error = sample.get("database_error") or {}
+    timeout = error.get("timeout") or {}
+    status = "锁明细采集超时" if error.get("error_category") == "TIMEOUT" else "锁明细采集失败"
+    parts = [status, error.get("vendor_code"), timeout.get("execution_phase")]
+    if type(timeout.get("effective_timeout_seconds")) is int:
+        parts.append(f"有效超时 {timeout['effective_timeout_seconds']} 秒")
+    return " · ".join(str(part) for part in parts if part)
+
+
+def _wb_mysql_wait_limit(details: dict[str, Any], requests: list[dict[str, Any]]) -> str:
+    samples = _dict_rows(details.get("samples"))
+    for sample in samples:
+        if sample.get("collector") != "active_requests":
+            continue
+        error = sample.get("database_error")
+        if isinstance(error, dict) and error.get("error_category") == "PERMISSION_DENIED":
+            return "权限不足"
+        if sample.get("success") is False:
+            return "活动请求模块采集失败"
+        if sample.get("truncated"):
+            return "活动请求采样被截断"
+    if details.get("wait_detail_status") == "UNAVAILABLE":
+        reason = str(details.get("wait_detail_reason") or "")
+        if "events_waits_current consumer is disabled" in reason:
+            return "等待 consumer 未启用"
+        return "等待来源不可用"
+    if details.get("data_visibility") in {"PARTIAL", "UNKNOWN"}:
+        return "当前快照可见范围受限，等待覆盖未知"
+    if not _collector_complete(details, "active_requests"):
+        return "活动请求采集状态未知"
+    if any(row.get("current_wait") and row.get("wait_matches_statement") != 1 for row in requests):
+        return "等待与请求身份未确认"
+    if details.get("wait_detail_status") == "AVAILABLE" and all(
+        row.get("current_wait") and row.get("wait_matches_statement") == 1 for row in requests
+    ):
+        return ""
+    return "等待 instrument 覆盖未知"
 
 
 def _wb_sql_excerpt(engine: str, row: dict[str, Any], policy: HumanReportPolicy, limit: int = 96) -> str:
@@ -1678,7 +1976,8 @@ def _wb_sql_excerpt(engine: str, row: dict[str, Any], policy: HumanReportPolicy,
 
 
 def _wb_impact_order(visible: list[dict[str, Any]], root_ids: set[str],
-                     blocked_counts: dict[str, int], parents: dict[str, list[str]]) -> list[int]:
+                     blocked_counts: dict[str, int], parents: dict[str, list[str]],
+                     *, shared: bool) -> list[int]:
     """Order current requests: root blockers, then blocked requests, then by runtime."""
     def key(index: int) -> tuple[int, float, int]:
         row = visible[index]
@@ -1686,7 +1985,7 @@ def _wb_impact_order(visible: list[dict[str, Any]], root_ids: set[str],
         if blocked_counts.get(sid, 0):
             return 0, -float(blocked_counts[sid]), index
         native = _first(row, "blocking_session_id", "blocking_pid", "blocking_sid")
-        if sid in parents or native not in (None, "", 0, "0"):
+        if sid in parents or (not shared and native not in (None, "", 0, "0")):
             return 1, -(_wb_number(_first(row, "wait_ms", "wait_time_ms")) or 0.0), index
         return 2, -(_wb_elapsed_ms(row) or 0.0), index
     return sorted(range(len(visible)), key=key)
@@ -1709,7 +2008,7 @@ def _slow_workbench_sections(report: DiagnosticReport, details: dict[str, Any],
     for row in requests:
         if (sid := _session_id(row)) is not None:
             requests_by_id.setdefault(sid, []).append(row)
-    graph_value = details.get("blocking_graph")
+    graph_value = blocking_view(details)
     graph = graph_value if isinstance(graph_value, dict) else {}
     root_ids = [str(root) for root in graph.get("roots", []) or []]
     raw_children = graph.get("children")
@@ -1722,6 +2021,9 @@ def _slow_workbench_sections(report: DiagnosticReport, details: dict[str, Any],
             parents.setdefault(victim, []).append(parent)
     unresolved = {str(sid) for sid in graph.get("unresolved", []) or []}
     complete, participants = _blocking_state(report, details)
+    shared = details.get("shared_blocking_graph")
+    shared_present = isinstance(shared, dict)
+    verified_parents = verified_blocking_parents(shared) if isinstance(shared, dict) else parents
     root_rows = {sid: row for row in _dict_rows(details.get("roots")) if (sid := _session_id(row)) is not None}
 
     def descendants(sid: str) -> list[str]:
@@ -1734,12 +2036,194 @@ def _slow_workbench_sections(report: DiagnosticReport, details: dict[str, Any],
                 pending.extend(children.get(child, []))
         return seen
 
-    blocked_counts = {sid: len(descendants(sid)) for sid in children}
+    impact = shared_impact(details)
+    blocked_counts = {sid: impact.get(sid, {}).get("total", 0) for sid in children} if (
+        "shared_blocking_graph" in details) else {sid: len(descendants(sid)) for sid in children}
     transactions = _dict_rows(details.get("transactions")) or _dict_rows(details.get("idle_transactions"))
     transactions_complete = _collector_complete(details, "transactions")
+    mysql_evidence = details.get("mysql_blocking_evidence")
+    mysql_evidence = mysql_evidence if isinstance(mysql_evidence, dict) else {}
+    mysql_transactions = details.get("mysql_session_transactions")
+    mysql_transactions = mysql_transactions if isinstance(mysql_transactions, dict) else {}
+    mysql_tx_reasons = details.get("mysql_transaction_reasons")
+    mysql_tx_reasons = mysql_tx_reasons if isinstance(mysql_tx_reasons, dict) else {}
+    mysql_scope = {
+        "TRUNCATED": "阻塞采样已截断，仅显示已观察的子图",
+        "PERMISSION_DENIED": "权限不足，无法取得阻塞关系",
+        "QUERY_FAILED": "阻塞采集失败",
+        "NOT_COLLECTED": "阻塞未采集",
+        "AMBIGUOUS": "阻塞身份或关系不明确",
+        "PARTIAL": "会话证据不完整，仅显示已观察的子图",
+    }.get(str(mysql_evidence.get("status")), "")
+    mysql_innodb_wait = mysql_innodb_waits(details) if engine == "mysql" else {}
+    mysql_locks = _dict_rows(mysql_evidence.get("edges"))
+    pg_evidence = details.get("pg_blocking_evidence")
+    pg_evidence = pg_evidence if engine == "postgresql" and isinstance(pg_evidence, dict) else {}
+    pg_edges: dict[str, dict[str, list[dict[str, Any]]]] = {}
+    pg_identities = pg_evidence.get("session_identities", {})
+    pg_waitstart_supported = pg_evidence.get("waitstart_supported") is not False
+    for edge in _dict_rows(pg_evidence.get("edges")):
+        sid, blocker = edge.get("blocked_pid"), edge.get("blocker_pid")
+        if type(sid) is int and type(blocker) is int:
+            pg_edges.setdefault(str(sid), {}).setdefault(str(blocker), []).append(edge)
+    pg_status = {"TRUNCATED": "锁采集截断，部分完整", "QUERY_FAILED": "锁采集失败",
+                 "PERMISSION_DENIED": "权限不足，无法取得锁资源", "NOT_COLLECTED": "未采集锁资源",
+                 "TIMEOUT": "锁采集超时", "REGISTRY_MISSING": "锁查询 Registry 文件缺失",
+                 "REGISTRY_INVALID": "锁查询 Registry 校验失败", "UNSUPPORTED_VERSION": "版本不提供锁采集"}.get(
+                 str(pg_evidence.get("status")), "")
+    if engine == "postgresql" and not pg_waitstart_supported:
+        pg_status = "；".join(filter(None, (pg_status, "PG13 无 waitstart，未展示锁等待时长")))
+    if engine == "postgresql" and pg_evidence:
+        known_participants = set(pg_edges) | set(children) | set(root_ids)
+    else:
+        known_participants = set()
+
+    def pg_verified_row(sid: str, row: dict[str, Any]) -> dict[str, Any]:
+        if sid not in known_participants:
+            return row
+        identity = pg_identities.get(sid, {})
+        return row if backend_identity(identity, row) == IdentityStatus.MATCHED else {}
+
+    def pg_wait_label(row: dict[str, Any] | None) -> str:
+        row = row or {}
+        if row.get("wait_event_type") == "Client":
+            return f"客户端等待 · {row.get('wait_event') or '事件未知'}"
+        if row.get("wait_event_type"):
+            return f"{row['wait_event_type']} · {row.get('wait_event') or '事件未知'}"
+        return "未知（无可见等待事件）"
+
+    pg_resource_ids: dict[tuple[object, ...], str] = {}
+    pg_resources: dict[str, dict[str, None]] = {}
+    pg_lock_tag = ("locktype", "database", "relation", "page", "tuple", "virtualxid",
+                   "transactionid", "classid", "objid", "objsubid")
+
+    def pg_resource_description(lock: dict[str, Any]) -> str:
+        parts = [str(lock.get("locktype") or "未知锁类型")]
+        named = ".".join(str(lock[key]) for key in ("object_schema", "object_name") if lock.get(key))
+        if named:
+            parts.append(named)
+        elif lock.get("relation") is not None:
+            parts.append({"CROSS_DATABASE": "跨库 OID，仅保留原生标识",
+                          "SCHEMA_METADATA_NOT_OBSERVED": "目录中的 schema 不可见",
+                          "CATALOG_ROW_NOT_OBSERVED": "未观察到目录对象，可能已变化或不可见"}.get(
+                              str(lock.get("object_resolution")), "对象未解析（采样不足）"))
+        if lock.get("lock_database_name"):
+            parts.append(str(lock["lock_database_name"]))
+        for key in pg_lock_tag[1:]:
+            if lock.get(key) is not None:
+                parts.append(f"{key}={lock[key]}")
+        return " · ".join(parts)
+
+    def pg_lock_ref(lock: dict[str, Any]) -> str:
+        tag = tuple(lock.get(key) for key in pg_lock_tag)
+        description = pg_resource_description(lock)
+        mode = str(lock.get("mode") or "模式未知")
+        grant = lock.get("granted")
+        granted = "已授予" if grant is True else "等待授予" if grant is False else "授予状态未知"
+        # A tag without resource coordinates cannot identify a shared resource.
+        if not any(value is not None for value in tag[1:]):
+            return f"{description} · {mode} · {granted}"
+        resource_id = pg_resource_ids.setdefault(tag, f"PG-L{len(pg_resource_ids) + 1:03d}")
+        pg_resources.setdefault(resource_id, {})[description] = None
+        return f"{resource_id} · {mode} · {granted}"
+
+    def pg_wait_resource(sid: str) -> tuple[str, str]:
+        edges = [edge for evidence in pg_edges.get(sid, {}).values() for edge in evidence]
+        locks = [edge["waiting_lock"] for edge in edges if isinstance(edge.get("waiting_lock"), dict)]
+        resources = list(dict.fromkeys(pg_lock_ref(lock) for lock in locks))
+        durations = [verified[1] for edge in edges
+                     if (verified := verified_lock_wait(edge, pg_identities.get(sid, {}))) is not None]
+        wait = (f"{max(durations):,} ms" if durations else "未知") if pg_waitstart_supported else ""
+        return wait, "；".join(resources[:3]) or pg_status or "未知（未取得匹配的原生锁）"
+
+    def mysql_resources(sid: str, *, holder: bool = False) -> list[str]:
+        labels: dict[str, None] = {}
+        for edge in mysql_locks:
+            if edge.get("edge_evidence_status") != "AVAILABLE":
+                continue
+            if str(edge.get("blocker_pid" if holder else "blocked_pid")) != sid:
+                continue
+            lock = edge.get("held" if holder else "requested")
+            if not isinstance(lock, dict):
+                continue
+            name = ".".join(str(lock[key]) for key in ("object_schema", "object_name") if lock.get(key))
+            name = lock.get("qualified_object") or name
+            fields = (name, lock.get("index_name"), lock.get("partition_name"), lock.get("lock_type"),
+                      lock.get("lock_mode"), lock.get("lock_status"), lock.get("lock_id"),
+                      lock.get("resolution_reason"))
+            text = " · ".join(str(value) for value in fields if value)
+            if text:
+                labels[text] = None
+        return list(labels)
+
+    def mysql_wait(sid: str, request: dict[str, Any] | None) -> tuple[str, str]:
+        observed = sid in parents or sid in mysql_innodb_wait
+        event = _wb_wait(engine, request)
+        if observed and event != "InnoDB 锁等待":
+            event = f"InnoDB 锁等待 · {event}" if event != "—" else "InnoDB 锁等待"
+        tx = mysql_transactions.get(sid)
+        elapsed = tx.get("innodb_lock_wait_ms") if isinstance(tx, dict) else None
+        if _wb_number(elapsed) is not None:
+            duration = f"{elapsed:,} ms（InnoDB）"
+        elif observed:
+            duration = "未知（InnoDB 事务身份或等待起点未取得）"
+        else:
+            duration = "—"
+        return event, duration
+
+    def pg_transaction_age(sid: str, request: dict[str, Any] | None) -> str:
+        session = session_by_id.get(sid)
+        if (not session or not session.get("backend_start") or not session.get("xact_start")
+                or not transactions_complete):
+            return "未知"
+        if "pg_transaction_evidence" in details:
+            verified = details["pg_transaction_evidence"].get(sid)
+            if not isinstance(verified, dict):
+                return "未知"
+            if request is not None and any(request.get(key) != session.get(key)
+                                           for key in ("backend_start", "xact_start", "datid")):
+                return "未知"
+            age = verified.get("transaction_age_seconds")
+            return _duration_seconds(age) if _wb_number(age) is not None else "未知"
+        if request is not None and any(request.get(key) != session[key]
+                                       for key in ("backend_start", "xact_start")):
+            return "未知"
+        matches = [tx for tx in transactions if _session_id(tx) == sid]
+        if len(matches) != 1 or matches[0].get("xact_start") != session["xact_start"]:
+            return "未知"
+        backend_start = matches[0].get("backend_start")
+        if backend_start is not None and backend_start != session["backend_start"]:
+            return "未知"
+        age = matches[0].get("transaction_age_seconds")
+        return _duration_seconds(age) if _wb_number(age) is not None else "未知"
+
+    def request_runtime(row: dict[str, Any] | None) -> str:
+        if row is None:
+            return "—"
+        elapsed = _wb_elapsed_ms(row)
+        if elapsed is None:
+            return "未采集"
+        if engine == "oracle":
+            source = {"SQL_EXEC_START": "当前执行", "LAST_CALL_ET_ACTIVE": "活动调用估计"}.get(
+                str(row.get("duration_source")), "来源未知")
+            return f"{_duration_ms(elapsed)}（{source}）"
+        return _duration_ms(elapsed)
+
+    def engine_metrics(row: dict[str, Any] | None, labels: tuple[str, ...]) -> dict[str, str]:
+        if engine == "mysql":
+            return {label: "—" if row is None else
+                    f"{value:,} 行" if (value := _resource_counter(row.get(key))) is not None else "未采集"
+                    for label, key in (("检查行数", "rows_examined"), ("影响行数", "rows_affected"))}
+        if engine == "postgresql":
+            return {"等待类型": str(row["wait_event_type"]) if row and row.get("wait_event_type") else "—"}
+        if engine == "oracle":
+            return {"应用模块": _human((row or {}).get("module"))}
+        return {label: _wb_counter(engine, row, label) for label in labels}
 
     def request_for(sid: str) -> dict[str, Any] | None:
         candidates = requests_by_id.get(sid, [])
+        if engine == "mysql" and shared_present:
+            candidates = [row for row in candidates if row.get("request_session_identity") == "MATCHED"]
         if engine == "sqlserver" and sid in parents:
             lock_rows = [row for row in candidates if str(row.get("blocking_session_id")) in parents[sid]]
             if lock_rows:
@@ -1747,17 +2231,44 @@ def _slow_workbench_sections(report: DiagnosticReport, details: dict[str, Any],
         return candidates[0] if candidates else None
 
     def pick(sid: str, request: dict[str, Any] | None, *keys: str) -> Any:
-        session = session_by_id.get(sid, {})
+        if sid in {str(item) for item in details.get("oracle_unbound_blocker_keys") or []}:
+            return None
+        session = (session_by_id.get(sid, {})
+                   if (request or {}).get("request_session_identity") in (None, "MATCHED") else {})
         return _first(session, *keys) if _first(session, *keys) not in (None, "") else _first(request or {}, *keys)
 
     def blocker_of(sid: str, request: dict[str, Any] | None) -> str:
-        if parents.get(sid):
-            return "、".join(parents[sid])
+        if engine == "postgresql" and pg_edges.get(sid):
+            confirmed = [node for node in (parents.get(sid, []) if shared_present else pg_edges[sid]) if node != "0"]
+            if len(confirmed) > 1:
+                return f"{len(confirmed)} 个直接阻塞者（见阻塞关系详情）"
+            if confirmed:
+                return confirmed[0]
+            if "0" in pg_edges[sid]:
+                return "预备事务（PID 0）"
+            return "—"
+        if shared_present and engine == "sqlserver":
+            if request and request.get("blocking_attribution_status") in {"OBSERVED", "CYCLE"}:
+                return str(request["blocking_session_id"])
+            return "—"
+        if verified_parents.get(sid):
+            return "、".join(verified_parents[sid])
         native = _first(request or {}, "blocking_session_id", "blocking_pid", "blocking_sid")
+        if shared_present:
+            return "—"
         return str(native) if native not in (None, "", 0, "0") else "—"
 
     def session_category(sid: str, status: Any) -> str:
+        if engine == "postgresql" and sid in pg_edges and sid not in parents:
+            prepared_only = "0" in pg_edges[sid] and all(node == "0" for node in pg_edges[sid])
+            if prepared_only:
+                return "预备事务阻塞提示"
+            if not shared_present:
+                return "被阻塞"
+            return "未知"
         if sid in parents:
+            if shared_present and sid not in verified_parents:
+                return "未知"
             if sid in unresolved:
                 return "被阻塞"
             if sid in children:
@@ -1766,7 +2277,9 @@ def _slow_workbench_sections(report: DiagnosticReport, details: dict[str, Any],
         current = requests_by_id.get(sid, [])
         if engine == "sqlserver":
             blockers = [row.get("blocking_session_id") for row in current]
-            if any(type(owner) is int and 0 < owner <= 32767 and str(owner) != sid for owner in blockers):
+            if not shared_present and any(
+                type(owner) is int and 0 < owner <= 32767 and str(owner) != sid for owner in blockers
+            ):
                 return "被阻塞"
             if any(owner not in (None, "", 0, "0") for owner in blockers) or any(
                 str(row.get("wait_type") or "").upper().startswith("LCK_M_") for row in current
@@ -1791,9 +2304,79 @@ def _slow_workbench_sections(report: DiagnosticReport, details: dict[str, Any],
             return _sqlserver_client_port({"client_tcp_port_status": next(iter(statuses))})
         return "无法唯一确认"
 
-    def transaction_text(sid: str) -> str:
-        rows = [row for row in transactions
-                if str(row.get("trx_mysql_thread_id") if engine == "mysql" else _session_id(row)) == sid]
+    def transaction_text(sid: str, *, compact: bool = False) -> str:
+        if engine == "sqlserver":
+            root = root_rows.get(sid)
+            if root is not None:
+                state = sqlserver_root_transaction_label(root)
+                if state == "未结束事务已核验" and root.get("transaction_id") is not None:
+                    state += f" · {root['transaction_id']}"
+                return state
+            count = session_by_id.get(sid, {}).get("open_transaction_count")
+            return f"会话事务计数 {count}（归属未核验）" if type(count) is int else "未采集"
+        if engine == "mysql":
+            if (reason := mysql_tx_reasons.get(sid)) is not None:
+                return f"未知（{reason}）"
+            tx = _mysql_verified_transaction(details, sid)
+            if tx:
+                fields = [f"未结束事务 {_human(tx['trx_id'])}（已核验）"]
+                if compact:
+                    return fields[0]
+                if tx.get("trx_state"):
+                    fields.append(str(tx["trx_state"]))
+                if tx.get("trx_started"):
+                    fields.append(f"起点 {_local_time(tx['trx_started'])}")
+                age = tx.get("transaction_age_seconds")
+                fields.append(f"已持续 {_duration_seconds(age)}" if _wb_number(age) is not None else "事务年龄未知")
+                fields.extend(f"{label} {tx[key]}" for label, key in (
+                    ("锁定表", "trx_tables_locked"), ("锁定行", "trx_rows_locked"), ("修改行", "trx_rows_modified")
+                ) if _wb_number(tx.get(key)) is not None)
+                return " · ".join(fields)
+            return "本次未取得已核验的事务" if transactions_complete else "事务采集受限或未执行"
+        if engine == "postgresql":
+            session = session_by_id.get(sid, {})
+            native_idle = str(session.get("state") or "").startswith("idle in transaction")
+            age = pg_transaction_age(sid, request_for(sid))
+            if age != "未知":
+                return f"未结束事务 · 已持续 {age}"
+            pg_tx_reasons = details.get("pg_transaction_reasons")
+            if isinstance(pg_tx_reasons, dict) and pg_tx_reasons.get(sid):
+                return f"未知（{pg_tx_reasons[sid]}）"
+            if native_idle:
+                return "事务归属未核验"
+            if (transactions_complete and _collector_complete(details, "active_sessions")
+                    and session.get("state") and "xact_start" in session and session["xact_start"] is None
+                    and not any(_session_id(tx) == sid for tx in transactions)):
+                return "未观测到未结束事务"
+            return "未知"
+        if engine == "oracle":
+            def verified_oracle_text(row: dict[str, Any]) -> str:
+                text = f"未结束事务 {_human(row.get('transaction_id'))}（已核验）"
+                if compact:
+                    return text
+                started = row.get("transaction_start_time")
+                if started not in (None, ""):
+                    text += f" · 起点 {_local_time(started)}"
+                age = row.get("transaction_age_seconds")
+                if _wb_number(age) is not None:
+                    text += f" · 已持续 {_duration_seconds(age)}"
+                return text
+
+            if sid in {str(item) for item in details.get("oracle_unbound_blocker_keys") or []}:
+                return "事务归属未核验"
+            root = root_rows.get(sid, {})
+            if root:
+                if (root.get("transaction_identity_verified") is True
+                        and root.get("transaction_id") not in (None, "")):
+                    return verified_oracle_text(root)
+                return "事务归属未核验"
+            verified_map = details.get("oracle_verified_transactions")
+            verified = verified_map.get(sid) if isinstance(verified_map, dict) else None
+            if (isinstance(verified, dict) and verified.get("transaction_identity_verified") is True
+                    and verified.get("transaction_id") not in (None, "")):
+                return verified_oracle_text(verified)
+            return "事务归属未核验"
+        rows = [row for row in transactions if _session_id(row) == sid]
         if rows:
             txid = _first(rows[0], "transaction_id", "trx_id", "xid")
             age = _first(rows[0], "transaction_age_seconds", "age_seconds")
@@ -1806,7 +2389,7 @@ def _slow_workbench_sections(report: DiagnosticReport, details: dict[str, Any],
             return f"会话报告 {open_count} 个未结束事务，未关联到事务明细"
         return "未观测到未结束事务" if transactions_complete else "未采集"
 
-    def previous_sql(sid: str) -> tuple[str, str]:
+    def previous_sql(sid: str, *, copy_sample: bool = False) -> tuple[str, str]:
         """Return (source, text) only from collectors that bind the text to this exact session."""
         root = root_rows.get(sid, {})
         session = session_by_id.get(sid, {})
@@ -1820,21 +2403,64 @@ def _slow_workbench_sections(report: DiagnosticReport, details: dict[str, Any],
                                               (None, "", "active") else None)
         elif engine == "oracle":
             text = root.get("previous_sql")
+        elif engine == "mysql":
+            label = "上一条可见历史 SQL（会话上下文，事务归属未证实）"
+            verified_last = root.get("last_sql")
+            if (isinstance(verified_last, str) and verified_last
+                    and str(root.get("processlist_id")) == sid
+                    and type(root.get("thread_id")) is int
+                    and root.get("last_sql_identity_status") in (None, "MATCHED")):
+                block = _sql_block({"sql_text": verified_last, "session_id": sid}, policy, copy_sample=copy_sample)
+                if block:
+                    event_id = root.get("last_sql_event_id")
+                    suffix = f" · Event {event_id}" if type(event_id) is int else ""
+                    return (f"上一条 SQL（历史记录，不是当前执行语句；事务归属未证实）{suffix}",
+                            block.copy_content or block.content)
+            reason = root.get("last_sql_reason")
+            if isinstance(reason, str) and reason not in {
+                "MySQL current snapshots do not prove the last completed SQL",
+                "未采集历史记录",
+            }:
+                return f"{label} · {reason}", "未采集"
+            return "上一条 SQL", "未采集"
         if isinstance(text, str) and text:
-            block = _sql_block({"sql_text": text, "session_id": sid}, policy)
-            return _WB_PREVIOUS_SQL_SOURCE[engine], block.content if block else "未采集"
+            block = _sql_block({"sql_text": text, "session_id": sid}, policy, copy_sample=copy_sample)
+            return _WB_PREVIOUS_SQL_SOURCE[engine], (block.copy_content or block.content) if block else "未采集"
         if engine == "mysql" or (engine in {"sqlserver", "oracle"} and sid not in root_rows):
-            return ("最近批处理 SQL（上下文参考）" if engine == "sqlserver" else "上一条 SQL"), "待开发"
+            return ("最近批处理 SQL（上下文参考）" if engine == "sqlserver" else "上一条 SQL"), "未采集"
         return ("最近批处理 SQL（上下文参考）" if engine == "sqlserver" else "上一条 SQL"), "未采集"
 
     ordered: list[str] = []
     influential = sorted(children, key=lambda sid: (-blocked_counts[sid], sid))
-    for sid in [*influential, *root_ids, *(child for root in root_ids for child in descendants(root)),
+    priority_ids = [str(row["session_id"]) for row in _dict_rows(details.get("priority_candidates"))
+                    if row.get("session_id") is not None][:3]
+    for sid in [*root_ids, *priority_ids, *influential, *(child for root in root_ids for child in descendants(root)),
                 *(sid for sid in parents if sid not in root_ids),
                 *(_session_id(row) for row in visible), *(_session_id(row) for row in sessions_list)]:
         if sid is not None and sid not in ordered:
             ordered.append(sid)
     shown = ordered[:policy.max_related_sessions]
+    oracle_victims = {row.get("session_key"): row for row in _dict_rows(details.get("blocked_victims"))}
+    identity_labels = {
+        "oracle": (("INST_ID", "inst_id"), ("SERIAL#", "serial_number"), ("登录时间", "logon_time")),
+        "mysql": (("THREAD_ID", "thread_id"),),
+        "postgresql": (("datid", "datid"),),
+        "sqlserver": (("登录时间", "login_time"),),
+    }.get(engine, ())
+
+    def request_wait(sid: str, request: dict[str, Any] | None) -> str:
+        if engine == "postgresql" and sid in pg_edges:
+            return pg_wait_resource(sid)[0] or "不支持"
+        if engine == "mysql":
+            return mysql_wait(sid, request)[1]
+        if engine == "oracle":
+            wait_us = (request or {}).get("workbench_wait_us")
+            if wait_us is None and request and request.get("state") == "WAITING":
+                wait_us = request.get("current_wait_us")
+            return f"{wait_us / 1000:,.3f} ms" if type(wait_us) is int else "未采集"
+        wait = _wb_number(_first(request or {}, "wait_ms", "wait_time_ms")) if engine == "sqlserver" else None
+        return f"{wait:,.0f} ms" if wait is not None else "不适用" if request is None else "未采集"
+
     list_rows: list[tuple[str, ...]] = []
     detail_rows: list[tuple[str, ...]] = []
     detail_links: list[tuple[int, int, str]] = []
@@ -1842,14 +2468,34 @@ def _slow_workbench_sections(report: DiagnosticReport, details: dict[str, Any],
     for row_index, sid in enumerate(shown):
         request = request_for(sid)
         session = session_by_id.get(sid, {})
-        status = (_first(request or {}, "status", "state", "session_status", "state_name") or
-                  _first(session, "status", "state", "session_status", "state_name"))
+        if engine == "postgresql":
+            session = pg_verified_row(sid, session)
+            request = pg_verified_row(sid, request or {}) or None
+        status = _first(session, "status", "state", "session_status", "state_name")
+        if engine == "mysql":
+            status = _first(session, "command_name") or status
         category = session_category(sid, status)
-        ip = pick(sid, request, "client_net_address", "client_addr", "client_ip")
-        port = pick(sid, request, "client_port") if engine == "postgresql" else None
-        client = (f"{_human(ip)}:{_human(port)}" if ip not in (None, "") and port not in (None, "") else
-                  _human(ip) if ip not in (None, "") else "未采集")
-        elapsed = _wb_elapsed_ms(request) if request is not None else None
+        graph_role = shared_root_role(details, sid)
+        if graph_role:
+            category = graph_role
+        elif category == "根阻塞" and not complete and (shared_present or engine in {"mysql", "postgresql"}):
+            category = "根阻塞候选"
+        if engine == "oracle" and sid in {str(item) for item in details.get("oracle_unbound_blocker_keys") or []}:
+            session = {}
+            request = None
+            status = None
+        ip = pick(sid, request, "client_net_address", "client_addr", "client_ip", "host_ip")
+        client = _human(ip) if ip not in (None, "") else "未采集"
+        pg_ip, pg_port, pg_endpoint, pg_host = (postgresql_client_source(session) if engine == "postgresql"
+                                               else ("", "", "", ""))
+        if engine == "postgresql":
+            client = pg_endpoint
+        metrics = engine_metrics(request, _WB_COUNTER_LABELS[:3])
+        if engine == "postgresql":
+            metrics = {"事务年龄": ("未知" if sid in known_participants and not session
+                                    else pg_transaction_age(sid, request)), **metrics}
+        if engine == "oracle":
+            metrics["应用模块"] = _human(pick(sid, request, "module"))
         values = {
             "Session": sid, "状态": _human(status) if status not in (None, "") else "未采集",
             "用户": _human(pick(sid, request, "login_name", "usename", "user_name", "username",
@@ -1858,79 +2504,189 @@ def _slow_workbench_sections(report: DiagnosticReport, details: dict[str, Any],
                               "processlist_host")),
             "客户端": client,
             "程序": _human(pick(sid, request, "program_name", "application_name", "program")),
-            "运行时间": "—" if request is None else _duration_ms(elapsed) if elapsed is not None else "未采集",
-            **{label: _wb_counter(engine, request, label) for label in _WB_COUNTER_LABELS[:3]},
+            "运行时间": request_runtime(request),
+            **metrics,
             "等待事件": _wb_wait(engine, request), "阻塞者": blocker_of(sid, request),
         }
         values = {key: "未采集" if value == "—" and key in {"用户", "主机", "程序"} else value
                   for key, value in values.items()}
-        list_rows.append((*values.values(), category))
+        if engine == "mysql":
+            values["等待事件"] = mysql_wait(sid, request)[0]
+        elif engine == "postgresql":
+            values["等待事件"] = pg_wait_label(request or session)
+            values.update({"用户": _human(session.get("usename")), "主机": pg_host,
+                           "程序": _human(session.get("application_name"))})
         states.append("blocked" if sid in participants and complete and category != "未知" else
                       "observed-blocking" if sid in participants or category == "被阻塞" else
                       "clear" if complete and category != "未知" else "partial")
-        if request is not None:
+        root_current = root_rows.get(sid, {}).get("current_sql") if engine == "mysql" and not request else None
+        if isinstance(root_current, str) and root_current:
+            sql_source = "当前 SQL"
+            sql_text = _wb_sql_excerpt(engine, {"sql_text": root_current}, policy, 240)
+        elif request is not None and not (engine == "mysql" and session.get("command_name") == "Sleep"):
             sql_source, sql_text = "当前 SQL", _wb_sql_excerpt(engine, request, policy, 240)
-            if (anchor := anchors.get(id(request))) is not None:
-                detail_links.append((row_index, 14, anchor))
+        elif engine == "mysql" and session.get("command_name") == "Sleep" and request is not None:
+            sql_source, sql_text = "上一条 SQL（历史记录，不是当前执行语句）", _wb_sql_excerpt(engine, request, policy, 240)
         else:
-            sql_source, sql_text = previous_sql(sid)
-        port_text = (session_port(sid) if engine == "sqlserver" else
-                     (_human(port) if port not in (None, "") else "未采集") if engine == "postgresql" else
-                     "包含在客户端主机原值中" if engine == "mysql" else "待开发")
+            sql_source, sql_text = (("SQL", "未采集") if engine == "postgresql" and sid in known_participants and not session
+                                    else previous_sql(sid))
+        port_text = ((_sqlserver_client_port(request) if request and
+                      request.get("request_session_identity") not in (None, "MATCHED") else session_port(sid))
+                     if engine == "sqlserver" else
+                     pg_port if engine == "postgresql" else
+                     _wb_client_port(engine, request or {}, session))
         wait_resource = (request or {}).get("wait_resource")
-        wait_ms = _wb_number(_first(request or {}, "wait_ms", "wait_time_ms")) if engine == "sqlserver" else None
+        wait_display = request_wait(sid, request)
+        if engine == "mysql":
+            wait_resource = "；".join(mysql_resources(sid)[:3]) or (mysql_scope or "未取得原生锁对象" if sid in parents else None)
+        if engine == "postgresql" and sid in pg_edges:
+            _, wait_resource = pg_wait_resource(sid)
+        tx_text = ("未知" if engine == "postgresql" and sid in known_participants and not session
+                   else transaction_text(sid))
+        database = _human(session.get("datname") if engine == "postgresql" else
+                          pick(sid, request, "database_name", "datname", "processlist_db", "db"))
+        request_status = _human(_first(request or {}, "status", "state", "state_name", "command_name"))
+        sql_summary = " ".join(sql_text.split())
+        if len(sql_summary) > 96:
+            sql_summary = sql_summary[:96] + "…"
+        tx_compact = transaction_text(sid, compact=True) if tx_text != "未知" else tx_text
+        list_rows.append((*values.values(), database, sql_summary, wait_display, tx_compact, request_status, category))
+        oracle_details = tuple(_human(pick(sid, request, key))
+                               for key in ("osuser", "client_process", "module", "action")) if engine == "oracle" else ()
+        pg_details = (pg_endpoint, _local_time(session.get("backend_start")), _local_time(session.get("xact_start"))) \
+            if engine == "postgresql" else ()
+        if request is not None and (anchor := anchors.get(id(request))) is not None:
+            detail_links.append((row_index, 14, anchor))
+        history_source, history_text = ("", "")
+        if (sql_source == "当前 SQL" and (request or {}).get("request_session_identity") in (None, "MATCHED")
+                and (engine != "postgresql" or session)):
+            history_source, history_text = previous_sql(sid)
+        text_evidence = sql_text_evidence_label(request) if request is not None and sql_source == "当前 SQL" else None
+        if isinstance(root_current, str) and root_current:
+            copy_sql = str(redact(root_current))
+        elif request is not None:
+            has_offsets = engine == "sqlserver" and any(key in request for key in
+                         ("statement_start_offset", "statement_end_offset"))
+            sampled = (_sql_block(request, policy, copy_sample=True)
+                       if not has_offsets or "statement_sql_text" in request else None)
+            copy_sql = (sampled.copy_content or "") if sampled else ""
+        else:
+            copy_sql = previous_sql(sid, copy_sample=True)[1] if sql_text not in _WB_STATES else ""
+        history_copy = previous_sql(sid, copy_sample=True)[1] if history_text and history_text not in _WB_STATES else ""
+        identity_fields = tuple(_local_time(session.get(key)) if label == "登录时间" else _human(session.get(key))
+                                for label, key in identity_labels)
         detail_rows.append((
             sid, values["状态"],
-            _human(pick(sid, request, "database_name", "datname", "processlist_db", "db")),
-            values["用户"], values["主机"], _human(ip) if ip not in (None, "") else "未采集", port_text,
+            database,
+            values["用户"], values["主机"],
+            pg_ip if engine == "postgresql" else _human(ip) if ip not in (None, "") else "未采集", port_text,
             values["程序"], values["运行时间"], values["等待事件"],
-            f"{wait_ms:,.0f} ms" if wait_ms is not None else "—" if request is None else "未采集",
+            wait_display,
             _human(wait_resource) if wait_resource not in (None, "") else "—",
-            values["阻塞者"], transaction_text(sid), sql_source, sql_text))
-    session_summary = (_omitted(len(ordered), len(shown), "sessions") + " " +
-                       _WB_COUNTER_SCOPE.get(engine, ""))
+            values["阻塞者"], tx_text, sql_source, sql_text, *oracle_details, *pg_details,
+            history_source, history_text, text_evidence or "", request_status, category, copy_sql, history_copy,
+            *identity_fields))
+    metrics_headers = tuple(engine_metrics(None, _WB_COUNTER_LABELS[:3]))
+    if engine == "postgresql":
+        metrics_headers = ("事务年龄", *metrics_headers)
+    session_summary = _omitted(len(ordered), len(shown), "sessions")
+    oracle_headers = ("操作系统用户", "客户端 OS 进程", "应用模块", "应用动作") if engine == "oracle" else ()
+    pg_headers = ("数据库观测对端", "后端起点", "事务起点") if engine == "postgresql" else ()
+    if engine == "postgresql":
+        session_summary += " 客户端地址为数据库观察到的连接对端，可能经过 NAT、代理或连接池。"
+    if engine == "mysql" and shown:
+        session_summary += " threads.PROCESSLIST_HOST 不提供源端口；历史来源不明时不解析。"
     sections = [
         ReportSection("wb-sessions", "活跃会话", summary=session_summary.strip(), tables=(ReportTable(
-            ("Session", "状态", "用户", "主机", "客户端", "程序", "运行时间", "CPU", "逻辑读", "物理读",
-             "等待事件", "阻塞者", "分类"), tuple(list_rows), row_states=tuple(states)),) if list_rows else ()),
+            ("Session", "状态", "用户", "主机", "客户端", "程序", "运行时间", *metrics_headers,
+             "等待事件", "阻塞者", "数据库", "SQL 摘要", "等待时长", "事务状态", "请求状态", "分类"),
+            tuple(list_rows), row_states=tuple(states)),) if list_rows else ()),
         ReportSection("wb-session-details", "会话详情", tables=(ReportTable(
             ("会话", "状态", "数据库", "用户", "客户端主机", "客户端 IP", "客户端源端口", "程序", "运行时间",
-             "等待事件", "等待时长", "等待资源", "阻塞者", "事务", "SQL 来源", "SQL 文本"),
+             "等待事件", "等待时长", "等待资源", "阻塞者", "事务", "SQL 来源", "SQL 文本",
+             *oracle_headers, *pg_headers, "上一条 SQL 来源", "上一条 SQL", "当前 SQL 采样证据", "请求状态", "阻塞角色",
+             "SQL 复制文本", "上一条 SQL 复制文本", *(label for label, _ in identity_labels)),
             tuple(detail_rows), cell_links=tuple(detail_links)),) if detail_rows else ()),
     ]
 
-    order = _wb_impact_order(visible, set(root_ids), blocked_counts, parents)
+    if engine == "postgresql":
+        for section_index, section in enumerate(sections[:2]):
+            if not section.tables:
+                continue
+            table = section.tables[0]
+            removable = {"主机", "客户端主机"}
+            if not pg_waitstart_supported:
+                removable.add("等待时长")
+            indexes = [i for i, label in enumerate(table.headers)
+                       if label not in removable or (label not in {"等待时长"} and any(row[i] for row in table.rows))]
+            sections[section_index] = replace(section, tables=(replace(table,
+                headers=tuple(table.headers[i] for i in indexes),
+                rows=tuple(tuple(row[i] for i in indexes) for row in table.rows),
+                cell_links=tuple((r, indexes.index(c), link) for r, c, link in table.cell_links if c in indexes)),))
+
+    def attributed_current_sql(row: dict[str, Any]) -> bool:
+        sid = _session_id(row) or ""
+        if engine == "oracle" and sid in {str(item) for item in details.get("oracle_unbound_blocker_keys") or []}:
+            return False
+        if engine != "mysql" or not shared_present:
+            return True
+        if row.get("request_session_identity") != "MATCHED":
+            return False
+        owner = session_by_id.get(sid, {})
+        return owner.get("command_name") != "Sleep"
+
+    order = _wb_impact_order(visible, set(root_ids), blocked_counts, parents, shared=shared_present)
     sql_rows: list[tuple[str, ...]] = []
     sql_links: list[tuple[int, int, str]] = []
-    for rank, index in enumerate(order, 1):
+    unverified_sql: list[tuple[str, ...]] = []
+    shown_rank = 0
+    for index in order:
         row = visible[index]
         sid = _session_id(row) or "未知"
         request_id = _first(row, "request_id", "request")
         identity = f"{sid} / {_human(request_id)}" if request_id is not None else sid
-        elapsed = _wb_elapsed_ms(row)
         source = " / ".join(_human(value) for value in (
             pick(sid, row, "host_name", "client_hostname", "machine", "host_raw", "processlist_host"),
             pick(sid, row, "program_name", "application_name", "program")) if value not in (None, ""))
-        sql_rows.append((str(rank), _wb_sql_excerpt(engine, row, policy), identity,
-                         _duration_ms(elapsed) if elapsed is not None else "未采集",
-                         *(_wb_counter(engine, row, label) for label in _WB_COUNTER_LABELS),
-                         _wb_wait(engine, row), source or "未采集"))
-        sql_links.append((rank - 1, 1, f"#current-request-{index + 1:03d}"))
+        excerpt = _wb_sql_excerpt(engine, row, policy)
+        if not attributed_current_sql(row):
+            kind = ("历史 SQL" if engine == "mysql" and row.get("request_session_identity") == "MATCHED"
+                    else "待核验请求 SQL")
+            unverified_sql.append((kind, identity, excerpt, str(row.get("request_session_identity") or "UNVERIFIED")))
+            continue
+        shown_rank += 1
+        request_status = _human(_first(row, "status", "state", "state_name", "command_name"))
+        sql_rows.append((str(shown_rank), excerpt, identity,
+                         request_runtime(row), request_status, *engine_metrics(row, _WB_COUNTER_LABELS).values(),
+                         _wb_wait(engine, row), blocker_of(sid, row), request_wait(sid, row), source or "未采集"))
+        sql_links.append((shown_rank - 1, 1, f"#current-request-{index + 1:03d}"))
     sections.append(ReportSection(
         "wb-sql-list", "当前执行 SQL", summary=(
-            "按影响排序：根阻塞会话 → 被阻塞请求 → 运行时间。" + _WB_COUNTER_SCOPE.get(engine, "")
+            _WB_COUNTER_SCOPE.get(engine, "")
             + (_sqlserver_status_text(details, requests) if engine == "sqlserver" else "")
             + (" " + _omitted(len(requests), len(visible), "active requests")
                if len(requests) > len(visible) else "")) if sql_rows else "本次采样没有当前活动 SQL。",
-        tables=(ReportTable(("排序", "SQL 摘要", "Session / Request", "执行时间", "CPU", "逻辑读", "物理读",
-                             "写入", "等待事件", "执行来源"), tuple(sql_rows),
+        tables=(ReportTable(("排序", "SQL 摘要", "Session / Request", "执行时间", "请求状态",
+                             *engine_metrics(None, _WB_COUNTER_LABELS), "等待事件", "阻塞者", "等待时长", "执行来源"), tuple(sql_rows),
                             cell_links=tuple(sql_links)),) if sql_rows else ()))
+    if unverified_sql:
+        sections.append(ReportSection(
+            "wb-unverified-sql", "未归属当前 SQL 的请求文本",
+            summary="这些文本保留为原始请求观察。线程或身份未核验的语句不是根会话当前 SQL；Sleep 会话上已核验的文本只作为历史 SQL。",
+            tables=(ReportTable(("归属", "Session / Request", "SQL 文本", "身份状态"), tuple(unverified_sql)),)))
 
     victims_by_root = {sid: descendants(sid) for sid in root_ids}
     for number, sid in enumerate(root_ids[:5], 1):
         request = request_for(sid)
-        status = (_first(request or {}, "status", "state") or
-                  _first(session_by_id.get(sid, {}), "status", "state") or root_rows.get(sid, {}).get("status"))
+        if engine == "postgresql":
+            request = pg_verified_row(sid, request or {}) or None
+        if engine == "oracle" and sid in {str(item) for item in details.get("oracle_unbound_blocker_keys") or []}:
+            request = None
+            status = root_rows.get(sid, {}).get("status")
+        else:
+            status = (_first(session_by_id.get(sid, {}), "command_name") if engine == "mysql" else None) or (
+                _first(request or {}, "status", "state") or
+                _first(session_by_id.get(sid, {}), "status", "state") or root_rows.get(sid, {}).get("status"))
         resources = list(dict.fromkeys(
             str(victim_request["wait_resource"]) for victim in victims_by_root[sid]
             if (victim_request := request_for(victim)) and victim_request.get("wait_resource")))
@@ -1944,24 +2700,144 @@ def _slow_workbench_sections(report: DiagnosticReport, details: dict[str, Any],
             ("锁等待资源（原始值）", "、".join(resources[:5]) if resources else
              "未采集" if engine == "sqlserver" else "不支持"),
             *(_wb_sqlserver_lock_fields(details, root_rows.get(sid, {}), sid) if engine == "sqlserver" else
-              (("锁对象（库 / 表 / 索引）", "待开发"), ("锁模式", "待开发"))),
+              (("锁对象（库 / 表 / 索引）", "未采集"), ("锁模式", "未采集"))),
         ]
+        if engine == "mysql":
+            action = root_rows.get(sid, {}).get("manual_action")
+            action = action if isinstance(action, dict) else {}
+            replacements = {
+                "当前状态": _human(pick(sid, request, "command_name") or status),
+                "影响会话数": f"{blocked_counts.get(sid, 0)}",
+                "锁等待资源（原始值）": "；".join(mysql_resources(sid, holder=True)[:5]) or "未取得原生持有锁资源",
+            }
+            fields = [(label, replacements.get(label, value)) for label, value in fields
+                      if label not in {"锁对象（库 / 表 / 索引）", "锁模式"}]
+            fields += [
+                ("根证据", "根阻塞候选（已观察子图）" if not complete else "采样根阻塞会话"),
+                ("直接影响", str(len(set(children.get(sid, []))))),
+                ("间接影响", str(len(set(victims_by_root[sid]) - set(children.get(sid, []))))),
+                ("证据范围", mysql_scope or "仅限本次顺序采样"),
+                ("只读核查", " ".join(action.get("read_only_checks") or ())),
+                ("处置风险", str(action.get("transaction_risk") or "")),
+            ]
         blocks: tuple[ReportCodeBlock, ...] = ()
         link = None
         if engine == "sqlserver":
             fields.append(("客户端源端口", session_port(sid)))
-        if request is not None:
+        if engine == "mysql" and shared_present:
+            current_sql = root_rows.get(sid, {}).get("current_sql")
+            if current_sql:
+                fields.append(("当前 SQL", _wb_sql_excerpt(engine, {"sql_text": current_sql}, policy, 160)))
+                if request is not None and request.get("sql_text") == current_sql:
+                    link = anchors.get(id(request))
+        elif request is not None:
             fields.append(("当前 SQL", _wb_sql_excerpt(engine, request, policy, 160)))
             link = anchors.get(id(request))
-        source, text = previous_sql(sid)
+        source, text = (("SQL", "未采集") if engine == "postgresql" and sid in known_participants
+                        and not pg_verified_row(sid, session_by_id.get(sid, {})) else previous_sql(sid))
         if engine == "sqlserver":
             fields.append(("最近批处理来源", "sys.dm_exec_connections.most_recent_sql_handle；"
                            "上下文参考，不等于获取锁的 SQL，不据此推断锁源头。"))
         if text in _WB_STATES:
             fields.append((source, text))
         else:
-            blocks = (ReportCodeBlock(source, text, "sql"),)
-        sections.append(ReportSection(f"wb-root-blocker-{number:03d}", f"根阻塞会话 {sid}",
+            blocks = (ReportCodeBlock(source, text, "sql", copy_content=previous_sql(sid, copy_sample=True)[1]),)
+        if engine == "postgresql":
+            pg_root = root_rows.get(sid, {})
+            action = pg_root.get("manual_action", {})
+            root_ip, root_port, root_endpoint, root_host = postgresql_client_source(pg_root)
+            tx_age = pg_root.get("transaction_age_seconds")
+            root_fields = {
+                "当前状态": _human(pg_root.get("state")),
+                "事务": (f"未结束事务 · 已持续 {_duration_seconds(tx_age)}" if _wb_number(tx_age) is not None
+                         else transaction_text(sid)),
+                "用户": _human(pg_root.get("usename")),
+                "客户端主机": root_host,
+                "客户端 IP": root_ip,
+                "程序": _human(pg_root.get("application_name")),
+            }
+            holder_locks = [edge["blocking_lock"] for edges in pg_edges.values() for group in edges.values()
+                            for edge in group if str(edge.get("blocker_pid")) == sid and edge.get("relation_type") == "HARD"
+                            and isinstance(edge.get("blocking_lock"), dict)]
+            fields = [(label, root_fields.get(label, value)) for label, value in fields
+                      if label not in {"锁对象（库 / 表 / 索引）", "锁模式", "锁等待资源（原始值）"}
+                      and (label != "客户端主机" or root_host)]
+            if not pg_root.get("backend_start") and sid in {str(pid) for pid in graph.get("identity_conflicts", [])}:
+                fields = [(label, value) for label, value in fields if label != "当前 SQL"]
+                blocks, link = (), None
+            fields.extend((
+                ("数据库", _human(pg_root.get("datname"))),
+                ("客户端源端口", root_port),
+                ("数据库观测对端", root_endpoint),
+                ("来源说明", "数据库观察到的连接对端，可能经过 NAT、代理或连接池。"),
+                ("锁等待资源", "；".join(dict.fromkeys(pg_lock_ref(lock) for lock in holder_locks[:5]))
+                 or pg_status or "未取得可匹配的持有锁"),
+                ("根证据", "采样根阻塞会话" if complete else "根阻塞候选（已观察子图）"),
+                ("当前等待", pg_wait_label(pg_root)),
+                ("后端起点", _human(pg_root.get("backend_start"))),
+                ("事务起点", _human(pg_root.get("xact_start"))),
+                ("直接影响", str(pg_root.get("direct_blocked_count", "未知"))),
+                ("间接影响", str(pg_root.get("indirect_blocked_count", "未知"))),
+                ("证据范围", "仅限本次采样" if complete else "部分完整，计数仅覆盖已观察子图"),
+                ("只读核查", " ".join(action.get("read_only_checks", ()))),
+                ("处置风险", str(action.get("transaction_risk", ""))),
+            ))
+        if engine == "oracle" and "oracle_lock_resources" in details:
+            oracle_root = root_rows.get(sid, {})
+            fields = [(label, value) for label, value in fields if label in {"会话", "影响会话数", "当前状态"}]
+            fields.extend((label, _human(oracle_root[key])) for label, key in (
+                ("用户", "username"), ("操作系统用户", "osuser"), ("客户端主机", "machine"),
+                ("客户端 OS 进程", "client_process"),
+                ("客户端程序", "program"), ("应用模块", "module"), ("应用动作", "action"),
+                ("客户端标识", "client_identifier"), ("服务名称", "service_name"),
+                ("登录时间", "logon_time"), ("当前等待", "event"),
+                ("直接影响", "direct_blocked_count"), ("间接影响", "indirect_blocked_count"),
+            ) if oracle_root.get(key) not in (None, ""))
+            port = oracle_root.get("client_port")
+            if type(port) is int and 1 <= port <= 65535:
+                fields.append(("客户端源端口", str(port)))
+            if str(sid) in {str(item) for item in details.get("oracle_unbound_blocker_keys") or []}:
+                present = {label for label, _value in fields}
+                fields.extend((label, "未采集") for label in
+                              ("用户", "客户端主机", "客户端程序", "登录时间") if label not in present)
+            if (oracle_root.get("transaction_identity_verified") is True
+                    and oracle_root.get("transaction_id") not in (None, "")):
+                fields.append(("事务", f"未结束事务 {oracle_root['transaction_id']}"))
+                if oracle_root.get("transaction_start_time") not in (None, ""):
+                    fields.append(("事务起点", _human(oracle_root["transaction_start_time"])))
+                age = oracle_root.get("transaction_age_seconds")
+                if _wb_number(age) is not None:
+                    fields.append(("未结束事务年龄", _duration_seconds(age)))
+            else:
+                fields.append(("事务", "事务归属未核验"))
+            current = oracle_root.get("current_sql")
+            previous = oracle_root.get("previous_sql")
+            oracle_sql = _sql_block({"sql_text": current or previous}, policy, copy_sample=True)
+            label = "当前 SQL" if current else "上一条 SQL（会话上下文）"
+            truncated = oracle_root.get("current_sql_truncated" if current else "previous_sql_truncated")
+            if truncated:
+                label += " · 已截断"
+            blocks = (replace(oracle_sql, title=label, collapsed=False),) if oracle_sql else ()
+            link = None
+        shared_row = impact.get(sid)
+        shared_partial = ("shared_blocking_graph" in details
+                          and (shared_row or {}).get("root_status") != "OBSERVED_ROOT")
+        if shared_row:
+            counts = {"影响会话数": shared_row["total"], "直接影响": shared_row["direct"],
+                      "间接影响": shared_row["indirect"]}
+            fields = [(label, str(counts[label]) if label in counts else value) for label, value in fields]
+            displayed = {label for label, _ in fields}
+            fields.extend((label, str(count)) for label, count in counts.items() if label not in displayed)
+        graph_role = shared_root_role(details, sid)
+        root_label = ("根阻塞会话" if graph_role == "根阻塞" else
+                      "根阻塞候选" if graph_role == "根阻塞候选" else
+                      "根阻塞候选" if shared_partial or (engine in {"mysql", "postgresql", "oracle"} and not complete)
+                      else "根阻塞会话")
+        if not any(label == "根证据" for label, _value in fields):
+            fields.append(("根证据", "根阻塞候选（已观察子图）" if root_label == "根阻塞候选" else "采样根阻塞会话"))
+        if root_label == "根阻塞候选" and not any(label == "影响口径" for label, _value in fields):
+            fields.append(("影响口径", "已观察子图，不是已确认阻塞人数"))
+        sections.append(ReportSection(f"wb-root-blocker-{number:03d}", f"{root_label} {sid}",
                                       fields=tuple(fields), code_blocks=blocks, summary_link=link,
                                       summary="查看该会话的当前执行 SQL" if link else ""))
     victim_rows: list[tuple[str, ...]] = []
@@ -1972,33 +2848,228 @@ def _slow_workbench_sections(report: DiagnosticReport, details: dict[str, Any],
             roots_by_victim.setdefault(victim, set()).add(candidate_root)
     root_of = {victim: next(iter(roots)) if len(roots) == 1 else "UNKNOWN（多个候选根）"
                for victim, roots in roots_by_victim.items()}
-    for sid in list(roots_by_victim)[:policy.max_blocked_requests]:
+    native_victims = [sid for sid in pg_edges if not shared_present or "0" in pg_edges[sid]]
+    victims = list(dict.fromkeys([*roots_by_victim, *parents, *native_victims]))
+    oracle_locks: dict[str, list[str]] = {}
+    for lock in _dict_rows(details.get("oracle_lock_resources")):
+        key = f"{lock.get('inst_id')}:{lock.get('blocked_sid')}"
+        label = (f"{lock.get('lock_type')} ({lock.get('lock_id1')}, {lock.get('lock_id2')}) · "
+                 f"持有模式 {lock.get('held_mode')} / 请求模式 {lock.get('request_mode')}")
+        if lock.get("object_name"):
+            label += " · " + ".".join(str(lock[field]) for field in
+                                      ("database_name", "object_schema", "object_name") if lock.get(field))
+        oracle_locks.setdefault(key, []).append(label)
+    for sid in victims[:policy.max_blocked_requests]:
         request = request_for(sid)
         wait_ms = _wb_number(_first(request or {}, "wait_ms", "wait_time_ms")) if engine == "sqlserver" else None
         status = _first(request or {}, "status", "state") or _first(session_by_id.get(sid, {}), "status", "state")
-        victim_rows.append((sid, _human(status) if status not in (None, "") else "未采集", _wb_wait(engine, request),
-                            f"{wait_ms:,.0f} ms" if wait_ms is not None else "未采集",
-                            _human((request or {}).get("wait_resource")) if (request or {}).get("wait_resource")
-                            else "未采集" if engine == "sqlserver" else "不支持",
-                            blocker_of(sid, request), root_of.get(sid, "—"),
+        event = _wb_wait(engine, request)
+        wait_display = f"{wait_ms:,.0f} ms" if wait_ms is not None else "未采集"
+        resource = _human((request or {}).get("wait_resource")) if (request or {}).get("wait_resource") \
+            else "未采集" if engine == "sqlserver" else "不支持"
+        root_reference = root_of.get(sid, "—")
+        if engine == "oracle" and "oracle_lock_resources" in details:
+            oracle_victim = oracle_victims.get(sid, {})
+            event = _human(oracle_victim["event"]) if oracle_victim.get("event") else ""
+            wait_us = oracle_victim.get("lock_wait_us")
+            wait_display = f"{wait_us / 1000:,.3f} ms" if type(wait_us) is int else ""
+            resource = "；".join(oracle_locks.get(sid, [])[:3])
+        if engine == "mysql":
+            event, wait_display = mysql_wait(sid, request)
+            resource = "；".join(mysql_resources(sid)[:3]) or "未取得原生锁对象"
+        if (not complete and root_reference not in ("—", "", None)
+                and "候选" not in str(root_reference)):
+            root_reference = f"{root_reference}（候选）"
+        if engine == "postgresql" and sid in pg_edges:
+            event = pg_wait_label(request or session_by_id.get(sid))
+            wait_display, resource = pg_wait_resource(sid)
+        victim_rows.append((sid, _human(status) if status not in (None, "") else "未采集", event,
+                            wait_display, resource,
+                            blocker_of(sid, request), root_reference,
                             "查看当前 SQL" if request is not None and id(request) in anchors else "未采集"))
         if request is not None and (anchor := anchors.get(id(request))) is not None:
             victim_links.append((len(victim_rows) - 1, 7, anchor))
-    if victim_rows:
-        sections.append(ReportSection("wb-blocked-sessions", "下游被阻塞会话", tables=(ReportTable(
+    if victim_rows and engine != "postgresql":
+        confirmed_scope = not shared_present or complete
+        victim_title = "下游被阻塞会话" if confirmed_scope else "下游会话（已观察子图）"
+        sections.append(ReportSection("wb-blocked-sessions", victim_title, tables=(ReportTable(
             ("Session", "状态", "等待事件", "等待时长", "等待资源", "直接阻塞者", "根阻塞者", "当前 SQL"),
-            tuple(victim_rows), cell_links=tuple(victim_links), row_states=tuple("blocked" for _ in victim_rows)),)))
+            tuple(victim_rows), cell_links=tuple(victim_links),
+            row_states=tuple("blocked" if confirmed_scope else "observed-blocking" for _ in victim_rows)),)))
+    if engine == "oracle":
+        notes = []
+        if isinstance(shared, dict):
+            native_only = [(str(row["blocker"]), str(row["blocked"]), f"待核验 · {row['status']}")
+                           for row in shared["native_edges"] if row["status"] != "OBSERVED"]
+            observations = _dict_rows(details.get("oracle_unbound_session_observations"))
+            if observations:
+                native_only.extend(
+                    (str(row.get("session_key")), "独立会话样本",
+                     "未用于阻塞身份 · SERIAL# {serial} · {user} · {logon}".format(
+                         serial=row.get("serial_number"), user=row.get("username"), logon=row.get("logon_time")))
+                    for row in observations)
+            if native_only:
+                sections.append(ReportSection("wb-oracle-native-blocking", "Oracle 原生阻塞观察（待核验）", tables=(
+                    ReportTable(("阻塞端", "等待端", "身份状态"), tuple(native_only[:policy.max_wait_rows])),)))
+        if details.get("oracle_lock_evidence_reason") or _oracle_lock_failure(details):
+            notes.append(("锁明细采集", _oracle_lock_failure(details)
+                          or _human(details["oracle_lock_evidence_reason"])))
+        unresolved_resources = sum(row.get("object_resolution") != "RESOLVED"
+                                   for row in _dict_rows(details.get("oracle_lock_resources")))
+        if unresolved_resources:
+            notes.append(("表名解析", f"{unresolved_resources} 条原生锁资源缺少可靠表名，保留锁标识。"))
+        if any(not (root.get("current_sql") or root.get("previous_sql")) for root in root_rows.values()):
+            notes.append(("根会话 SQL", "部分会话未取得可绑定的 SQL 文本。各会话的原因见诊断 JSON。"))
+        if notes:
+            sections.append(ReportSection("wb-oracle-lock-notes", "Oracle 证据说明", fields=tuple(notes)))
+    if engine == "postgresql" and (pg_edges or pg_status):
+        edge_rows = []
+        labels = {"HARD": "硬阻塞（已授予冲突锁）", "SOFT": "软阻塞（等待队列前序）", "UNKNOWN": "未知"}
+        for sid, edges in pg_edges.items():
+            for blocker, edge in ((blocker, edge) for blocker, group in edges.items() for edge in group):
+                waiting_lock = edge.get("waiting_lock")
+                held = edge.get("blocking_lock")
+                status = next((str(edge[key]) for key in ("blocker_identity_status", "blocked_identity_status")
+                               if edge.get(key) == "IDENTITY_CONFLICT"), "")
+                edge_rows.append((sid, "预备事务（PID 0）" if blocker == "0" else blocker,
+                                  status or labels.get(str(edge.get("relation_type")), "未知"),
+                                  pg_lock_ref(waiting_lock) if isinstance(waiting_lock, dict) else "未取得",
+                                  pg_lock_ref(held) if isinstance(held, dict) else "未取得",
+                                  str(edge.get("reason") or "同一原生资源的冲突锁"),
+                                  _local_time(edge.get("edge_sampled_at"))))
+                if edge.get("relation_type") == "UNKNOWN":
+                    for match in _dict_rows(edge.get("lock_matches")):
+                        edge_rows.append((sid, blocker, "待核验（其他匹配证据）", pg_lock_ref(match["waiting_lock"]),
+                                          pg_lock_ref(match["blocking_lock"]), str(edge.get("reason") or ""),
+                                          _local_time(edge.get("edge_sampled_at"))))
+        edge_rows = list(dict.fromkeys(edge_rows))
+        lock_tables: list[ReportTable] = []
+        if edge_rows:
+            links = tuple((index, column, f"#pg-lock-{resource_id.lower()}")
+                          for index, row in enumerate(edge_rows) for column in (3, 4)
+                          if (resource_id := row[column].partition(" · ")[0]) in pg_resources)
+            lock_tables.append(ReportTable(("等待者", "原生阻塞者", "关系", "原生等待资源", "阻塞者锁证据",
+                                            "证据说明", "采样时刻"), tuple(edge_rows), cell_links=links))
+        context_rows = list(dict.fromkeys((sid, pg_lock_ref(lock)) for lock in _dict_rows(pg_evidence.get("locks"))
+                            if (sid := str(lock.get("pid"))) in children and lock.get("locktype") == "relation"
+                            and lock.get("granted") is True
+                            and backend_identity(pg_identities.get(sid, {}), lock) == IdentityStatus.MATCHED))
+        if context_rows:
+            lock_tables.append(ReportTable(("阻塞者", "已授予关系锁（会话上下文）"),
+                                           tuple(context_rows[:policy.max_wait_rows])))
+        if pg_resources:
+            lock_tables.append(ReportTable(
+                ("锁资源 ID", "原生锁资源及对象解析"),
+                tuple((resource_id, "；".join(descriptions)) for resource_id, descriptions in pg_resources.items()),
+                row_ids=tuple(f"pg-lock-{resource_id.lower()}" for resource_id in pg_resources),
+            ))
+        limitations: tuple[tuple[str, str], ...] = (
+            (("锁采集说明", str(pg_evidence["reason"])),) if pg_evidence.get("reason") else ())
+        if context_rows:
+            limitations += (("关系锁上下文", "仅供复核，不能据此把 transactionid 等待归因到表或业务行。"
+                             + _omitted(len(context_rows), min(len(context_rows), policy.max_wait_rows), "关系锁")),)
+        sections.append(ReportSection(
+            "wb-pg-blocking-edges", "锁资源与原生阻塞边",
+            summary="。".join(filter(None, (pg_status, "原始返回顺序、并行重复及完整边证据见同次 JSON",
+                                           "阻塞图部分完整" if not complete else ""))),
+            fields=limitations, tables=tuple(lock_tables), collapsed=True))
+        tree_rows: list[tuple[str, ...]] = []
+        root_names = set(root_ids)
+        tree_edge_ids: Iterable[str] = () if "shared_blocking_graph" in details else pg_edges
+        tree_ids = list(dict.fromkeys([*root_ids, *children, *tree_edge_ids, *parents]))
+        for sid in tree_ids[:policy.max_related_sessions]:
+            peer = pg_verified_row(sid, session_by_id.get(sid, {}))
+            _, _, endpoint, hostname = postgresql_client_source(peer)
+            graph_role = shared_root_role(details, sid)
+            role = (graph_role or ("中间阻塞" if sid in children and (sid in parents or sid in pg_edges)
+                                   else "等待者"))
+            tree_parents = (parents.get(sid, []) if "shared_blocking_graph" in details
+                            else list(dict.fromkeys([*pg_edges.get(sid, {}), *parents.get(sid, [])])))
+            tree_roots = sorted(roots_by_victim.get(sid, set()) | ({sid} if sid in root_names else set()))
+            root_attribution = ("待核验" if not complete or not peer else
+                                "、".join(tree_roots) + ("（多个候选根）" if len(tree_roots) > 1 else "")
+                                if tree_roots else "未知")
+            wait_text, resource = pg_wait_resource(sid) if sid in pg_edges else ("", "")
+            tx = transaction_text(sid) if peer else "未知"
+            sql = _wb_sql_excerpt(engine, peer, policy, 240) if peer.get("query") else ""
+            if sql == "未采集":
+                sql = ""
+            tree_rows.append((sid, role, _human(peer.get("usename")), _human(peer.get("datname")), endpoint,
+                              _human(peer.get("application_name")), _human(peer.get("state")), pg_wait_label(peer),
+                              wait_text, tx, str(blocked_counts.get(sid, 0)), hostname,
+                              _human(peer.get("backend_start")), _human(peer.get("xact_start")),
+                              "、".join("0（预备事务）" if pid == "0" else pid for pid in tree_parents),
+                              root_attribution, resource, ("当前 SQL" if peer.get("state") == "active" else "上一条 SQL"),
+                              sql, "已核验" if peer else "身份待核验",
+                              ",".join(children.get(sid, []))))
+        sections.append(ReportSection(
+            "wb-pg-tree", "阻塞关系",
+            summary=_omitted(len(tree_ids), len(tree_rows), "会话"),
+            fields=(("阻塞图", "完整" if complete else "部分完整或待核验"),
+                    ("锁资源", pg_status or ("已采集" if pg_evidence.get("status") == "AVAILABLE" else "未知")),
+                    ("事务证据", "已采集，逐会话校验" if transactions_complete else "受限或未执行")),
+            tables=(ReportTable(("PID", "角色", "用户", "数据库", "数据库观测对端", "程序", "状态", "等待事件",
+                                 "锁等待时长", "事务年龄", "影响会话数", "客户端主机", "后端起点", "事务起点",
+                                 "直接阻塞者", "根归属", "锁资源", "SQL 来源", "SQL 文本", "身份", "子节点"),
+                                tuple(tree_rows)),) if tree_rows else ()))
+        key_transactions = tuple((row[0], row[1], row[9], row[13]) for row in tree_rows
+                                 if row[1] in {"根阻塞", "根阻塞候选", "中间阻塞"} and row[13] != "—"
+                                 and row[9].startswith("未结束事务"))[:policy.max_transactions]
+        if key_transactions:
+            sections.append(ReportSection("wb-pg-key-transactions", "关键未结束事务", collapsed=True,
+                tables=(ReportTable(("PID", "角色", "事务年龄", "事务起点"), key_transactions),)))
+    if engine == "mysql" and mysql_evidence:
+        observed_counts = tuple(
+            (label, str(count) if complete else f"已观测 {count}，总数未知" if count else "未知")
+            for label, count in (
+                ("阻塞关系数", sum(len(set(ids)) for ids in children.values())),
+                ("受阻会话数", len(parents)),
+            )
+        )
+        sections.append(ReportSection(
+            "wb-mysql-blocking-evidence", "MySQL 阻塞证据范围",
+            summary=mysql_scope or "按唯一等待会话统计。",
+            fields=observed_counts +
+                   ((("采集说明", str(mysql_evidence["reason"])),) if mysql_evidence.get("reason") else ()),
+        ))
 
     blocked_now = sum(1 for row in requests
                       if (_session_id(row) or "") in parents or
                       _first(row, "blocking_session_id", "blocking_pid", "blocking_sid") not in (None, "", 0, "0"))
-    concurrency = f"被阻塞 {blocked_now} · 根阻塞 {len(root_ids)}"
+    if shared_present:
+        blocked_now = (sum(row.get("blocking_attribution_status") in {"OBSERVED", "CYCLE"} for row in requests)
+                       if engine == "sqlserver" else len({edge["blocked"] for edge in graph["edges"]
+                                                           if edge["status"] in {"OBSERVED", "CYCLE"}}))
+    elif engine == "postgresql" and pg_evidence:
+        blocked_now = len(pg_edges)
+    root_label = "根阻塞候选" if shared_present and not complete else "根阻塞"
+    concurrency = f"被阻塞 {blocked_now} · {root_label} {len(root_ids)}"
+    if engine in {"mysql", "postgresql"} and not complete:
+        concurrency = f"已观测受阻 {blocked_now} · 总数未知" if blocked_now else "受阻会话总数未知"
+        if mysql_innodb_wait:
+            concurrency += f" · InnoDB LOCK WAIT：{len(mysql_innodb_wait)} 个已核验会话"
+        if engine == "postgresql" and (lock_waits := details.get("concurrency", {}).get("lock_wait_sessions")):
+            concurrency += f" · 已观测锁等待 {lock_waits} 个会话"
+    if isinstance(shared, dict) and (
+        complete or engine != "mysql" and (engine != "postgresql" or shared.get("native_edges"))
+    ):
+        if isinstance(blocking_counts := shared.get("blocking_counts"), dict):
+            concurrency += " · " + blocking_counts_summary(blocking_counts)
+        if not complete:
+            concurrency += " · 仅统计已观测关系"
     if engine == "sqlserver":
         statuses = _sqlserver_counts(details, requests)["request_status_counts"]
         concurrency += "".join(
             f" · {'状态未知' if name == 'UNKNOWN' else display_request_status(name)} {statuses.get(name, 0)}"
             for name in ("RUNNABLE", "RUNNING", "SUSPENDED", "UNKNOWN"))
-    requests_complete = _collector_complete(details, "active_requests")
+    request_source = "active_sessions" if engine == "postgresql" else "active_requests"
+    requests_complete = _collector_complete(details, request_source)
+    wait_limit = _wb_mysql_wait_limit(details, requests) if engine == "mysql" else ""
+    if engine == "postgresql" and any(row.get("state") is None for row in sessions_list):
+        wait_limit = "会话状态可见性受限"
+    if engine == "oracle" and any(row.get("state") is None for row in requests):
+        wait_limit = "等待状态未知"
+    wait_complete = requests_complete and not wait_limit
     contention: list[str] = []
     resource_fields: list[tuple[str, str]] = []
     resource_notes: list[tuple[str, str]] = []
@@ -2009,29 +3080,44 @@ def _slow_workbench_sections(report: DiagnosticReport, details: dict[str, Any],
             resource_notes.append((label, "当前会话视图不提供该类等待"))
             continue
         count = sum(1 for row in requests if predicate(row))
-        resource_fields.append((label, f"{count} 个请求" if requests_complete else "未采集"))
-        resource_notes.append((label, note.get(engine, "")))
-        if requests_complete and count >= _WB_CONTENTION_MIN_REQUESTS:
+        if wait_complete:
+            wait_count_display = f"{count} 个请求"
+        elif engine == "sqlserver":
+            wait_count_display = "未采集"
+        elif count:
+            wait_count_display = f"已观察 {count} 个请求（部分证据）"
+        else:
+            wait_count_display = "未知"
+        resource_fields.append((label, wait_count_display))
+        if scope_note := note.get(engine):
+            resource_notes.append((label, scope_note))
+        if wait_complete and count >= _WB_CONTENTION_MIN_REQUESTS:
             contention.append(f"{label} {count} 个请求")
     if not requests_complete:
         judgement = "活动请求采样不完整，不给出数据库侧资源判断。"
+    elif wait_limit:
+        judgement = f"等待证据受限：{wait_limit}。单次采样无法确认总体竞争情况。"
     elif contention:
         judgement = (f"数据库侧观测到资源竞争迹象：{'，'.join(contention)}。"
                      "请结合 Zabbix 或主机 CPU、MEM、IO 监控人工核实；单次采样不能确认容量瓶颈。")
     else:
         judgement = "数据库侧未观测到足以判断资源瓶颈的竞争证据。"
     sections.append(ReportSection("wb-resources", "数据库内部资源", summary=judgement, fields=(
-        *resource_fields, ("并发", f"{len(requests)} 个活动请求"),
-        ("采样方式", "单次有界采集"), ("区间增量", "待开发"),
+        *resource_fields, ("并发", f"{len(requests)} 个活动请求" if requests_complete or engine == "sqlserver" else
+                           f"已观察 {len(requests)} 个活动请求（部分证据）" if requests else "未知"),
+        ("采样方式", "单次有界采集"), ("区间增量", "未采集"),
     ), detail_fields=(
         *resource_notes, ("并发", concurrency),
-        ("采样方式", "各采集器顺序执行，不是原子快照"), ("区间增量", "连续采样与资源增量见 Top SQL 增量分析规划"),
+        ("采样方式", "各采集器顺序执行，不是原子快照"),
     )))
-    idle = _dict_rows(details.get("idle_transactions"))
+    idle_candidates = [row for row in sessions_list
+                       if str(row.get("state") or "").startswith("idle in transaction")]
+    idle_complete = requests_complete and all(row.get("state") is not None for row in sessions_list)
     signals: dict[str, tuple[tuple[str, str, str], ...]] = {
         "sqlserver": (("内存授予", "未采集", f"Slow 不采集；可运行 dba diagnose {report.instance.id} memory-grant"),),
-        "postgresql": (("idle in transaction", str(len(idle)) if _collector_complete(details, "idle_transactions")
-                        else "未采集", "本次采样中空闲且未结束的事务"),
+        "postgresql": (("idle in transaction", str(len(idle_candidates)) if idle_complete
+                        else f"已观察 {len(idle_candidates)}（部分采样）" if idle_candidates else "未知",
+                        "pg_stat_activity 会话状态。已核验事务记录另计。"),
                        ("WAL / 复制槽保留", "未采集", "Slow 不采集；见 disk-growth、replication 诊断")),
     }
     engine_signals = signals.get(engine, ())
@@ -2039,26 +3125,38 @@ def _slow_workbench_sections(report: DiagnosticReport, details: dict[str, Any],
         (name, state) for name, state, _ in engine_signals),
         detail_fields=tuple((name, note) for name, _, note in engine_signals)))
 
+    evidence: tuple[tuple[str, str], ...]
     if root_ids:
-        root = root_rows.get(root_ids[0], {})
-        age = root.get("transaction_age_seconds")
-        victim_resources = [str(request["wait_resource"]) for victim in victims_by_root[root_ids[0]]
-                            if (request := request_for(victim)) and request.get("wait_resource")]
-        evidence = (("被阻塞会话", str(blocked_counts.get(root_ids[0], 0))),
-                    ("根会话事务时长", _duration_seconds(age) if _wb_number(age) is not None else "未采集"),
-                    ("锁等待资源", victim_resources[0] if victim_resources else
-                     "未采集" if engine == "sqlserver" else "不支持"))
+        evidence = (("根阻塞会话" if complete else "根阻塞候选", "、".join(root_ids)),)
+        if engine == "sqlserver":
+            evidence += tuple((f"会话 {sid} · 事务", transaction_text(sid)) for sid in root_ids)
     else:
         longest = max((value for row in requests if (value := _wb_elapsed_ms(row)) is not None), default=None)
-        waiting = sum(1 for row in requests if _wb_wait(engine, row) != "—")
-        evidence = (("活动请求", str(len(requests))),
+        waiting = sum(1 for row in requests if
+                      (engine != "oracle" or row.get("state") == "WAITING")
+                      and (engine != "mysql" or row.get("wait_matches_statement") == 1)
+                      and _wb_wait(engine, row) != "—")
+        evidence = (("活动请求", str(len(requests)) if requests_complete or engine == "sqlserver" else
+                     f"已观察 {len(requests)}（部分证据）" if requests else "未知"),
                     ("最长运行", _duration_ms(longest) if longest is not None else "未采集"),
-                    ("等待中请求", str(waiting)))
+                    ("等待中请求", str(waiting) if wait_complete or engine == "sqlserver" else
+                     f"已观察 {waiting}（部分证据）" if waiting else "未知"))
     sections.append(ReportSection("wb-primary-evidence", "关键证据", fields=evidence))
 
-    candidates = [item for item in details.get("priority_candidates", []) if isinstance(item, dict)][:3]
+    candidates = [item for item in details.get("priority_candidates", []) if isinstance(item, dict)]
+    candidate_ids = {str(item.get("session_id")) for item in candidates}
+    if not candidate_ids:
+        candidates = [{"session_id": sid, "category": "阻塞关系", "blocked_session_count": blocked_counts[sid]}
+                      for sid in [*root_ids, *(sid for sid in influential if sid not in root_ids)]
+                      if blocked_counts.get(sid, 0) > 0]
     top_rows: list[tuple[str, ...]] = []
-    for rank, item in enumerate(candidates, 1):
+    mysql_preferred: list[str] = []
+    if engine == "mysql" and mysql_evidence.get("status") == "TRUNCATED":
+        _relations, mysql_preferred = _mysql_truncated_overview(details)
+        priority = {str(item.get("session_id")): item for item in candidates}
+        candidates = [priority.get(sid, {"session_id": sid}) for sid in mysql_preferred] + [
+            item for item in candidates if str(item.get("session_id")) not in mysql_preferred]
+    for rank, item in enumerate(candidates[:3], 1):
         sid = str(item.get("session_id"))
         blocked = item.get("blocked_session_count")
         runtime = _wb_number(item.get("running_seconds"))
@@ -2069,11 +3167,23 @@ def _slow_workbench_sections(report: DiagnosticReport, details: dict[str, Any],
                          f"已运行 {_duration_seconds(runtime)}" if runtime is not None else "—"))
         # Enrich triage-selected candidates without adding or reordering sessions.
         if sid in children:
-            top_rows[-1] = (str(rank), sid, "根阻塞" if sid in root_ids else "中间阻塞",
-                            f"直接阻塞 {len(set(children[sid]))} · 下游影响 {blocked_counts[sid]} 个会话"
-                            + ("（归因未知）" if graph.get("anomalies") else ""))
-    sections.append(ReportSection("wb-top-impact", "业务影响 TOP 3", tables=(ReportTable(
+            shared_row = impact.get(sid, {})
+            direct = shared_row.get("direct", 0 if "shared_blocking_graph" in details else len(set(children[sid])))
+            partial = details.get("shared_blocking_graph", {}).get("completeness") == "PARTIAL"
+            scope = ("（根候选 · 仅已观察）" if partial and sid in root_ids else
+                     "（仅已观察）" if partial else "（归因未知）" if graph.get("anomalies") else "")
+            role = shared_root_role(details, sid) or ("根阻塞" if sid in root_ids else "中间阻塞")
+            if sid in mysql_preferred:
+                role, scope = "根阻塞候选（事务已核验）", "（仅已观察）"
+            elif engine == "mysql" and not complete and sid in mysql_innodb_wait and not parents.get(sid):
+                role, scope = "自身锁等待 · 上游未知", "（仅已观察）"
+            top_rows[-1] = (str(rank), sid, role,
+                            f"直接阻塞 {direct} · 下游影响 {blocked_counts[sid]} 个会话{scope}")
+    sections.append(ReportSection("wb-top-impact", "优先排查会话", tables=(ReportTable(
         ("排序", "Session", "类型", "影响"), tuple(top_rows)),) if top_rows else ()))
+    if engine == "mysql" and mysql_evidence.get("status") == "TRUNCATED":
+        sections.append(ReportSection("wb-mysql-overview-scope", "阻塞采集范围",
+                                      summary="阻塞采集达到行数上限"))
     return sections
 
 
@@ -2098,6 +3208,8 @@ def _native_plan_guidance(engine: str, row: dict[str, Any], sid: str,
                 "缺少时由 DBA 评估，Toolkit 不授权。")
     if engine not in {"mysql", "postgresql"}:
         return "UNKNOWN：未支持的数据库类型。"
+    if skip_reason := plan_reference_skip_reason(row):
+        return skip_reason
     block = _sql_block(row, policy)
     if block is None or "已截断" in block.title:
         return "UNKNOWN：SQL 缺失或截断，不能生成完整计划命令。"
@@ -2118,7 +3230,7 @@ def _slow_plan_status_section(report: DiagnosticReport, details: dict[str, Any],
     engine = report.instance.db_type.value
     requests = _active_request_rows(report, details)
     visible = requests[:policy.max_related_sessions]
-    graph_value = details.get("blocking_graph")
+    graph_value = blocking_view(details)
     graph = graph_value if isinstance(graph_value, dict) else {}
     root_ids = {str(root) for root in graph.get("roots", []) or []}
     raw_children = graph.get("children")
@@ -2130,7 +3242,10 @@ def _slow_plan_status_section(report: DiagnosticReport, details: dict[str, Any],
                       if type(count := _first(row, "blocked_session_count", "blocked_count")) is int}
     for influence in _dict_rows(graph.get("influence")):
         blocked_counts[str(influence["session_id"])] = influence["downstream_blocked_count"]
-    top = _wb_impact_order(visible, root_ids, blocked_counts, parents)[:5]
+    if "shared_blocking_graph" in details:
+        blocked_counts = {sid: row["total"] for sid, row in shared_impact(details).items()}
+    top = _wb_impact_order(visible, root_ids, blocked_counts, parents,
+                           shared="shared_blocking_graph" in details)[:5]
     _, command, scope = _SLOW_PLAN_UNAVAILABLE.get(engine, ("", "", ""))
     plan_state = "未采集"
     rows: list[tuple[str, ...]] = []
@@ -2139,6 +3254,7 @@ def _slow_plan_status_section(report: DiagnosticReport, details: dict[str, Any],
         index = request_index + 1
         row = visible[request_index]
         sid = _session_id(row) or "未知"
+        guidance = _native_plan_guidance(engine, row, sid, policy)
         request_id = _first(row, "request_id", "request")
         if engine == "oracle":
             sql_id, child = row.get("sql_id"), row.get("child_number")
@@ -2157,16 +3273,15 @@ def _slow_plan_status_section(report: DiagnosticReport, details: dict[str, Any],
         else:
             sql_identity = str(_first(row, "query_id", "digest", "sql_id") or "执行身份未采集")
             plan_identity = "未采集"
-            access = "DBA 使用右侧原生命令人工获取估算计划"
+            access = ("未生成计划参考" if guidance == PLAN_REFERENCE_SKIP_REASON else
+                      "DBA 使用右侧原生命令人工获取估算计划")
         identity = f"{sid} / {_human(request_id)}" if request_id is not None else sid
         rows.append((str(rank), _wb_sql_excerpt(engine, row, policy), identity, sql_identity, plan_identity,
                      plan_state, plan_state,
                      f"{access}（{scope}）" if scope and access.startswith("dba ") else access,
-                     _native_plan_guidance(engine, row, sid, policy)))
+                     guidance))
         links.append((rank - 1, 1, f"#current-request-{index:03d}"))
-    summary = (f"按影响排序的前 {len(rows)} 条当前 SQL（共 {len(requests)} 条）。"
-               "主报告不获取或解析计划，不执行以下命令；DBA 原生客户端人工核验版本、权限、SQL 身份和脱敏占位符。"
-               "计划文件独立分析，不修改本报告。SQL Server 独立计划解析能力保留。")
+    summary = (f"显示 {len(rows)} / {len(requests)} 条请求。原生计划参考须先核对 SQL 身份与权限。")
     table = ReportTable(("排序", "SQL 摘要", "Session / Request", "SQL 标识", "计划标识", "计划状态",
                          "运行统计", "独立获取方式", "原生命令（仅文本，人工审核执行）"), tuple(rows), cell_links=tuple(links))
     return ReportSection("plan-status", "当前 SQL 执行计划", summary=summary if rows else
@@ -2464,6 +3579,11 @@ def _mysql_recent_statements_section(report: DiagnosticReport,
     failed_sample = next((sample for sample in samples if sample.get("success") is False), None)
     if not recent and not samples:
         return None
+    session_threads: dict[int, list[Any]] = {}
+    for session in _dict_rows(details.get("sessions")):
+        connection_id = session.get("processlist_id")
+        if type(connection_id) is int:
+            session_threads.setdefault(connection_id, []).append(session.get("thread_id"))
     fields: list[tuple[str, str]] = []
     blocks: list[ReportCodeBlock] = []
     elapsed = details.get("recent_statements_elapsed_ms")
@@ -2508,10 +3628,17 @@ def _mysql_recent_statements_section(report: DiagnosticReport,
             fields.append((f"连接 {session_id} 说明" if session_id is not None else "最近 SQL 说明",
                            str(target["reason"])))
         statements = target.get("statements", [])
-        if not isinstance(statements, list):
+        if not isinstance(statements, list) or not statements:
+            continue
+        thread_id = target.get("thread_id")
+        if (status != "AVAILABLE" or type(session_id) is not int or type(thread_id) is not int
+                or thread_id <= 0 or session_threads.get(session_id) != [thread_id]):
+            fields.append(("最近执行 SQL", "历史证据身份不匹配，未展示 SQL 正文。"))
             continue
         for statement in statements[:5]:
-            if not isinstance(statement, dict):
+            if (not isinstance(statement, dict) or statement.get("session_id") != session_id
+                    or statement.get("thread_id") != thread_id
+                    or type(statement.get("event_id")) is not int or statement["event_id"] <= 0):
                 continue
             event_id = statement.get("event_id", "不可用")
             fields.extend((("连接 ID", str(statement.get("session_id", session_id))),
@@ -2856,6 +3983,8 @@ def build_report_model(report: DiagnosticReport, incident: IncidentSummary,
                 ("Snapshot Consistency", str(details.get("snapshot_consistency", "BEST_EFFORT")))]
     if report.scenario == "slow":
         metadata_items.insert(2, ("Endpoint", f"{instance.host}:{instance.port}"))
+        if incident.blocking_evidence_completeness != "NOT_APPLICABLE":
+            metadata_items.append(("阻塞证据完整性", incident.blocking_evidence_completeness))
     if instance.db_type.value == "postgresql":
         raw_version_num = details.get("server_version_num")
         if raw_version_num is None:
@@ -2875,12 +4004,17 @@ def build_report_model(report: DiagnosticReport, incident: IncidentSummary,
                 native = next((key for key in native_keys if concurrency.get(key) == impact[canonical]), None)
                 if native is not None:
                     impact[native] = impact.pop(canonical)
-        if instance.db_type.value != "sqlserver" and _collector_complete(details, "transactions"):
+        if instance.db_type not in {DatabaseType.SQLSERVER, DatabaseType.POSTGRESQL} and _collector_complete(details, "transactions"):
             rows = details.get("transactions")
             if isinstance(rows, list):
                 impact["open_transactions"] = len(rows)
-        incident = replace(incident, impact=impact)
+        timing = dict(incident.timing)
+        if instance.db_type == DatabaseType.SQLSERVER:
+            if type(wait_ms := details.get("longest_blocked_lock_wait_ms")) is int:
+                timing["longest_lock_wait"] = f"{wait_ms:,} ms"
+        incident = replace(incident, impact=impact, timing=timing)
         sections = _slow_sections(report, incident, details, policy)
+        sections.extend(workbench_sections(report, details))
     elif report.scenario == "active-sql":
         sections = active_sql_sections(details.get("active_sql"))
     elif report.scenario == "top-sql":
@@ -2967,9 +4101,10 @@ def _map_section(section: ReportSection, *, max_chars: int, drop_sql: bool = Fal
         return tuple((label, value[:max_chars] + f" [{len(value) - max_chars} 字符已省略]"
                       if len(value) > max_chars else value) for label, value in fields)
     tables = tuple(ReportTable(table.headers, tuple(
-        tuple(value[:max_chars] + f" [{len(value) - max_chars} characters omitted]"
-              if len(value) > max_chars else value for value in row)
-        for row in table.rows), getattr(table, "cell_links", ()), table.row_states)
+        tuple(("" if drop_sql else value) if header in {"SQL 复制文本", "上一条 SQL 复制文本"} else
+              value[:max_chars] + f" [{len(value) - max_chars} characters omitted]"
+              if len(value) > max_chars else value for header, value in zip(table.headers, row, strict=True))
+        for row in table.rows), table.cell_links, table.row_states, table.row_ids)
         for table in section.tables)
     return replace(section, title=section.title[:max_chars], summary=section.summary[:max_chars],
                    severity=section.severity[:max_chars], fields=clip_fields(section.fields), tables=tables,
@@ -2997,7 +4132,10 @@ def _dropped_evidence(sections: tuple[ReportSection, ...], dropped_ids: set[str]
         match = re.search(r"共(\d+)条，显示(\d+)条，省略(\d+)条。", section.summary)
         total = int(match.group(1)) if match else displayed
         blocks = len(section.code_blocks)
-        details.append(f"{display_label(section.title)}：共 {total} 行，显示 0 行，省略 {total} 行，另省略 {blocks} 个文本块")
+        omitted = "、".join(part for part in (f"{total} 行" if total else "",
+                                              f"{blocks} 个文本块" if blocks else "") if part)
+        if omitted:
+            details.append(f"{display_label(section.title)}：省略 {omitted}")
     return "；".join(details) or "未省略完整报告区块。"
 
 
@@ -3008,12 +4146,15 @@ def render_bounded(model: ReportModel, render: Callable[[ReportModel], str],
     if len(page.encode("utf-8")) <= policy.soft_report_bytes:
         return page
     soft_drop = {"appendix", "nonblocked-long-running", "wait-analysis"}
-    sections = tuple(_map_section(section, max_chars=max(256, policy.max_sql_chars // 2), drop_sql=True)
+    sections = tuple(_map_section(section, max_chars=max(256, policy.max_sql_chars // 2),
+                                  drop_sql=not (model.scenario == "slow" and
+                                                (section.section_id.startswith("current-request-")
+                                                 or section.section_id == "wb-session-details")))
                      for section in model.sections if section.section_id not in soft_drop)
     notice = ReportSection("report-budget", "Report Evidence Limit",
-                           summary="报告内容已按人工报告大小上限收敛。"
+                           summary="报告已按显示上限精简。"
                                    + _dropped_evidence(model.sections, soft_drop)
-                                   + "结构化诊断数据请使用 --json 查看。")
+                                   + " 原始证据见同名 JSON。")
     compact = replace(model, sections=(sections[0], notice, *sections[1:]) if sections else (notice,))
     page = render(compact)
     if len(page.encode("utf-8")) <= policy.hard_report_bytes:
@@ -3029,9 +4170,11 @@ def render_bounded(model: ReportModel, render: Callable[[ReportModel], str],
     hard_notice = ReportSection("report-budget", "Report Evidence Limit",
                                 summary="报告达到大小上限，已收敛部分证据内容。"
                                         + _dropped_evidence(compact.sections, hard_dropped)
-                                        + "结构化诊断数据请使用 --json 查看。")
-    hard = replace(compact, sections=tuple(section for section in hard_sections
-                                           if section.section_id != "report-budget") + (hard_notice,))
+                                        + " 原始证据见同名 JSON。")
+    hard = replace(compact, scenario="bounded-slow" if model.scenario == "slow" else model.scenario,
+                   sections=tuple(replace(section, tables=tuple(replace(table, cell_links=())
+                                           for table in section.tables)) for section in hard_sections
+                                  if section.section_id != "report-budget") + (hard_notice,))
     page = render(hard)
     if len(page.encode("utf-8")) <= policy.hard_report_bytes:
         return page

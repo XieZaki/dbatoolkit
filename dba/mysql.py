@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import hashlib
+import importlib.metadata
 import math
 import re
 import socket
+import sys
 import time
 from collections.abc import Sequence
 from dataclasses import replace
@@ -186,6 +188,41 @@ def load_driver() -> Driver:
     return cast(Driver, load_database_driver(DatabaseType.MYSQL, "pymysql"))
 
 
+def _pymysql_stream_types(connection: Connection) -> tuple[type[Any], type[Any]] | None:
+    connections = sys.modules.get("pymysql.connections")
+    cursors = sys.modules.get("pymysql.cursors")
+    if connections is None or cursors is None or type(connection) is not connections.Connection:
+        return None
+    try:
+        if importlib.metadata.version("PyMySQL") == "1.1.3":
+            return cursors.SSCursor, connections.MySQLResult
+    except importlib.metadata.PackageNotFoundError:
+        pass
+    return None
+
+
+def _isolate_pymysql_result(connection: Any, cursor: Any, result_type: type[Any]) -> bool:
+    """Detach a verified, abandoned PyMySQL 1.1.3 stream without reading it."""
+    if cursor.connection is not connection:
+        return False
+    result = cursor._result
+    if result is None:
+        # Execute can fail before the new single result is assigned.
+        return not getattr(connection._result, "unbuffered_active", False)
+    if type(result) is not result_type or connection._result is not result:
+        return False
+    if not result.unbuffered_active:
+        return not result.has_next
+    if result.connection is not connection:
+        return False
+    result.unbuffered_active = False
+    result.connection = None
+    cursor.connection = None
+    cursor._result = None
+    connection._result = None
+    return True
+
+
 def _driver_error(
     exc: Exception,
     phase: str,
@@ -337,9 +374,6 @@ class MySQLAdapter(Adapter):
             scripts = [self.registry.get(name, DatabaseType.MYSQL) for name in self.REQUIRED]
             for script in scripts:
                 self.registry.authorize(script, DatabaseType.MYSQL)
-            # read_timeout is a connection-wide socket bound, not a server-side cancel.
-            self._read_timeout = min(self.settings.effective_sql_timeout(script.metadata.timeout_seconds)
-                                     for script in scripts)
             phase = "Connection"
             driver = self._driver or load_driver()
             try:
@@ -353,7 +387,8 @@ class MySQLAdapter(Adapter):
                 host=self.instance.host, port=self.instance.port,
                 database=self.instance.database, user=credential.username,
                 password=credential.password, connect_timeout=self.settings.connect_timeout,
-                read_timeout=self._read_timeout, write_timeout=self.settings.connect_timeout,
+                read_timeout=min(self.settings.connect_timeout, self._read_timeout),
+                write_timeout=self.settings.connect_timeout,
                 charset=self.settings.charset, autocommit=True, local_infile=False,
                 ssl_disabled=not self.settings.ssl_enabled,
                 ssl_ca=self.settings.ssl_ca if self.settings.ssl_enabled else None,
@@ -578,6 +613,8 @@ class MySQLAdapter(Adapter):
         statement_started = False
         server_limit_ms: int | None = None
         timeout_audit: dict[str, Any] = {}
+        real_stream_types: tuple[type[Any], type[Any]] | None = None
+        stream_connection: Connection | None = None
         try:
             self.registry.authorize(script, DatabaseType.MYSQL)
             authorized = True
@@ -600,10 +637,19 @@ class MySQLAdapter(Adapter):
                 raise ToolkitError("RegistryRejected", "This reviewed query requires validated bound parameters.")
             if self._connection is None:
                 raise ToolkitError("NotConnected", "Connection is closed.")
-            effective_timeout = min(
-                self.settings.effective_sql_timeout(script.metadata.timeout_seconds),
-                self._read_timeout,
-            )
+            streaming = script_name in self.STREAMING_SCRIPTS
+            if streaming:
+                real_stream_types = _pymysql_stream_types(self._connection)
+                connections = sys.modules.get("pymysql.connections")
+                is_pymysql = connections is not None and isinstance(self._connection, connections.Connection)
+                if (self._driver is None or is_pymysql) and (
+                    real_stream_types is None or self._streaming_cursor is not real_stream_types[0]
+                ):
+                    raise ToolkitError(
+                        "StreamingDriverUnsupported",
+                        "This reviewed query requires the verified PyMySQL 1.1.3 streaming driver.",
+                    )
+            effective_timeout = self.settings.effective_sql_timeout(script.metadata.timeout_seconds)
             deadline = SqlDeadline.start(effective_timeout)
             if self._deadline_socket is not None:
                 self._deadline_socket.set_deadline(deadline, "Execute")
@@ -649,9 +695,15 @@ class MySQLAdapter(Adapter):
                 self._deadline_socket.set_deadline(deadline, execution_phase)
             if server_limit_ms is not None:
                 timeout_audit["execution_phase"] = execution_phase
-            streaming = script.metadata.name in self.STREAMING_SCRIPTS
             if streaming and self._streaming_cursor is not None:
                 cursor = self._connection.cursor(self._streaming_cursor)
+                if real_stream_types is not None:
+                    if (type(cursor) is not real_stream_types[0]
+                            or getattr(cursor, "connection", None) is not self._connection
+                            or getattr(cursor, "_result", None) is not None):
+                        cursor = None
+                        raise ToolkitError("StreamingCursorMismatch", "Streaming cursor ownership could not be verified.")
+                    stream_connection = self._connection
             else:
                 cursor = self._connection.cursor()
             if server_limit_ms is not None:
@@ -745,6 +797,11 @@ class MySQLAdapter(Adapter):
             connection_close_ok: bool | None = None
             connection_close_attempted = False
             if streaming_cursor and (error is not None or truncated):
+                if stream_connection is not None and real_stream_types is not None:
+                    if not _isolate_pymysql_result(stream_connection, cursor, real_stream_types[1]):
+                        # A mismatched cursor is never asked to drain an unknown result.
+                        cursor = None
+                        error = error or ToolkitError("CleanupFailed", "Streaming result ownership could not be verified.")
                 connection_close_attempted = True
                 connection_close_ok = self._close()
                 connection_closed_before_cursor = connection_close_ok
@@ -789,6 +846,7 @@ class MySQLAdapter(Adapter):
             if authorized:
                 details.update({"sql_sha256": hashlib.sha256(script.text.encode()).hexdigest(),
                                 "timeout_seconds": deadline.timeout_seconds if deadline else self._read_timeout,
+                                "script_timeout_seconds": script.metadata.timeout_seconds,
                                 "effective_timeout_seconds": self.settings.effective_sql_timeout(
                                     script.metadata.timeout_seconds) if deadline is None else
                                     deadline.timeout_seconds,

@@ -13,6 +13,7 @@ from dba.slow_profiles import normalize_slow_result, profile_for_adapter, script
 
 class OracleCollector(Collector):
     script_name = ""
+    registry_fallback = ""
 
     def __init__(self, adapter: OracleAdapter) -> None:
         self.adapter = adapter
@@ -20,7 +21,7 @@ class OracleCollector(Collector):
     def collect(self, instance: DatabaseInstance) -> CollectorResult:
         if instance != self.adapter.instance or instance.db_type != DatabaseType.ORACLE:
             raise ToolkitError("InstanceMismatch", "Collector and adapter must refer to the same instance.")
-        name = script_for_slow(self.adapter, self.script_name, self.script_name)
+        name = script_for_slow(self.adapter, self.script_name, self.registry_fallback or self.script_name)
         script = self.adapter.registry.get(name, DatabaseType.ORACLE)
         result = self.adapter.execute_readonly(script)
         profile = profile_for_adapter(self.adapter)
@@ -49,9 +50,18 @@ class TransactionsCollector(OracleCollector):
 
 class BlockingCollector(OracleCollector):
     script_name = "blocking"
+    registry_fallback = "blocking_basic"
 
     def collect(self, instance: DatabaseInstance) -> CollectorResult:
         return replace(super().collect(instance), collector_name="blocking")
+
+
+class BlockingLocksCollector(OracleCollector):
+    script_name = "blocking_locks"
+    registry_fallback = "blocking"
+
+    def collect(self, instance: DatabaseInstance) -> CollectorResult:
+        return replace(super().collect(instance), collector_name=self.script_name)
 
 
 class PreviousSQLCollector(OracleCollector):

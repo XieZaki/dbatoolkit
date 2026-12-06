@@ -5,6 +5,15 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
 
+from dba.blocking import (
+    NativeEdge,
+    analyze_edges,
+    asset_samples,
+    project_topology,
+    reachable,
+    shared_graph,
+    shared_root_eligible,
+)
 from dba.collectors import CollectorResult
 from dba.core import DatabaseInstance, DiagnosticReport, Finding, ReferenceCommand, Severity
 from dba.errors import ToolkitError
@@ -14,6 +23,7 @@ from dba.oracle_collectors import (
     ActiveRequestsCollector,
     ActiveSessionsCollector,
     BlockingCollector,
+    BlockingLocksCollector,
     PreviousSQLCollector,
     TransactionsCollector,
 )
@@ -88,7 +98,8 @@ def _hide_addresses(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 def _matches_session_transaction(session: dict[str, Any], tx: dict[str, Any]) -> bool:
     """Confirm the V$SESSION/V$TRANSACTION row join still identifies this session."""
-    return (session.get("serial_number") == tx.get("serial_number")
+    return (_positive(session.get("serial_number")) is not None
+            and _session_identity(session) == _session_identity(tx)
             and _is_present(session.get("logon_time"))
             and session.get("logon_time") == tx.get("logon_time")
             and _address(session.get("saddr")) is not None
@@ -98,11 +109,99 @@ def _matches_session_transaction(session: dict[str, Any], tx: dict[str, Any]) ->
             and _address(tx.get("taddr")) == _address(tx.get("transaction_addr")))
 
 
+def _verified_oracle_transactions(
+    session_map: dict[str | None, dict[str, Any]],
+    transaction_candidates: dict[str, list[dict[str, Any]]],
+    unbound_keys: set[str],
+) -> dict[str, dict[str, Any]]:
+    """Publish only transactions whose full session identity matches one row.
+
+    An unbound blocker keeps the native INST_ID and SID, so a same-SID sample
+    must not become that session's verified transaction.
+    """
+    verified: dict[str, dict[str, Any]] = {}
+    for key, session in session_map.items():
+        if key is None or key in unbound_keys:
+            continue
+        if any(session.get(field) in (None, "") for field in
+               ("inst_id", "sid", "serial_number", "logon_time")):
+            continue
+        matches = [row for row in transaction_candidates.get(key, [])
+                   if _matches_session_transaction(session, row) and _oracle_xid(row)]
+        if len(matches) != 1:
+            continue
+        transaction = matches[0]
+        verified[key] = {
+            "transaction_id": _oracle_xid(transaction),
+            "transaction_age_seconds": transaction.get("transaction_age_seconds"),
+            "transaction_start_time": transaction.get("transaction_start_time"),
+            "transaction_identity_verified": True,
+        }
+    return verified
+
+
 def _oracle_xid(tx: dict[str, Any]) -> str | None:
     values = (tx.get("xidusn"), tx.get("xidslot"), tx.get("xidsqn"))
     if all(type(value) is int and value >= 0 for value in values):
         return ":".join(str(value) for value in values)
     return None
+
+
+def _session_identity(row: dict[str, Any]) -> tuple[Any, ...]:
+    return tuple(row.get(field) for field in ("inst_id", "sid", "serial_number", "logon_time"))
+
+
+def _matched_sql(session: dict[str, Any], samples: list[dict[str, Any]],
+                 *, previous: bool = False) -> dict[str, Any]:
+    identity = _session_identity(session)
+    if any(value is None or value == "" for value in identity):
+        return {}
+    sql_field = "prev_sql_id" if previous else "sql_id"
+    child_field = "prev_child_number" if previous else "child_number"
+    session_child = session.get("prev_child_number" if previous else "sql_child_number")
+    if not session.get(sql_field) or type(session_child) is not int or session_child < 0:
+        return {}
+    matches = [row for row in samples if _session_identity(row) == identity
+               and row.get(sql_field) == session.get(sql_field)
+               and row.get(child_field) == session_child]
+    return matches[0] if len(matches) == 1 else {}
+
+
+def _edge_identity(edge: dict[str, Any]) -> tuple[Any, ...]:
+    return tuple(edge.get(key) for key in (
+        "inst_id", "blocked_sid", "blocked_serial_number", "blocked_logon_time",
+        "blocker_sid", "blocker_serial_number", "blocker_logon_time", "wait_sequence"))
+
+
+def _current_wait_us(row: dict[str, Any]) -> int | None:
+    value = row.get("current_wait_us")
+    return value if row.get("state") == "WAITING" and type(value) is int and value >= 0 else None
+
+
+_ENQUEUE_CONFLICTS = {
+    2: {6}, 3: {4, 5, 6}, 4: {3, 5, 6}, 5: {3, 4, 5, 6}, 6: {2, 3, 4, 5, 6},
+}
+
+
+def _lock_resources(edges: list[dict[str, Any]], native: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    observed = {_edge_identity(edge) for edge in edges if edge.get("state") == "WAITING"
+                and edge.get("inst_id") == edge.get("blocker_inst_id")}
+    resources: list[dict[str, Any]] = []
+    seen: set[tuple[Any, ...]] = set()
+    for row in native:
+        identity = _edge_identity(row)
+        requested = row.get("request_mode")
+        resource = identity + tuple(row.get(key) for key in (
+            "con_id", "lock_type", "lock_id1", "lock_id2", "held_mode", "request_mode"))
+        if (None in resource or identity not in observed or resource in seen
+                or type(requested) is not int
+                or row.get("held_mode") not in _ENQUEUE_CONFLICTS.get(requested, set())):
+            continue
+        seen.add(resource)
+        resources.append({**row, "object_resolution": "RESOLVED" if row.get("object_name")
+                          else "NOT_VISIBLE_OR_UNRESOLVED" if row.get("object_id") is not None
+                          else "NO_RELIABLE_TABLE_ID"})
+    return resources
 
 
 def _exact_oracle_sleep(sql: Any, event: Any, truncated: Any) -> bool:
@@ -115,55 +214,33 @@ def _exact_oracle_sleep(sql: Any, event: Any, truncated: Any) -> bool:
 def blocking_graph(rows: list[dict[str, Any]], sessions: list[dict[str, Any]]) -> dict[str, Any]:
     known = {_key(s.get("inst_id"), s.get("sid")) for s in sessions}
     known.discard(None)
-    parents: dict[str, str] = {}
-    children: dict[str, set[str]] = {}
+    pairs: list[tuple[str, str]] = []
     anomalies: list[str] = []
     for row in rows:
         blocked = _key(row.get("inst_id"), row.get("blocked_sid"))
         blocker = _key(row.get("blocker_inst_id"), row.get("blocker_sid"))
         if blocked is None or blocker is None or blocked == blocker:
             anomalies.append("invalid or self-referential blocking edge")
-            continue
-        if blocked in parents and parents[blocked] != blocker:
-            anomalies.append(f"multiple blockers reported for {blocked}")
-            continue
-        parents[blocked] = blocker
-        children.setdefault(blocker, set()).add(blocked)
-    roots = sorted(set(children) - set(parents))
-    unresolved = sorted(node for node in set(parents) | set(children) if node not in known)
-    cycles: list[list[str]] = []
-    visited: set[str] = set()
-    for node in parents:
-        path: list[str] = []
-        index: dict[str, int] = {}
-        current = node
-        while current in parents and current not in visited:
-            if current in index:
-                cycles.append(path[index[current]:])
-                break
-            index[current] = len(path)
-            path.append(current)
-            current = parents[current]
-        visited.update(path)
-    if cycles:
+        else:
+            pairs.append((blocker, blocked))
+    graph = analyze_edges(pairs)
+    unresolved = sorted((graph.parents.keys() | graph.children.keys()) - known | set(graph.unresolved))
+    if graph.cycles:
         anomalies.append("blocking cycle detected")
     if unresolved:
-        anomalies.append("missing session in sampled instance or remote RAC instance")
-    return {"parents": parents, "children": {k: sorted(v) for k, v in children.items()},
-            "roots": roots, "unresolved": unresolved, "cycles": cycles,
-            "anomalies": anomalies}
+        anomalies.append("missing session, remote RAC instance or unresolved root attribution")
+    if any(len(owners) > 1 for owners in graph.parents.values()):
+        anomalies.append("multiple blockers observed; a unique Oracle root requires recheck")
+    first_parent: dict[str, str] = {}
+    for parent, child in pairs:
+        first_parent.setdefault(child, parent)
+    return {"parents": first_parent, "direct_parents": graph.parents,
+            "children": graph.children, "roots": graph.roots, "unresolved": unresolved,
+            "cycles": graph.cycles, "anomalies": anomalies}
 
 
 def _descendants(root: str, children: dict[str, list[str]]) -> list[str]:
-    seen: set[str] = set()
-    pending = list(children.get(root, ()))
-    while pending:
-        node = pending.pop()
-        if node == root or node in seen:
-            continue
-        seen.add(node)
-        pending.extend(children.get(node, ()))
-    return sorted(seen)
+    return sorted(reachable(root, children))
 
 
 def build_slow_report(instance: DatabaseInstance, results: tuple[CollectorResult, ...],
@@ -174,6 +251,7 @@ def build_slow_report(instance: DatabaseInstance, results: tuple[CollectorResult
                       required_collectors: tuple[str, ...] =
                       ("active_sessions", "active_requests", "transactions", "blocking"),
                       optional_collectors: tuple[str, ...] = ()) -> OracleSlowReport:
+    results = asset_samples(instance, results)
     by_name = {result.collector_name: result for result in results}
 
     def rows(name: str) -> list[dict[str, Any]]:
@@ -189,6 +267,7 @@ def build_slow_report(instance: DatabaseInstance, results: tuple[CollectorResult
                      else "IDENTITY_INCOMPLETE"} for row in transactions]
     edges = rows("blocking")
     previous = rows("previous_sql")
+    native_locks = rows("blocking_locks")
     session_counts: dict[str, int] = {}
     transaction_counts: dict[str, int] = {}
     for row in sessions:
@@ -212,23 +291,61 @@ def build_slow_report(instance: DatabaseInstance, results: tuple[CollectorResult
     request_map = {_key(row.get("inst_id"), row.get("sid")): row for row in requests}
     graph = blocking_graph(edges, sessions)
     edge_identity_conflicts: list[str] = []
+    edge_statuses: list[str] = []
+    changed_sessions: set[str] = set()
     for edge in edges:
         blocked_key = _key(edge.get("inst_id"), edge.get("blocked_sid"))
         blocker_key = _key(edge.get("blocker_inst_id"), edge.get("blocker_sid"))
         blocked_session = session_map.get(blocked_key or "")
         blocker_session = session_map.get(blocker_key or "")
-        if (blocked_session is not None and edge.get("blocked_serial_number") is not None
-                and blocked_session.get("serial_number") != edge.get("blocked_serial_number")):
-            edge_identity_conflicts.append(f"blocked session identity changed: {blocked_key}")
-        if (blocker_session is not None and edge.get("blocker_serial_number") is not None
-                and blocker_session.get("serial_number") != edge.get("blocker_serial_number")):
-            edge_identity_conflicts.append(f"blocker session identity changed: {blocker_key}")
+        conflict = False
+        incomplete_identity = False
+        for key, prefix, session in ((blocked_key, "blocked", blocked_session),
+                                     (blocker_key, "blocker", blocker_session)):
+            for identity_field in ("serial_number", "logon_time"):
+                native = edge.get(f"{prefix}_{identity_field}")
+                observed = (session or {}).get(identity_field)
+                if native in (None, "") or observed in (None, ""):
+                    incomplete_identity = True
+                elif native != observed:
+                    conflict = True
+                    edge_identity_conflicts.append(f"{prefix} session {identity_field} changed: {key}")
+                    if key is not None:
+                        changed_sessions.add(key)
+        edge_statuses.append("IDENTITY_CONFLICT" if conflict else
+                             "IDENTITY_INCOMPLETE" if incomplete_identity else "OBSERVED")
+    incomplete_blocker_keys = {
+        key for edge, status in zip(edges, edge_statuses, strict=True)
+        if status == "IDENTITY_INCOMPLETE"
+        and (key := _key(edge.get("blocker_inst_id"), edge.get("blocker_sid"))) is not None
+        and any(edge.get(f"blocker_{field}") in (None, "") for field in ("serial_number", "logon_time"))
+    }
     if edge_identity_conflicts:
         graph["anomalies"].extend(edge_identity_conflicts)
         graph["identity_conflicts"] = edge_identity_conflicts
+    trusted_edges = [edge for edge, status in zip(edges, edge_statuses, strict=True) if status == "OBSERVED"
+                     and _key(edge.get("inst_id"), edge.get("blocked_sid")) not in changed_sessions
+                     and _key(edge.get("blocker_inst_id"), edge.get("blocker_sid")) not in changed_sessions]
+    lock_resources = _lock_resources(trusted_edges, native_locks)
+    wait_by_edge = {(_key(edge.get("inst_id"), edge.get("blocked_sid")),
+                     _key(edge.get("blocker_inst_id"), edge.get("blocker_sid"))): _current_wait_us(edge)
+                    for edge in trusted_edges if str(edge.get("event") or "").startswith("enq:")}
+    lock_sample = by_name.get("blocking_locks")
+    matched_edges = {_edge_identity(row) for row in lock_resources}
+    lock_reason = ("optional lock query failed" if lock_sample and not lock_sample.success else
+                   "optional lock sample truncated" if lock_sample and lock_sample.truncated else
+                   "optional lock query not executed" if lock_sample is None and edges else
+                   "some observed edges have no matching native lock pair"
+                   if any(_edge_identity(edge) not in matched_edges for edge in edges) else None)
     quality = [f"{r.collector_name}: {'failed' if not r.success else 'truncated' if r.truncated else 'ok'}"
                for r in results]
-    incomplete, visibility = collection_completeness(results, required_collectors, optional_collectors)
+    expected_optional = tuple(name for name in optional_collectors if name != "blocking_locks" or edges)
+    incomplete, visibility = collection_completeness(results, required_collectors, expected_optional)
+    graph_sample = by_name.get("blocking")
+    graph["native_edges_complete"] = bool(graph_sample and graph_sample.success and not graph_sample.truncated
+                                           and not graph["anomalies"] and not (rac_enabled and not rac_global_snapshot))
+    if lock_reason and edges:
+        visibility = "PARTIAL"
     command_evidence_complete = all(
         name in by_name and by_name[name].success and not by_name[name].truncated
         for name in ("active_sessions", "active_requests", "transactions", "blocking")
@@ -244,7 +361,25 @@ def build_slow_report(instance: DatabaseInstance, results: tuple[CollectorResult
         quality.append("RAC global snapshot unavailable; remote blockers may be missing")
     if not lock_evidence:
         quality.append("V$LOCK/V$LOCKED_OBJECT evidence unavailable; blocking uses V$SESSION only")
-    blocked = set(graph["parents"])
+    shared = shared_graph(
+        instance, results,
+        ((key, row) for row in sessions if (key := _key(row.get("inst_id"), row.get("sid"))) is not None),
+        [*(NativeEdge(_key(edge.get("blocker_inst_id"), edge.get("blocker_sid")),
+                      _key(edge.get("inst_id"), edge.get("blocked_sid")), "V$SESSION", edge, status,
+                      retain_unverified=True)
+           for edge, status in zip(edges, edge_statuses, strict=True)),
+         *(NativeEdge(_key(lock.get("inst_id"), lock.get("blocker_sid")),
+                      _key(lock.get("inst_id"), lock.get("blocked_sid")), "V$LOCK", lock, collector="blocking_locks")
+           for lock in lock_resources)],
+        conflicted=changed_sessions, limited=not graph["native_edges_complete"], limits=graph["anomalies"],
+        supplementary_evidence={"oracle_native_locks": native_locks}, supplementary_collector="blocking_locks",
+    )
+    project_topology(graph, shared, oracle=True)
+    verified_children: dict[str, list[str]] = {}
+    for observation in shared["edges"]:
+        if observation["status"] in {"OBSERVED", "CYCLE"}:
+            verified_children.setdefault(observation["blocker"], []).append(observation["blocked"])
+    blocked = {child for children in verified_children.values() for child in children}
     waiting = [row for row in sessions if row.get("status") == "ACTIVE"
                and ((row.get("state") == "WAITING" and row.get("wait_class") != "Idle")
                     or _key(row.get("inst_id"), row.get("sid")) in blocked)]
@@ -254,10 +389,10 @@ def build_slow_report(instance: DatabaseInstance, results: tuple[CollectorResult
         if candidate.get("status") != "INACTIVE" or key not in transaction_map:
             continue
         tx = transaction_map[key]
-        if not _matches_session_transaction(candidate, tx):
+        if not _matches_session_transaction(candidate, tx) or _oracle_xid(tx) is None:
             continue
         affected = _descendants(key, graph["children"]) if key else []
-        prior = previous_map.get(key, {})
+        prior = _matched_sql(candidate, previous, previous=True)
         idle.append({**candidate, **tx, "previous_sql_text": prior.get("previous_sql_text"),
                      "previous_sql_reason": None if prior.get("previous_sql_text")
                      else "unavailable: cursor aged out, capability missing or query failed",
@@ -271,22 +406,34 @@ def build_slow_report(instance: DatabaseInstance, results: tuple[CollectorResult
     findings: list[Finding] = []
     if blocked:
         findings.append(Finding("BLOCKING", Severity.CRITICAL,
-                                {"blocked_count": len(blocked), "edges": graph["children"]},
+                                {"blocked_count": len(blocked), "edges": verified_children},
                                 "核对会话身份、锁等待和事务；顺序采样可能变化。"))
     if graph["anomalies"]:
         findings.append(Finding("BLOCKING_GRAPH_ANOMALY", Severity.WARNING,
                                 {"anomalies": graph["anomalies"]}, "重新采样并检查 RAC 可见性。"))
     roots: list[dict[str, Any]] = []
+    impact_by_node = {row["node"]: row for row in shared["impact"]}
     for root_key in graph["roots"]:
-        session: dict[str, Any] | None = session_map.get(root_key)
-        candidates = transaction_candidates.get(root_key, [])
-        tx_candidate = transaction_map.get(root_key, candidates[0] if len(candidates) == 1 else {})
+        impact = impact_by_node[str(root_key)]
+        native_identity_unbound = root_key in incomplete_blocker_keys
+        observed_session = session_map.get(root_key) if root_key not in changed_sessions else None
+        # Keep the native INST_ID/SID. Do not copy SERIAL#, LOGON_TIME or user from another sample.
+        if native_identity_unbound:
+            native_inst, _, native_sid = root_key.partition(":")
+            session = {"inst_id": int(native_inst), "sid": int(native_sid)} if (
+                native_inst.isdigit() and native_sid.isdigit()) else None
+        else:
+            session = observed_session
+        candidates = [] if native_identity_unbound else transaction_candidates.get(root_key, [])
+        tx_candidate = {} if native_identity_unbound else transaction_map.get(
+            root_key, candidates[0] if len(candidates) == 1 else {})
         tx_associated = (transaction_sample_complete and session is not None and len(candidates) == 1
                          and _matches_session_transaction(session, tx_candidate)
                          and _oracle_xid(tx_candidate) is not None)
         tx = tx_candidate if tx_associated else {}
-        current = request_map.get(root_key, {})
-        prior = previous_map.get(root_key, {})
+        has_current_sql = bool(session and session.get("status") == "ACTIVE" and session.get("sql_id"))
+        current = _matched_sql(session, requests) if session and has_current_sql else {}
+        prior = _matched_sql(session, previous, previous=True) if session and not has_current_sql else {}
         affected = _descendants(root_key, graph["children"])
         root = {"session_key": root_key, "inst_id": session.get("inst_id") if session else None,
                 "sid": session.get("sid") if session else None,
@@ -297,6 +444,9 @@ def build_slow_report(instance: DatabaseInstance, results: tuple[CollectorResult
                 "osuser": session.get("osuser") if session else None,
                 "program": session.get("program") if session else None,
                 "module": session.get("module") if session else None,
+                "action": session.get("action") if session else None,
+                "client_port": session.get("client_port") if session else None,
+                "client_process": session.get("client_process") if session else None,
                 "client_identifier": session.get("client_identifier") if session else None,
                 "service_name": session.get("service_name") if session else None,
                 "logon_time": session.get("logon_time") if session else None,
@@ -305,23 +455,27 @@ def build_slow_report(instance: DatabaseInstance, results: tuple[CollectorResult
                 "sql_id": session.get("sql_id") if session else None,
                 "current_sql_id": current.get("sql_id") or (session.get("sql_id") if session else None),
                 "current_sql": current.get("sql_text"),
+                "current_sql_truncated": current.get("sql_text_truncated"),
+                "previous_sql_truncated": prior.get("previous_sql_truncated"),
                 "current_sql_reason": None if current.get("sql_text") else
-                "SQL text not obtained; session may be inactive, cursor unavailable or permission-limited",
+                "SQL text not obtained; session inactive, identity unverified or cursor unavailable",
                 "prev_sql_id": prior.get("prev_sql_id") or (session.get("prev_sql_id") if session else None),
                 "previous_sql": prior.get("previous_sql_text"),
                 "previous_sql_reason": None if prior.get("previous_sql_text")
+                else "previous SQL not used because a current SQL_ID was observed" if has_current_sql
                 else ("previous_sql collector failed: " + str(by_name["previous_sql"].error_type)
                       if by_name.get("previous_sql") and not by_name["previous_sql"].success else
                       "SQL text not obtained; cursor unavailable or permission-limited, cause unconfirmed"),
                 "previous_sql_cause_note": "说明：上一条 SQL 不等于一定是持锁 SQL。",
-                "event": session.get("event") if session else None,
+                "event": session.get("event") if session and session.get("state") == "WAITING" else None,
+                "state": session.get("state") if session else None,
                 "wait_class": session.get("wait_class") if session else None,
                 "transaction_observed": (bool(candidates) if by_name.get("transactions")
                                           and by_name["transactions"].success
                                           and (candidates or not by_name["transactions"].truncated)
                                           else None),
                 "transaction_identity_verified": bool(tx_associated) if candidates else None,
-                "transaction_age_seconds": tx_candidate.get("transaction_age_seconds") if candidates else None,
+                "transaction_age_seconds": tx.get("transaction_age_seconds"),
                 "transaction_start_time": tx_candidate.get("transaction_start_time") if candidates else None,
                 "transaction_start_time_source": "V$TRANSACTION.START_DATE" if candidates else None,
                 "transaction_id": _oracle_xid(tx_candidate) if candidates else None,
@@ -332,9 +486,10 @@ def build_slow_report(instance: DatabaseInstance, results: tuple[CollectorResult
                 if candidates else None,
                 "used_ublk": tx_candidate.get("used_ublk") if candidates else None,
                 "used_urec": tx_candidate.get("used_urec") if candidates else None,
-                "blocked_count": len(affected), "blocked_sessions": affected,
-                "direct_blocked_count": len(graph["children"].get(root_key, [])),
-                "indirect_blocked_count": max(0, len(affected) - len(graph["children"].get(root_key, []))),
+                "blocked_count": impact["total"], "blocked_sessions": affected,
+                "root_status": impact["root_status"],
+                "direct_blocked_count": impact["direct"],
+                "indirect_blocked_count": impact["indirect"],
                 "client_ip": None, "client_ip_reason": "not available from V$SESSION",
                 "session_available": session is not None}
         roots.append(root)
@@ -377,7 +532,8 @@ def build_slow_report(instance: DatabaseInstance, results: tuple[CollectorResult
         safe = (all(identity_checks.values()) and tx_verified and not identity_conflict
                 and session_counts.get(root_key) == 1 and transaction_counts.get(root_key) == 1
                 and not graph["anomalies"] and root_key not in graph["unresolved"]
-                and instance_semantics_known and command_evidence_complete)
+                and instance_semantics_known and command_evidence_complete
+                and shared_root_eligible(shared, root_key))
         if not safe:
             failed_identity = [name for name, passed in identity_checks.items() if not passed]
             failed_transaction = [name for name, passed in tx_checks.items() if not passed]
@@ -394,6 +550,10 @@ def build_slow_report(instance: DatabaseInstance, results: tuple[CollectorResult
                 failures.append("阻塞图根会话未解析")
             if not command_evidence_complete:
                 failures.append("必需采集失败或被截断")
+            if native_identity_unbound:
+                failures.append("原生阻塞边缺少 SERIAL# 或 LOGON_TIME，未使用同 SID 的其他样本补齐")
+            if not shared_root_eligible(shared, root_key):
+                failures.append("共享阻塞图不是完整确认图")
             if not failures:
                 failures.append("会话或事务存在重复采样行")
             reason = "；".join(failures)
@@ -437,20 +597,27 @@ def build_slow_report(instance: DatabaseInstance, results: tuple[CollectorResult
         return value if type(value) is int else -1
 
     blocked_victims: list[dict[str, Any]] = []
-    for victim_key, direct_key in sorted(graph["parents"].items()):
-        victim_session = session_map.get(victim_key, {})
-        root_key = victim_key
-        seen: set[str] = set()
-        while root_key in graph["parents"] and root_key not in seen:
-            seen.add(root_key)
-            root_key = graph["parents"][root_key]
+    root_descendants = {root: reachable(root, graph["children"]) for root in graph["roots"]}
+    for victim_key, direct_keys in sorted(graph["direct_parents"].items()):
+        victim_session = session_map.get(victim_key, {}) if victim_key not in changed_sessions else {}
+        victim_request = _matched_sql(victim_session, requests)
+        root_candidates = [root for root, victims in root_descendants.items() if victim_key in victims]
+        waits = [wait for parent in direct_keys if (wait := wait_by_edge.get((victim_key, parent))) is not None]
         blocked_victims.append({
             "session_key": victim_key,
             "inst_id": victim_session.get("inst_id"), "sid": victim_session.get("sid"),
             "serial_number": victim_session.get("serial_number"),
-            "direct_blocker_id": direct_key, "root_blocker_id": root_key,
-            "status": victim_session.get("status"), "event": victim_session.get("event"),
-            "duration_seconds": request_map.get(victim_key, {}).get("duration_seconds"),
+            "direct_blocker_id": direct_keys[0] if len(direct_keys) == 1 else None,
+            "direct_blocker_ids": direct_keys,
+            "root_blocker_id": root_candidates[0] if len(root_candidates) == 1 else None,
+            "root_candidate_ids": root_candidates,
+            "status": victim_session.get("status"),
+            "event": victim_session.get("event") if victim_session.get("state") == "WAITING" else None,
+            "duration_seconds": victim_request.get("duration_seconds"),
+            "lock_wait_us": max(waits, default=None),
+            **{key: victim_session.get(key) for key in (
+                "logon_time", "username", "osuser", "machine", "program", "module", "action",
+                "client_identifier", "client_port", "client_process", "service_name")},
         })
     blocked_keys = set(graph["parents"])
     active_waits = [
@@ -462,11 +629,12 @@ def build_slow_report(instance: DatabaseInstance, results: tuple[CollectorResult
          "request_interpretation": "明确主动等待，不作为异常慢 SQL 优先候选"}
         for row in requests
         if _key(row.get("inst_id"), row.get("sid")) not in blocked_keys
+        and row.get("state") == "WAITING"
         and _exact_oracle_sleep(row.get("sql_text"), row.get("event"), row.get("sql_text_truncated"))
     ]
     ranked = sorted((row for row in requests if _key(row.get("inst_id"), row.get("sid"))
-                     not in blocked_keys and not _exact_oracle_sleep(
-                         row.get("sql_text"), row.get("event"), row.get("sql_text_truncated"))),
+                     not in blocked_keys and not (row.get("state") == "WAITING" and _exact_oracle_sleep(
+                         row.get("sql_text"), row.get("event"), row.get("sql_text_truncated")))),
                     key=duration, reverse=True)
     top = [{**row, "sql_summary": row["sql_text"][:500]
             if isinstance(row.get("sql_text"), str) else None}
@@ -498,12 +666,30 @@ def build_slow_report(instance: DatabaseInstance, results: tuple[CollectorResult
                "concurrency": concurrency, "top_queries": top,
                "long_running": long[:settings.slow_top_n], "blocking_graph": graph,
                "blocking_evidence": edges,
+               "shared_blocking_graph": shared,
+               "oracle_lock_resources": lock_resources,
+               "oracle_lock_evidence_reason": lock_reason,
+               "oracle_longest_lock_wait_us": max(
+                   (value for value in wait_by_edge.values() if value is not None), default=None),
                "lock_evidence_reason": None if lock_evidence
                else "unavailable: blocking evidence source is not available in this profile",
                "roots": _hide_addresses(roots), "transactions": _hide_addresses(transactions),
                "idle_transactions": _hide_addresses(idle),
                "blocked_victims": blocked_victims, "active_waits": active_waits,
                "sessions": _hide_addresses(sessions), "active_requests": requests,
+               "oracle_verified_transactions": _verified_oracle_transactions(
+                   session_map, transaction_candidates, incomplete_blocker_keys),
+               "oracle_unbound_blocker_keys": sorted(incomplete_blocker_keys),
+               "oracle_unbound_session_observations": [
+                   {"session_key": key,
+                    "inst_id": (session_map.get(key) or {}).get("inst_id"),
+                    "sid": (session_map.get(key) or {}).get("sid"),
+                    "serial_number": (session_map.get(key) or {}).get("serial_number"),
+                    "logon_time": (session_map.get(key) or {}).get("logon_time"),
+                    "username": (session_map.get(key) or {}).get("username"),
+                    "note": "同 SID 会话样本，未用于补齐原生阻塞身份"}
+                   for key in sorted(incomplete_blocker_keys) if key in session_map
+               ],
                "quality": quality, "incomplete": incomplete, "data_visibility": visibility,
                "rac_global_snapshot": rac_global_snapshot,
                "rac_enabled": rac_enabled,
@@ -537,13 +723,17 @@ def diagnose_slow(adapter: OracleAdapter) -> OracleSlowReport:
                                database_error=result.database_error)
         if not result.success:
             break
+    optional = optional_collectors_for_adapter(adapter)
+    if ("blocking_locks" in optional and all(result.success for result in results)
+            and any(result.collector_name == "blocking" and result.rows for result in results)):
+        results.append(BlockingLocksCollector(adapter).collect(adapter.instance))
     return build_slow_report(adapter.instance, tuple(results), adapter.settings,
                              context.version,
                              rac_global_snapshot=context.rac_global_snapshot,
                              rac_enabled=context.rac_enabled,
                              lock_evidence=context.lock_evidence,
                              required_collectors=tuple(required),
-                             optional_collectors=optional_collectors_for_adapter(adapter))
+                             optional_collectors=optional)
 
 
 _STAGED_COLLECTORS = {
@@ -552,6 +742,7 @@ _STAGED_COLLECTORS = {
     "transactions": TransactionsCollector,
     "blocking": BlockingCollector,
     "previous_sql": PreviousSQLCollector,
+    "blocking_locks": BlockingLocksCollector,
 }
 
 
@@ -568,6 +759,11 @@ def collect_slow_phase(adapter: OracleAdapter, names: tuple[str, ...],
     for name in names:
         if name in have or name not in _STAGED_COLLECTORS:
             continue
+        if name == "blocking_locks":
+            basic = next((result for result in results if result.collector_name == "blocking"), None)
+            if basic is None or not basic.success or not basic.rows:
+                continue
+            reconnect_pending = reconnect_pending or not adapter._ready
         if reconnect_pending:
             started_at = datetime.now(timezone.utc)
             try:
@@ -590,6 +786,7 @@ def collect_slow_phase(adapter: OracleAdapter, names: tuple[str, ...],
 
 def build_slow_phase_report(adapter: OracleAdapter, results: tuple[CollectorResult, ...],
                             *, emergency: bool) -> OracleSlowReport:
+    results = asset_samples(adapter.instance, results)
     context = _slow_report_context(adapter)
     required = (emergency_collectors_for_adapter(adapter) if emergency else
                 required_collectors_for_adapter(
@@ -602,10 +799,13 @@ def build_slow_phase_report(adapter: OracleAdapter, results: tuple[CollectorResu
         required_collectors=required, optional_collectors=optional)
     core = emergency_collectors_for_adapter(adapter)
     by_name = {item.collector_name: item for item in results}
+    if not report.details["blocking_evidence"]:
+        optional = tuple(name for name in optional if name != "blocking_locks")
     complete = all(name in by_name and by_name[name].success and not by_name[name].truncated
                    for name in core) and not (context.rac_enabled and not context.rac_global_snapshot)
     full_complete = all(name in by_name and by_name[name].success and not by_name[name].truncated
-                        for name in required + optional) and context.lock_evidence
+                        for name in required + optional) and context.lock_evidence \
+        and not report.details["oracle_lock_evidence_reason"]
     report.details.update({"diagnostic_phase": "EMERGENCY" if emergency else "FINAL",
                            "emergency_evidence_complete": complete,
                            "emergency_evidence_status": "COMPLETE" if complete else "INCOMPLETE",

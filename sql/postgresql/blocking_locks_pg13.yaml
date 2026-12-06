@@ -1,0 +1,12 @@
+name: blocking_locks_pg13
+database_type: postgresql
+risk: READ_ONLY
+timeout_seconds: 10
+max_rows: 5000
+reviewed: true
+description: Bounded native PG13 lock evidence without waitstart.
+feature: slow
+version_families:
+- '13'
+runtime_variants:
+- default

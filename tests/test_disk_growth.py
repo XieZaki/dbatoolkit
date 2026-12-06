@@ -651,6 +651,7 @@ def test_cli_oracle_disk_growth(tmp_path: Path, capsys: pytest.CaptureFixture[st
             "--report", str(report_path)]
     assert main(args, provider=Provider(), driver=driver) == 0
     output = json.loads(capsys.readouterr().out)
+    assert json.loads(report_path.with_suffix(".json").read_bytes().decode("utf-8")) == output
     assert output["report"]["scenario"] == "disk-growth"
     assert 'id="diagnostic-context"' in report_path.read_text(encoding="utf-8")
     assert "TOPSECRET" not in report_path.read_text(encoding="utf-8")

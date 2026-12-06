@@ -54,6 +54,24 @@ def _chain_report(*, truncated: bool = False) -> DiagnosticReport:
     return _report(DatabaseType.SQLSERVER, details)
 
 
+@pytest.mark.parametrize(("age", "status"), [(59, "NOT_TRIGGERED"), (60, "CONFIRMED")])
+def test_postgresql_root_long_transaction_uses_effective_idle_threshold(age: int, status: str) -> None:
+    report = _report(DatabaseType.POSTGRESQL, {
+        "postgresql_idle_transaction_seconds": 60,
+        "samples": [*_samples(DatabaseType.POSTGRESQL), {"collector": "active_sessions", "success": True}],
+        "blocking_graph": {"roots": [10], "children": {10: [20]}, "anomalies": []},
+        "roots": [{"pid": 10, "blocked_count": 1, "xact_start": NOW.isoformat(),
+                   "backend_start": NOW.isoformat(), "datid": 100,
+                   "unfinished_transaction_confirmed": True, "transaction_identity_verified": True,
+                   "transaction_age_seconds": age}],
+    })
+    assessment = build_performance_triage(report)["assessments"][0]
+    evidence = assessment["classification_evidence"]["LONG_RUNNING_TRANSACTION"]
+    assert evidence["status"] == status
+    assert evidence["evidence_references"][0]["facts"]["threshold_seconds"] == 60
+    assert ("LONG_RUNNING_TRANSACTION" in assessment["classifications"]) is (status == "CONFIRMED")
+
+
 def test_three_level_chain_preserves_victim_intermediate_root_and_independent_labels() -> None:
     report = _chain_report()
     triage = build_performance_triage(report)
@@ -134,7 +152,7 @@ def test_partial_data_visibility_withholds_independent_slow_classification(
 
 @pytest.mark.parametrize("db_type,source,identity", [
     (DatabaseType.SQLSERVER, "active_requests", {"session_id": 52, "request_id": 7}),
-    (DatabaseType.POSTGRESQL, "blocking", {"pid": 52, "backend_start": "2026-10-20T09:00:00Z"}),
+    (DatabaseType.POSTGRESQL, "blocking", {"pid": 52, "backend_start": "2026-10-20T09:00:00Z", "datid": 25}),
     (DatabaseType.MYSQL, "blocking", {"processlist_id": 52, "thread_id": 900, "trx_id": "trx-1"}),
     (DatabaseType.ORACLE, "active_sessions", {"inst_id": 2, "sid": "52", "serial_number": 8,
                                                 "sql_id": "abc123", "transaction_id": "xid-1"}),

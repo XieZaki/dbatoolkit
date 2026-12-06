@@ -13,6 +13,7 @@ from test_sqlserver import MemoryCredentialProvider
 from dba.cli import main
 from dba.collectors import CollectorResult
 from dba.core import DatabaseType
+from dba.database_errors import normalize_postgresql_error, with_timeout_evidence
 from dba.errors import ToolkitError
 from dba.incident import build_incident_summary
 from dba.postgresql import POSTGRESQL_TOP_SQL_METRICS, PostgreSQLAdapter
@@ -84,6 +85,22 @@ def _row(value: Any, **changes: Any) -> dict[str, Any]:
     }
 
 
+def _driver_error(error: str | None) -> dict[str, Any] | None:
+    if error == "QueryDenied":
+        denied = RuntimeError("permission denied for view pg_stat_statements")
+        setattr(denied, "sqlstate", "42501")
+        return normalize_postgresql_error(denied).to_dict()
+    if error == "QueryTimeout":
+        timeout = RuntimeError("canceling statement due to statement timeout")
+        setattr(timeout, "sqlstate", "57014")
+        return with_timeout_evidence(
+            normalize_postgresql_error(timeout), execution_phase="Execute", timeout_seconds=30,
+            effective_timeout_seconds=30, script_timeout_seconds=30, elapsed_ms=30000,
+            script_path="postgresql/top_sql.sql",
+        ).to_dict()
+    return None
+
+
 def _adapter_with_results(
     rows: list[dict[str, Any]] | None = None,
     *,
@@ -117,7 +134,7 @@ def _adapter_with_results(
                     }]),
                     len(info_rows if info_rows is not None else [{"stats_reset": "2026-10-01T00:00:00+00:00",
                                                                   "dealloc": 0}]),
-                    info_truncated, info_success, info_error,
+                    info_truncated, info_success, info_error, database_error=_driver_error(info_error),
                 )
             raise AssertionError(f"Unexpected PostgreSQL Top SQL probe: {script.metadata.name}")
 
@@ -128,7 +145,7 @@ def _adapter_with_results(
             selected_rows = rows or []
             return CollectorResult(INSTANCE.id, "top_sql", now, now, 1.0,
                                    tuple(selected_rows), len(selected_rows), data_truncated,
-                                   data_success, data_error)
+                                   data_success, data_error, database_error=_driver_error(data_error))
 
     fake = StubAdapter()
     return fake, PostgreSQLTopSQLCollector(cast(PostgreSQLAdapter, fake), _profile())
@@ -331,6 +348,8 @@ def test_missing_dealloc_marks_epoch_partial_without_claiming_cache_eviction() -
     ("QueryDenied", CollectionStatus.PERMISSION_DENIED, Limitation.PERMISSION_DENIED),
     ("QueryTimeout", CollectionStatus.FAILED, Limitation.COLLECTOR_TIMEOUT),
     ("QueryFailed", CollectionStatus.FAILED, Limitation.COLLECTION_FAILED),
+    ("PermissionsConfigurationError", CollectionStatus.FAILED, Limitation.COLLECTION_FAILED),
+    ("NetworkTimeout", CollectionStatus.FAILED, Limitation.COLLECTION_FAILED),
 ])
 def test_data_query_failures_preserve_access_timeout_and_failure_states(
     error: str, status: CollectionStatus, limitation: Limitation,
@@ -431,7 +450,9 @@ def test_postgresql_cli_default_routes_to_shared_json_and_html_top_sql(
     assert payload["top_sql"]["collection_status"] == "COLLECTED"
     assert payload["top_sql"]["collection_scope"] == "INSTANCE"
     assert payload["top_sql"]["items"][0]["sql_identity"]["fields"]["toplevel"] == 1
-    assert driver.connection.bound_parameters[-1] == ("top_sql", (5, "total_exec_time"))
+    assert [entry for entry in driver.connection.bound_parameters if entry[0] == "top_sql"] == [
+        ("top_sql", (5, "total_exec_time")),
+    ]
     html = report_path.read_text(encoding="utf-8")
     assert "Top SQL" in html and "total_exec_time" in html and "Dealloc: 2" in html
     assert "SELECT " not in html

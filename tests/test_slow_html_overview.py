@@ -37,7 +37,7 @@ def test_empty_triage_never_promotes_an_idle_session(engine, missing_candidates)
     assert top.tables == ()
     page = HtmlReportRenderer().render(model)
     assert 'class="priority-item"' not in page
-    assert "本次采样未发现具有业务影响的会话。" in page
+    assert "暂无可排序的会话。" in page
     assert "SQLServerCEIP" in page  # Retained in the ordinary session list/appendix.
     assert asdict(report) == before
     assert report.details["performance_triage"]["status"] == "UNKNOWN"
@@ -66,7 +66,9 @@ def test_top_candidates_keep_triage_order_identity_impact_and_detail_targets(cou
         assert top.rows[1][3] == "直接阻塞 1 · 下游影响 2 个会话"
     assert top.rows[0][3] == "直接阻塞 1 · 下游影响 1 个会话"
     page = HtmlReportRenderer().render(model)
-    assert 'data-open-session="51"' not in page
+    priority_list = page.split('class="priority-list"', 1)[1].split('class="grid lower-grid"', 1)[0]
+    assert 'data-open-session="51"' not in priority_list
+    assert 'data-open-session="51"' in page.split('id="sessionTable"', 1)[1].split('</table>', 1)[0]
     assert "SQLServerCEIP" in page
     class SessionTargets(HTMLParser):
         def __init__(self):
@@ -94,11 +96,12 @@ def test_top_candidates_keep_triage_order_identity_impact_and_detail_targets(cou
     assert asdict(report) == before
 
 
-def test_graph_does_not_create_top_candidates_when_triage_is_empty():
+def test_graph_supplies_priorities_when_triage_is_empty():
     report = _report()
     report.details["priority_candidates"] = []
     model = build_report_model(report, build_incident_summary(report))
-    assert next(s for s in model.sections if s.section_id == "wb-top-impact").tables == ()
+    top = next(s for s in model.sections if s.section_id == "wb-top-impact").tables[0]
+    assert [(row[1], row[2]) for row in top.rows] == [("57", "根阻塞"), ("59", "中间阻塞")]
     assert report.details["blocking_graph"]["roots"] == [57]
 
 
@@ -111,7 +114,7 @@ def test_complete_healthy_is_a_snapshot_label_not_an_overall_health_assessment(e
     before = deepcopy((asdict(report), asdict(incident)))
     page = HtmlReportRenderer().render(build_report_model(report, incident))
     assert "未发现当前活动异常 · 提示" in page
-    assert "仅表示本次采样未观察到明显活动异常，不代表数据库整体健康状况已经评估。" in page
+    assert page.count("判断范围：当前采样。") == 1
     assert "健康 · 提示" not in page
     assert report.details["performance_triage"]["status"] == "UNKNOWN"
     assert (asdict(report), asdict(incident)) == before

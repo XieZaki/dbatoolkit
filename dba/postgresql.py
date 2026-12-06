@@ -31,7 +31,6 @@ from dba.errors import (
 from dba.inventory import ValidationError
 from dba.logging import SENSITIVE, configure_logging, redact
 from dba.registry import (
-    MAX_SQL_TIMEOUT_SECONDS,
     SqlScript,
     SqlScriptRegistry,
     bind_sql_text_limit,
@@ -227,7 +226,6 @@ class PostgreSQLAdapter(Adapter):
         self._password = ""
         self._ready = False
         self._version = ""
-        self._statement_timeout_cap = self.settings.effective_sql_timeout(MAX_SQL_TIMEOUT_SECONDS)
         self._server_statement_timeout_ms: int | None = None
         self.preflight_checks: dict[str, bool] = {}
 
@@ -251,11 +249,11 @@ class PostgreSQLAdapter(Adapter):
             scripts = [self.registry.get(name, DatabaseType.POSTGRESQL) for name in self.REQUIRED]
             for script in scripts:
                 self.registry.authorize(script, DatabaseType.POSTGRESQL)
-            self._statement_timeout_cap = min(
-                self.settings.effective_sql_timeout(script.metadata.timeout_seconds) for script in scripts
+            preflight_timeout = self.settings.effective_sql_timeout(
+                self.registry.get("preflight", DatabaseType.POSTGRESQL).metadata.timeout_seconds,
             )
             startup_timeout_ms = (
-                self._statement_timeout_cap * 1000 - _SESSION_SETUP_RESERVE_MS - _SERVER_RESPONSE_MARGIN_MS
+                preflight_timeout * 1000 - _SESSION_SETUP_RESERVE_MS - _SERVER_RESPONSE_MARGIN_MS
             )
             phase = "Connection"
             driver = self._driver or load_driver()
@@ -372,6 +370,8 @@ class PostgreSQLAdapter(Adapter):
         if (isinstance(script, SqlScript) and script.metadata.name == "top_sql"
                 and script.metadata.feature == "top-sql"):
             raise ToolkitError("InvalidParameters", "Top SQL must use the validated parameter binding interface.")
+        if isinstance(script, SqlScript) and script.metadata.name in {"blocking_locks", "blocking_locks_pg13"}:
+            raise ToolkitError("InvalidParameters", "Lock evidence must use the observed PID binding interface.")
         return self._run(script)
 
     def execute_top_sql_readonly(self, script: SqlScript, top_n: int, metric: str) -> CollectorResult:
@@ -384,6 +384,16 @@ class PostgreSQLAdapter(Adapter):
                 or metric not in POSTGRESQL_TOP_SQL_METRICS):
             raise ToolkitError("InvalidParameters", "Top SQL limit or ranking metric is invalid.")
         return self._run(script, (top_n, metric))
+
+    def execute_blocking_locks(self, script: SqlScript, pids: list[int]) -> CollectorResult:
+        if not self._ready:
+            raise ToolkitError("PreflightRequired", "A preflight-approved PostgreSQL monitor is required.")
+        if (script.metadata.name not in {"blocking_locks", "blocking_locks_pg13"}
+                or script.metadata.feature != "slow" or script.metadata.database_type != DatabaseType.POSTGRESQL
+                or not 1 <= len(pids) <= script.metadata.max_rows
+                or any(type(pid) is not int or not 0 < pid <= 2147483647 for pid in pids)):
+            raise ToolkitError("InvalidParameters", "Lock evidence requires a bounded list of observed PIDs.")
+        return self._run(script, (pids,))
 
     def _run(self, script: SqlScript, parameters: tuple[Any, ...] | None = None) -> CollectorResult:
         started_at = datetime.now(timezone.utc)
@@ -406,16 +416,16 @@ class PostgreSQLAdapter(Adapter):
             script_name = script.metadata.name
             if self._connection is None:
                 raise ToolkitError("NotConnected", "Connection is closed.")
-            effective_timeout = min(
-                self.settings.effective_sql_timeout(script.metadata.timeout_seconds),
-                self._statement_timeout_cap,
-            )
+            effective_timeout = self.settings.effective_sql_timeout(script.metadata.timeout_seconds)
             deadline = SqlDeadline.start(effective_timeout)
             setattr(self._connection, "_dba_sql_deadline", deadline)
             execution_phase = "SessionSetup"
-            if parameters is not None and (script.metadata.name != "top_sql"
-                    or script.metadata.feature != "top-sql" or len(parameters) != 2):
-                raise ToolkitError("InvalidParameters", "Only the reviewed Top SQL query accepts bindings.")
+            if parameters is not None and not (
+                (script.metadata.name == "top_sql" and script.metadata.feature == "top-sql" and len(parameters) == 2)
+                or (script.metadata.name in {"blocking_locks", "blocking_locks_pg13"}
+                    and script.metadata.feature == "slow" and len(parameters) == 1)
+            ):
+                raise ToolkitError("InvalidParameters", "Bindings require a reviewed parameterized PostgreSQL query.")
             execution_text, execution_parameters = bind_sql_text_limit(
                 script.text, self.settings.max_sql_text_chars, "%s", parameters,
             )
@@ -478,7 +488,7 @@ class PostgreSQLAdapter(Adapter):
                      if not authorized else _driver_error(
                          exc, "Query", self._password, top_sql=script_name == "top_sql",
                          execution_phase=execution_phase,
-                         timeout_seconds=deadline.timeout_seconds if deadline else self._statement_timeout_cap,
+                         timeout_seconds=deadline.timeout_seconds if deadline else None,
                          effective_timeout_seconds=(deadline.timeout_seconds if deadline else
                                                      self.settings.effective_sql_timeout(
                                                          script.metadata.timeout_seconds)),
@@ -489,7 +499,7 @@ class PostgreSQLAdapter(Adapter):
             error = _driver_error(
                 exc, "Query", self._password, top_sql=script_name == "top_sql",
                 execution_phase=execution_phase,
-                timeout_seconds=deadline.timeout_seconds if deadline else self._statement_timeout_cap,
+                timeout_seconds=deadline.timeout_seconds if deadline else None,
                 effective_timeout_seconds=(deadline.timeout_seconds if deadline else
                                            self.settings.effective_sql_timeout(
                                                script.metadata.timeout_seconds)),
@@ -515,7 +525,8 @@ class PostgreSQLAdapter(Adapter):
                                        "result_bytes": result_bytes}
             if authorized:
                 details.update({"sql_sha256": hashlib.sha256(script.text.encode()).hexdigest(),
-                                "timeout_seconds": deadline.timeout_seconds if deadline else self._statement_timeout_cap,
+                                "timeout_seconds": deadline.timeout_seconds if deadline else None,
+                                "script_timeout_seconds": script.metadata.timeout_seconds,
                                 "server_statement_timeout_ms": server_timeout_ms,
                                 "postgresql_pre_execute_remaining_ms": pre_execute_remaining_ms,
                                 "postgresql_statement_timeout_reconfigured": timeout_reconfigured,

@@ -16,6 +16,6 @@ FROM (
 ) AS ranked
 WHERE ranked.ranking_value IS NOT NULL
 ORDER BY ranked.ranking_value DESC,
-         ranked.schema_name ASC,
-         ranked.digest ASC
+         CAST(ranked.schema_name AS BINARY) ASC,
+         CAST(ranked.digest AS BINARY) ASC
 LIMIT %s;

@@ -1,4 +1,4 @@
-SELECT a.pid, a.state, a.xact_start,
+SELECT a.pid, a.datid, a.backend_start, a.state, a.xact_start,
     EXTRACT(EPOCH FROM (clock_timestamp() - a.xact_start))::bigint AS transaction_age_seconds,
     a.query_start, LEFT(a.query, 16384/*dba_text_chars*/) AS query,
     length(a.query) > 16384/*dba_text_chars*/ AS query_truncated,

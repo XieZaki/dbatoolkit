@@ -1,7 +1,7 @@
 # DBA Toolkit TODO
 ## 当前待办与行动入口
 
-> 更新日期：2026-11-24
+> 更新日期：2026-12-03
 >
 > **状态权威来源：** [V0.9.1 Backlog](roadmap/DBA_TOOLKIT_V0.9.1_BACKLOG.md)。本文件是面向日常工作的精简待办视图，不创建第二套任务状态。若本文件与 Backlog 不一致，以 Backlog 为准，并在下次维护时同步。
 >
@@ -12,7 +12,15 @@
 
 # 1. 当前优先事项
 
-Phase 5 已于 2026-11-24 经用户正式关闭。认可范围见 Acceptance §157。下一阶段尚未指定。
+Phase 5 已于 2026-11-24 经用户正式关闭。认可范围见 Acceptance §157。
+
+RC6-P0-06-FIX2 的 P2-1、P2-2 已按 Backlog 登记为 VERIFIED，证据见 Acceptance §179，移出当前待办。Stage 2 保持 PARTIAL，P0-06 保持 CODE_COMPLETE，P0-07 保持 NOT_STARTED，等待单独指示。
+
+- Oracle TM 为 BLOCKED / ROOT_CAUSE_UNKNOWN。Oracle 多层链为 BLOCKED，等待第二条获准夹具记录。
+- SQL Server 新长当前语句为 NOT_EXECUTED。浏览器与剪贴板为 BLOCKED / NOT_EXECUTED。
+- PostgreSQL `pg_sleep` 分类问题单独待审。
+
+历史审查仍见 `reports/rc6-p0-05-fix7-independent-review.md`（第八轮 PASS）、`reports/rc6-p0-06-fix1-independent-review.md`（第十轮 FAIL）及 `reports/rc6-p0-06-fix2-independent-review.md`（第十一轮 FAIL）。Acceptance §§166–176 保留当时的实现和验收范围。P0-04 Oracle Free、PostgreSQL 16.15 和 MySQL 8.4.11 的限定实机记录分别见 §§165、163、162。MySQL 5.7 仍待实机验收。
 
 ## 已批准延期的验收事项
 
@@ -136,6 +144,12 @@ $null = Get-Content -Raw -Encoding UTF8 -LiteralPath $jsonPath | ConvertFrom-Jso
 这些任务已有实现或包级验证，但仍有明确的真实环境验收缺口。不要把它们标记为已完成。
 
 ## PORTABLE-UPDATE-001 — E2E_PENDING
+
+开发机 RC5 已完成真实 0.9.0 → 0.9.1 跨版本及 RC4 → RC5 同版本候选更新，均已手动回退验证。两项发布任务的剩余实机操作见[RC5 独立环境验收](RELEASE_NOTES_0.9.1_P5_RC5.md)，证据见 Acceptance §161。RC3 和 RC4 原证据见 §§159–160。
+
+
+- [x] 在已核验的 Windows 用户 TEMP 目录完成 PS7 C 类三种跨版本升级、自动回滚和手动回滚定向测试，5 项通过。见 Acceptance §177。
+- [x] 在普通 Windows Terminal 完成 PS5.1 x64 四项定向复测及受控证据登记。见 Acceptance §178。Codex 隔离会话的策略读取限制另行保留。
 
 - [ ] 在符合要求的 Windows 环境完成正式跨版本 Update 验收。
 - [ ] 核对 Full/Update 包、驱动替换、用户数据保留、失败回滚和哈希。

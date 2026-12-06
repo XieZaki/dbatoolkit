@@ -278,8 +278,8 @@ def test_recent_sql_failure_keeps_39_to_42_to_41_root_and_manual_action() -> Non
              "trx_started": "2026-10-18", "transaction_age_seconds": 30},
         ), 1, False, True),
         CollectorResult("mysql-test", "blocking", now, now, 1, (
-            {"blocked_pid": 42, "blocker_pid": 39},
-            {"blocked_pid": 41, "blocker_pid": 42},
+            {"blocked_pid": 42, "blocker_pid": 39, "blocked_thread_id": 84, "blocker_thread_id": 81},
+            {"blocked_pid": 41, "blocker_pid": 42, "blocked_thread_id": 83, "blocker_thread_id": 84},
         ), 1, False, True),
         CollectorResult("mysql-test", "recent_statements", now, now, 1, (), 0,
                         False, False, "QueryDenied"),

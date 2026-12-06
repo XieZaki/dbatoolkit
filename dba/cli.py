@@ -46,6 +46,7 @@ from dba.errors import ToolkitError, database_error_log_fields
 from dba.execution_plan import diagnose_plan
 from dba.execution_plan_profiles import validate_plan_profiles
 from dba.incident import (
+    IncidentSummary,
     build_incident_summary,
     build_performance_triage,
     build_priority_candidates,
@@ -64,6 +65,7 @@ from dba.mysql_collectors import COLLECTORS as MYSQL_COLLECTORS
 from dba.mysql_collectors import collect_recent_statements as collect_mysql_recent_statements
 from dba.mysql_slow import build_slow_phase_report as build_mysql_slow_phase_report
 from dba.mysql_slow import collect_slow_phase as collect_mysql_slow_phase
+from dba.mysql_slow import publish_mysql_recent_history
 from dba.mysql_slow_reporter import render_recent_statements as render_mysql_recent_statements
 from dba.oracle import OracleAdapter
 from dba.oracle_collectors import COLLECTORS as ORACLE_COLLECTORS
@@ -72,6 +74,7 @@ from dba.oracle_plan_profiles import validate_oracle_plan_profiles
 from dba.oracle_slow import build_slow_phase_report as build_oracle_slow_phase_report
 from dba.oracle_slow import collect_slow_phase as collect_oracle_slow_phase
 from dba.postgresql import PostgreSQLAdapter
+from dba.postgresql_blocking import compact_postgresql_evidence
 from dba.postgresql_collectors import COLLECTORS as PG_COLLECTORS
 from dba.postgresql_slow import build_slow_phase_report as build_pg_slow_phase_report
 from dba.postgresql_slow import collect_slow_phase as collect_pg_slow_phase
@@ -90,6 +93,9 @@ from dba.replication import diagnose_replication
 from dba.replication_collectors import validate_replication_profiles
 from dba.reporting import (
     HtmlReportRenderer,
+    ReportCodeBlock,
+    ReportModel,
+    ReportSection,
     build_report_model,
     render_bounded,
 )
@@ -283,10 +289,76 @@ def _diagnostic_report_path(database_id: str, scenario: str, requested: Path | N
     base = f"{safe_id}_{scenario}_{stamp}"
     candidate = directory / f"{base}.html"
     suffix = 2
-    while candidate.exists():
+    companions = (".json", ".sqlplan") if scenario == "plan" else (".json",)
+    while candidate.exists() or any(candidate.with_suffix(ext).exists() for ext in companions):
         candidate = directory / f"{base}_{suffix:02d}.html"
         suffix += 1
     return candidate
+
+
+def _diagnostic_json_path(html_path: Path, requested: Path | None) -> Path:
+    if requested is not None:
+        return requested
+    path = html_path.with_suffix(".json")
+    if path.exists() and not html_path.exists():
+        raise ToolkitError("JsonReportWriteFailed", "The default JSON report path already exists.")
+    return path
+
+
+def _write_diagnostic_json(path: Path, document: Any, *, overwrite: bool) -> None:
+    try:
+        write_json_report(path, document, overwrite=overwrite)
+    except (OSError, ValueError):
+        raise ToolkitError("JsonReportWriteFailed", "JSON report could not be written and verified.") from None
+
+
+def _write_diagnostic_html(path: Path, html: str) -> None:
+    with path.open("x", encoding="utf-8") as stream:
+        try:
+            stream.write(html)
+            stream.flush()
+        except (OSError, UnicodeError):
+            stream.close()
+            with suppress(OSError):
+                path.unlink()
+            raise
+
+
+def _publish_diagnostic_failure(
+    args: argparse.Namespace, document: dict[str, Any], render_failure_path: Path | None,
+) -> None:
+    path = render_failure_path or _diagnostic_report_path(document["database_id"], args.scenario, args.report)
+    json_path = _diagnostic_json_path(path, args.json_report)
+    failure = {key: value for key, value in document.items() if key != "alias"}
+    if render_failure_path is None:
+        reported_at = datetime.now(timezone.utc).isoformat()
+        failure.update({"scenario": args.scenario, "failure_reported_at": reported_at})
+        incident = IncidentSummary(
+            snapshot_time="未完成采样", data_completeness="INCOMPLETE", missing_evidence=(),
+            required_evidence_status="MISSING_REQUIRED", optional_evidence_status="NOT_APPLICABLE",
+            unavailable_optional_evidence=(), status="FAILED", severity="WARNING",
+            primary_problem="诊断失败", observed_now="未形成完整诊断", impact={}, timing={}, wait=None,
+            root_cause_candidate=None, source=None, immediate_action=None, recovery_actions=(),
+            termination_risk=None, report_path=None, secondary_signals={}, collector_summary=(),
+        )
+        model = ReportModel(
+            "诊断失败", (("Database ID", document["database_id"]), ("Scenario", args.scenario),
+                     ("失败记录时间 (UTC)", reported_at)), incident,
+            (ReportSection("diagnostic-error", "错误详情", "WARNING", code_blocks=(
+                ReportCodeBlock("诊断错误", render_human("diagnose", failure)),)),),
+        )
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            _write_diagnostic_html(path, render_bounded(model, HtmlReportRenderer().render))
+        except (OSError, UnicodeError, ToolkitError) as exc:
+            failure["html_report_error"] = {
+                "error_type": exc.error_type if isinstance(exc, ToolkitError) else type(exc).__name__,
+                "message": "诊断失败 HTML 报告无法生成。",
+            }
+            print(failure["html_report_error"]["message"], file=sys.stderr)
+        else:
+            failure["report_path"] = str(path)
+    _write_diagnostic_json(json_path, failure, overwrite=args.json_report is not None)
 
 
 def _elapsed_ms(started: float, finished: float) -> int:
@@ -850,6 +922,8 @@ def main(
     capture_finished_at: str | None = None
     slow_samples: tuple[CollectorResult, ...] = ()
     slow_report: DiagnosticReport | None = None
+    diagnostic_in_progress = False
+    render_failure_path: Path | None = None
     try:
         inventory = Inventory.load(args.inventory)
         if args.command == "list":
@@ -965,6 +1039,7 @@ def main(
                 if args.scenario in {"top-sql", "active-sql"} and (
                         type(args.top) is not int or not 1 <= args.top <= TOP_LIMIT):
                     raise ToolkitError("InvalidTopN", f"Top SQL row limit must be between 1 and {TOP_LIMIT}.")
+                diagnostic_in_progress = True
             if driver is None:
                 runtime = database_runtime_status(instance.db_type)
                 if runtime.get("status") not in {
@@ -1261,11 +1336,12 @@ def main(
                                 recent_result = collect_mysql_recent_statements(adapter, report)
                                 slow_samples = (*slow_samples, recent_result)
                                 report = slow_report = phase_build(cast(Any, adapter), slow_samples, emergency=False)
-                                cast(Any, report).details["recent_statements"] = list(recent_result.rows)
-                                cast(Any, report).details["recent_statements_elapsed_ms"] = recent_result.elapsed_ms
+                                publish_mysql_recent_history(
+                                    cast(Any, report), recent_result.rows, recent_result.elapsed_ms)
                                 if args.format == "console" and not args.json and not args.quiet:
-                                    print(render_mysql_recent_statements(recent_result.rows,
-                                                                         recent_result.elapsed_ms), flush=True)
+                                    print(render_mysql_recent_statements(
+                                        cast(Any, report).details["recent_statements"],
+                                        recent_result.elapsed_ms), flush=True)
                         else:
                             cast(Any, report).details["full_profile_evidence_complete"] = False
                             cast(Any, report).details["full_profile_evidence_status"] = "INCOMPLETE"
@@ -1293,8 +1369,10 @@ def main(
                         final_triage = build_performance_triage(report)
                         cast(Any, report).details["performance_triage"] = final_triage
                         if (args.format == "console" and not args.json and not args.quiet
-                                and _triage_summary_fingerprint(final_candidates, final_triage)
-                                != emergency_triage_fingerprint):
+                                and (_triage_summary_fingerprint(final_candidates, final_triage)
+                                     != emergency_triage_fingerprint
+                                     or isinstance(adapter, OracleAdapter)
+                                     and any(sample.collector_name == "blocking_locks" for sample in slow_samples))):
                             threshold = getattr(adapter.settings, "long_running_seconds", 10)
                             print("【补充证据后的分诊更新】", flush=True)
                             print(render_emergency_triage(
@@ -1501,10 +1579,12 @@ def main(
                               else COLLECTORS[args.collector](adapter).collect(instance))
                     output = asdict(result)
             if args.command == "diagnose":
+                diagnostic_in_progress = False
                 output["diagnostic_configuration"] = configuration_evidence
                 cast(Any, report).details["diagnostic_configuration"] = configuration_evidence
                 output["report"].setdefault("details", {})["diagnostic_configuration"] = configuration_evidence
                 report_path = _diagnostic_report_path(instance.id, args.scenario, args.report)
+                json_path = _diagnostic_json_path(report_path, args.json_report)
                 report_path.parent.mkdir(parents=True, exist_ok=True)
                 incident_summary = build_incident_summary(report, str(report_path))
                 cast(Any, report).details["manual_action_decisions"] = manual_action_decisions(report)
@@ -1517,14 +1597,28 @@ def main(
                 if diagnostic_timing is not None:
                     cast(Any, report).details["diagnostic_timings_ms"] = diagnostic_timing
                     timing_placeholders = {key: uuid4().hex for key in ("report_write_duration_ms", "total_report_ms")}
+                render_failure_path = report_path
                 model = build_report_model(report, incident_summary,
                                            plan_artifact=(plan_artifact_path.name
                                                           if plan_artifact_path else None),
                                            timing_placeholders=timing_placeholders)
-                html_content = render_bounded(model, HtmlReportRenderer().render)
-                if diagnostic_timing is None:
-                    with report_path.open("x", encoding="utf-8") as report_file:
-                        report_file.write(html_content)
+                html_error = None
+                try:
+                    html_content = render_bounded(model, HtmlReportRenderer().render)
+                except (OSError, UnicodeError) as exc:
+                    if args.scenario != "top-sql":
+                        raise
+                    html_error = "HTML 报告模板无法读取或解码。"
+                    output.pop("report_path")
+                    output["incident_summary"]["report_path"] = None
+                    output["html_report_error"] = {
+                        "error_type": type(exc).__name__, "message": html_error,
+                    }
+                    html_content = ""
+                if html_error is not None:
+                    print(html_error, file=sys.stderr)
+                elif diagnostic_timing is None:
+                    _write_diagnostic_html(report_path, html_content)
                 else:
                     diagnostic_timing.update(_write_timed_diagnostic_html(
                         report_path, html_content, started, timing_placeholders))
@@ -1538,6 +1632,7 @@ def main(
                     output["snapshot_consistency"] = "BEST_EFFORT"
                     output["diagnostic_timings_ms"] = diagnostic_timing
                     output["triage_time_to_first_summary_ms"] = diagnostic_timing["time_to_first_summary_ms"]
+                render_failure_path = None
                 if plan_artifact_path is not None and plan_xml is not None:
                     created_plan = False
                     try:
@@ -1550,13 +1645,10 @@ def main(
                             plan_artifact_path.unlink(missing_ok=True)
                         report_path.unlink(missing_ok=True)
                         raise
-                json_output = (_redact_diagnostic_json(output)
-                               if args.json_report is not None or args.json or args.format == "json" else None)
-                if args.json_report is not None:
-                    try:
-                        write_json_report(args.json_report, json_output)
-                    except (OSError, ValueError):
-                        raise ToolkitError("JsonReportWriteFailed", "JSON report could not be written and verified.") from None
+                json_output = _redact_diagnostic_json(output)
+                if instance.db_type == DatabaseType.POSTGRESQL and args.scenario == "slow":
+                    compact_postgresql_evidence(json_output["report"]["details"])
+                _write_diagnostic_json(json_path, json_output, overwrite=args.json_report is not None)
                 if args.format == "console" and not args.json:
                     for parameter, evidence in configuration_evidence.items():
                         print(f"{parameter} = {evidence['value']} ({evidence['source']})")
@@ -1583,6 +1675,8 @@ def main(
                         print(render_incident_summary(incident_summary, verbose=args.verbose))
                 else:
                     _emit(args, "diagnose", json_output)
+                if html_error is not None:
+                    return 1
             else:
                 _emit(args, args.command, redact(output))
             if not output["success"]:
@@ -1691,6 +1785,18 @@ def main(
                     "classification": "NON_PRIVILEGED",
                     "write_capability_detected": exc.trigger_reason,
                 }
+        if render_failure_path is not None and not isinstance(exc, FileExistsError):
+            if "report" not in failure:
+                failure["report"] = asdict(report)
+            try:
+                _publish_diagnostic_failure(args, _redact_diagnostic_json(failure), render_failure_path)
+            except (OSError, ToolkitError):
+                print("诊断失败 JSON 报告无法写入。", file=sys.stderr)
+        elif diagnostic_in_progress:
+            try:
+                _publish_diagnostic_failure(args, _redact_diagnostic_json(failure), None)
+            except (OSError, ToolkitError):
+                print("诊断失败报告无法写入。", file=sys.stderr)
         _emit(args, args.command or "help", _redact_diagnostic_json(failure))
         logger.error(
             "event",

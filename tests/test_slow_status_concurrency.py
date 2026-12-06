@@ -129,8 +129,9 @@ def test_scenario_c_blocking_does_not_unconditionally_suppress_high_concurrency(
         requests = [*chain, edge(300, -2, status="suspended", wait_type="LCK_M_X")]
     else:
         requests = chain
+    sessions = [{"session_id": row["session_id"], "login_time": "2026-11-28T11:00:00"} for row in requests]
     results = (sample("active_requests", requests, truncated=variant == "truncated_requests"),
-               sample("active_sessions", []), sample("transactions", []), sample("connections", []))
+               sample("active_sessions", sessions), sample("transactions", []), sample("connections", []))
     value = build_slow_report(INSTANCE, results, SQLServerSettings())
     titles = _titles(value)
     assert "BLOCKING" in titles and "HIGH_CONCURRENCY" in titles
@@ -197,11 +198,12 @@ def test_scenario_e_html_and_json_report_the_same_counts_and_conclusion(scenario
     assert sum(statuses.values()) == sum(waits.values()) == concurrency["active_requests"]
     titles = [finding["title"] for finding in exported["report"]["findings"]]
     severities = {finding["title"]: finding["severity"] for finding in exported["report"]["findings"]}
-    assert ("HIGH_CONCURRENCY" in titles) is ('<h2 class="problem-title">高并发' in page or
-                                              re.search(r'id="diagnosis-problem-\d+">.{0,400}?高并发', page, re.S)
-                                              is not None)
-    assert ("BLOCKING" in titles) is (re.search(r'id="diagnosis-problem-\d+">.{0,400}?锁与阻塞', page, re.S)
-                                      is not None)
+    diagnosis = page.split('id="root-assessment"', 1)[1].split("</section>", 1)[0]
+    primary = re.search(r"<h3>(.*?)</h3>", diagnosis)
+    assert primary and unescape(primary[1]) == display_label(incident["primary_problem"])
+    headings = [primary[1], *re.findall(r"<li>.*?<strong>(.*?)</strong>.*?</li>", diagnosis, re.S)]
+    assert ("HIGH_CONCURRENCY" in titles) is ("高并发" in headings)
+    assert ("BLOCKING" in titles) is ("锁与阻塞" in headings)
     assert severities.get("BLOCKING", "CRITICAL") == "CRITICAL" and severities.get("HIGH_CONCURRENCY",
                                                                                      "WARNING") == "WARNING"
     pill = re.search(r'class="status-pill [^"]+">.*?</i>(.*?)</span>', page, re.S)

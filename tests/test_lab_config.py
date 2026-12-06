@@ -5,6 +5,7 @@ import hashlib
 import html
 import json
 import logging
+import os
 import pickle
 import subprocess
 import sys
@@ -298,14 +299,21 @@ def test_nested_pytest_failure_output_does_not_echo_driver_secret(tmp_path: Path
         encoding="utf-8",
     )
 
+    child_env = os.environ.copy()
+    child_env["PYTHONUTF8"] = "1"
+    child_env["PYTHONIOENCODING"] = "utf-8"
     result = subprocess.run(
         [sys.executable, "-m", "pytest", "-q", "--tb=short", str(child_test)],
         cwd=Path(__file__).parents[1],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        env=child_env,
         timeout=30,
         check=False,
     )
-    output = result.stdout + result.stderr
+    _safe_check(isinstance(result.stdout, str) and isinstance(result.stderr, str),
+                "nested pytest output was not decoded as UTF-8 text")
+    output = f"{result.stdout}{result.stderr}"
     _safe_check(result.returncode != 0, "nested pytest did not exercise its expected failure output")
     _safe_check(secret not in output, "pytest failure output exposed a synthetic credential")

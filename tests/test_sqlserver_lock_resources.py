@@ -242,9 +242,29 @@ def _blocking_report(lock_sample: Any | None) -> Any:
 LOCK_ROWS = [lock(55, "X", "GRANT", **TABLE), lock(56, "X", "WAIT", **TABLE)]
 
 
+def test_workbench_merges_key_only_for_matching_blocker_waiter_and_request() -> None:
+    key = f"KEY: 5:{HOBT} (8194443284a0)"
+    login = "2026-11-28T11:59:00"
+    requests = [edge(sid, 55, request_id=0, status="suspended", wait_type="LCK_M_X",
+                     wait_resource=key, wait_ms=12000) for sid in (56, 57)]
+    sessions = [{"session_id": sid, "login_time": login, "status": "sleeping"} for sid in (55, 56, 57)]
+    report = build_slow_report(INSTANCE, (
+        sample("active_requests", requests), sample("active_sessions", sessions),
+        sample("transactions", []), sample("connections", []), sample("lock_resources", LOCK_ROWS),
+    ), SQLServerSettings(), optional_collectors=("lock_resources",))
+    model = build_report_model(report, build_incident_summary(report))
+    board = next(section for section in model.sections if section.section_id == "wb-lock-board")
+    rows = {row[1]: dict(zip(board.tables[0].headers, row, strict=True)) for row in board.tables[0].rows}
+    assert set(rows) == {"56", "57"}
+    assert rows["56"]["证据状态"] == "请求与锁 DMV 已关联"
+    assert rows["56"]["锁类型"] == "KEY" and rows["56"]["对象解析状态"] == "RESOLVED"
+    assert rows["56"]["授予状态"] == "持有 GRANT；请求 WAIT"
+    assert rows["57"]["证据状态"] == "请求等待资源，锁 DMV 关联未核验"
+    assert rows["57"]["请求锁模式"] == "未采集" and "57" in board.summary
+
+
 def _root_card(page: str) -> str:
-    blocking = page.split('id="page-blocking"', 1)[1].split('id="page-plans"', 1)[0]
-    return unescape(blocking.split("锁对象与影响范围", 1)[1].split('class="card card-pad"', 1)[0])
+    return unescape(page.split('id="session-appendix"', 1)[1])
 
 
 def test_html_json_and_cli_agree_on_lock_object() -> None:
@@ -265,7 +285,7 @@ def test_html_json_and_cli_agree_on_lock_object() -> None:
     card = _root_card(HtmlReportRenderer().render(build_report_model(value, summary)))
     for label, text in expected.items():
         assert label in card and text in card, label
-    assert f"KEY: 5:{HOBT} (8194443284a0)" in card and "解析到表名待开发" not in card
+    assert "解析到表名待开发" not in card
     cli = render_emergency_triage(value, tuple(value.details["priority_candidates"]),
                                   capture_started_at="2026-11-12T10:00:41")
     for label, text in expected.items():
@@ -292,7 +312,9 @@ def test_missing_or_failed_lock_evidence_keeps_blocking_diagnosis(lock_sample: A
     summary = build_incident_summary(value)
     assert summary.data_completeness == build_incident_summary(baseline).data_completeness
     card = _root_card(HtmlReportRenderer().render(build_report_model(value, summary)))
-    assert state in card and f"KEY: 5:{HOBT} (8194443284a0)" in card
+    assert state in card
+    page = HtmlReportRenderer().render(build_report_model(value, summary))
+    assert f"KEY: 5:{HOBT} (8194443284a0)" in page
 
 
 def test_truncated_lock_sample_is_marked_and_does_not_claim_completeness() -> None:

@@ -5,20 +5,104 @@
 ## Current position
 
 ```text
-CURRENT_PHASE: Phase 5 closed on 2026-11-24
-CURRENT_TASK: None selected
+CURRENT_PHASE: RC6 blocking diagnostics (P5 closed)
+CURRENT_TASK: RC6-BLOCKING-DIAGNOSTICS-001 / RC6-P0-06
 CURRENT_TASK_STATUS_SOURCE: docs/roadmap/DBA_TOOLKIT_V0.9.1_BACKLOG.md
-LAST_VERIFIED_BUG: BUG-P5-PG-PREFLIGHT-BUDGET-001 - user accepted the limited offline and pg16 live scope in section 156.
+LAST_VERIFIED_BUG: RC6-P0-06-FIX2 / P2-1 and P2-2 — scoped acceptance recorded in §179.
 CURRENT_VERSION: 0.9.1
-BASE_HEAD_FOR_CURRENT_CHECKPOINT: 9121384da251a05ff116b4a4c6afbe14c1b5e8af (P5 source delivery, Acceptance section 158)
-CURRENT_TASK_DELIVERY: Six-page workbench and three evidence layers accepted within the final delivery matrix; see §157.
+BASE_HEAD_FOR_CURRENT_CHECKPOINT: 622cc199468f957fec8da9f12c3aaf251fbe101c plus RC5 and P0-02 through P0-05 worktree revisions (Acceptance §§161–169).
+CURRENT_TASK_DELIVERY: Workbench static review and scope freeze recorded in Acceptance §180. Current status and remaining gates are in Backlog.
 LAST_COMPLETED_TASK: V091-P5-WORKBENCH-001 — scoped closure approved in §157.
-CURRENT_SUBTASK_DELIVERY: Accepted §145 single-session evidence and §156 PostgreSQL readiness. Deferred coverage is tracked in TODO and the final delivery matrix.
-NEXT_READY_TASK: Await next development instruction.
+CURRENT_SUBTASK_DELIVERY: §179 records the completed acceptance of P2-1 (SQL integrity gate) and P2-2 (active-wait evidence and CLI).
+NEXT_READY_TASK: Await authorization for the remaining P0-06 Stage 2 acceptance items. P0-07 requires separate instruction.
 WAITING_FOR_USER_REVIEW: No outstanding Phase 5 closure review.
-WAITING_FOR_USER_ACTION: Next task selection only.
+WAITING_FOR_USER_ACTION: Review the RC6 release-gate evidence in §182. Follow the Backlog for the remaining Stage 2 gates.
 FOLLOWING_ORDER: Keep Backlog as the status authority. SQL-TIMEOUT-CANCEL-VERIFY-009 remains E2E_PENDING and does not block Phase 5. Oracle Net recovery remains optional research. OFFLINE-RUNTIME-001 and PORTABLE-UPDATE-001 retain their separate acceptance gaps.
 ```
+
+### RC6-P0-06 — 两库并发阻塞定点复验 — 2026-12-06
+
+Acceptance §184 登记两库预算修复、PostgreSQL 降级状态和本轮单次并发复验。原始实机 CLI、HTML、JSON、回滚记录及复审 ZIP 位于 `reports/rc6-real-report-targeted-20261205/final-budget-live-20261206/`。MySQL 已触达既有边数上限，PostgreSQL 在该采样内完整。等待人工审核，再决定候选处理。
+
+### RC6-P0-06 — 四库定向整改后最终交付候选 — 2026-12-06
+
+Acceptance §183 登记 `rc6-fd79e5b4740b` 的发布级离线回归、三个原失败节点的复验、候选源码及 Full／Update 交付。归档在 `reports/rc6-release-final-20261206/`。配套工具包已完成本机自检，等待独立 Windows 断网／升级回滚、浏览器和一次 MySQL 并发定点验收，再提交正式发布审批。Stage 2 覆盖边界沿用 Backlog。
+
+### RC6-P0-06 — 发布级离线门禁复验 — 2026-12-05
+
+Acceptance §182 登记 65 项原失败节点归因和复验，以及一次发布级离线回归通过。候选源码及制品证据从 reports/rc6-release-gate-recheck-20261205/ 定位。浏览器、数据库及独立断网宿主待验范围以 Backlog 为准。
+
+### RC6-P0-06 — 默认双报告与构建准入 — 2026-12-05
+
+Acceptance §181 登记七种场景双报告、定向回归、完整离线回归的实际失败和 Oracle TM 存量归因。本地候选源码清单及构建门禁记录位于 reports/rc6-release-admission-20261205/。待审核项以 Backlog 为准。
+
+### RC6-P0-06 — Workbench 静态复审与发布收口 — 2026-12-05
+
+Acceptance §180 已登记四库静态复审、合成报告、三个 CLI 补验节点与实际浏览器限制。发布候选源码清单及复现方案位于 `reports/rc6-release-candidate-audit-20261205/`。待审核项以 Backlog 为准。
+
+### RC6-P0-06-FIX2 — Stage 2 两项 P2 定向验收 — 2026-12-03
+
+用户批准登记 SQL 完整性门禁（P2-1）及 PostgreSQL 主动等待证据投影与 CLI 多请求展示（P2-2）。Acceptance §179 记录独立复审、P2-1 的历史回放和定向回归、P2-2 的 123 项 JUnit 及受控批次摘要。Stage 2 仍为 PARTIAL，P0-06 为 CODE_COMPLETE，P0-07 为 NOT_STARTED。剩余实机与浏览器验收及单独待审的 `pg_sleep` 分类问题见 Backlog。
+
+### PORTABLE-UPDATE-001 — RC6 便携版 Windows PowerShell 5.1 x64 定向验收 — 2026-12-02
+
+普通、非管理员 Windows Terminal 中的 PS5.1 x64 定向验收为 **VERIFIED**（4 项通过）。已完成 JUnit 原件核对、测试前后 Git 和 111 个文件哈希的审计，以及受控副本归档。环境、四项用例和哈希见 Acceptance §178。Codex 隔离会话的注册表访问限制仍作为环境差异记录。正式发布包在独立、无系统 Python、物理断网主机上的验收仍待完成。
+
+### PORTABLE-UPDATE-001 — RC6 便携版 C 类 PowerShell 7 定向验收 — 2026-12-01
+
+在已核验的 Windows 用户 TEMP 目录完成三种升级转换、自动回滚和手动回滚。5 个定向用例通过，用户文件及纳入校验的自定义驱动证据一致。验收口径、路径和采样体积见 Acceptance §177，原件仍留在 TEMP。PS5.1 策略读取及独立发布环境的余项仍待核验。
+
+### RC6-P0-06-FIX2 第十轮审查缺陷整改 — 2026-11-29
+
+§176 记录版本芯片、请求标题和 KEY 重复的展示整改。剪贴板写入在嵌入式浏览器中未能验证。当时为 CODE_COMPLETE，等待第十一轮独立审查。该轮后续结论为 FAIL，见 `reports/rc6-p0-06-fix2-independent-review.md`。P0-06 未登记 VERIFIED。P0-07 未启动。
+
+### RC6-P0-06-FIX1 HTML 展示整改 — 2026-11-29
+
+§175 记录第九轮审查 FAIL 之后的展示层整改。状态为 CODE_COMPLETE，等待第十轮独立审查。P0-06 未登记 VERIFIED。P0-07 未启动。
+
+### RC6-P0-06 HTML 诊断工作台 — 2026-11-29
+
+§174 记录四库 Slow HTML 使用共享阻塞树和锁资源板。第九轮独立审查 FAIL。
+
+### RC6-P0-05-FIX7 第七轮审查缺陷整改 — 2026-11-29
+
+§173 记录 MySQL Slow 阶段报告在消费者生成前绑定历史 SQL，重复 EVENT_ID 不再任选文本。第八轮独立审查 PASS。
+
+### RC6-P0-05-FIX6 第六轮审查缺陷整改 — 2026-11-29
+
+§172 记录 Oracle 详情只展示已核验事务，以及 MySQL 历史 SQL 由分析层写入根对象后供各渠道读取。第七轮独立审查 FAIL。P0-06 继续暂停。
+
+### RC6-P0-05-FIX5 第五轮审查缺陷整改 — 2026-11-29
+
+§171 记录 Oracle 候选根不再按 SID 借用其他会话身份，以及 MySQL 根卡片展示已核验历史 SQL。第六轮独立审查 FAIL。P0-06 继续暂停。
+
+### RC6-P0-05-FIX4 第四轮审查缺陷整改 — 2026-11-29
+
+§170 记录连接记录缺失、MySQL SQL 归属、Oracle 原生身份、HTML 角色、PID 0 分类和 CP950 子进程解码的离线整改。第五轮独立审查 FAIL。P0-06 继续暂停。
+
+### RC6-P0-05-FIX3 共享阻塞身份归属与统计 — 2026-11-29
+
+§169 记录 SQL Server、MySQL、Oracle 的身份整改和 SQL Server 部分图、PostgreSQL PID 0 的离线核验。等待第四轮独立审查。
+
+### RC6-P0-05-FIX2 共享图消费者与阻塞证据完整性 — 2026-11-28
+
+§168 记录二轮审查发现的三项整改和同次报告验证。全局采集执行与阻塞归因证据分开表达。等待第三轮独立复审。
+
+### RC6-P0-05-FIX 共享阻塞证据整改 — 2026-11-28
+
+§167 记录身份冲突、共享拓扑输出、人工处置门禁及资产隔离整改和离线证据。SQL Server 双重构图保留 P2 性能跟踪。待独立复审。
+
+### RC6-P0-05 四库共享阻塞关系模型 — 2026-11-28
+
+[模型设计](../design/rc6-p0-05-shared-blocking-model.md) 和 §166 记录共享计算、四库接入、验收夹具、质量门禁及受控归档。旧实机证据按原节次保留。现停在人工审阅，后续阶段须单独授权。
+
+### RC6-P0-04 Oracle 阻塞诊断 — 2026-11-28
+
+[四库阻塞诊断交付范围](../PROJECT_RULES.md#四库阻塞诊断交付范围) 已确立。§165 记录 Oracle Free 26ai 的 TX 多等待者、TM 原生模式、空闲事务上一条 SQL、表名不可见降级、同次报告及逐场清理。§164 继续保留初始审计。11gR2、12.2 SE2、RAC 及跨容器未执行实机。本轮停在人工审阅。
+
+### RC4 诊断证据修正
+
+本轮沿用 PORTABLE-UPDATE-001 / OFFLINE-RUNTIME-001，保留 P5 关闭决定。差异化主表、两项独立证据缺陷、Oracle 来源字段及回放范围见 Acceptance §160。保留独立无系统 Python、物理断网及该环境真实升级验收。MySQL 客户端端口原生采集、连接属性、结算后的 CPU_TIME、Oracle 会话累计和区间增量、三库锁对象及锁模式继续留待后续设计。
 
 Acceptance §112 records the completed source closeout and Windows offline regression (1892 passed, 3 skipped). Earlier live results, including scoped SQL Server evidence in §63 and Oracle timeout/recovery in §§103 and 109, remain historical evidence for those runs. They do not complete the P5 scenarios at this GitHub baseline. The Oracle server-stop flag remains false.
 

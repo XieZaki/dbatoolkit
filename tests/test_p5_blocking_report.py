@@ -3,7 +3,7 @@ import json
 from dataclasses import asdict, replace
 
 import pytest
-from test_slow import edge, report
+from test_slow import FIXTURE_LOGIN, edge, report
 
 from dba.core import DatabaseType
 from dba.incident import build_incident_summary, build_priority_candidates
@@ -12,11 +12,14 @@ from dba.reporting import HtmlReportRenderer, build_report_model
 from dba.reporting.model import DEFAULT_HUMAN_REPORT_POLICY
 from dba.reporting.presenters import _native_plan_guidance
 from dba.slow import blocking_graph
+from dba.sql_text_evidence import PLAN_REFERENCE_SKIP_REASON
+
+COMPLETE_SQL = {"sql_text_evidence": {"source_status": "NOT_TRUNCATED", "toolkit_status": "NOT_TRUNCATED"}}
 
 
 def test_real_chain_shape_has_two_propagators_and_preserves_edges():
     rows = [edge(56, 0), edge(57, 56), *(edge(sid, 57) for sid in range(58, 156))]
-    value = report(rows)
+    value = report(rows, [{"session_id": sid, "login_time": FIXTURE_LOGIN} for sid in range(56, 156)])
     graph = value.details["blocking_graph"]
     influence = {item["session_id"]: item for item in graph["influence"]}
     assert graph["children"] == {"56": [57], "57": list(range(58, 156))}
@@ -65,8 +68,8 @@ def test_concurrency_threshold_includes_all_native_requests_not_connections(coun
 @pytest.mark.parametrize("engine,row,command", [
     ("sqlserver", {"session_id": 56}, "sys.dm_exec_query_plan"),
     ("oracle", {"sql_id": "7973bt387z3fu", "child_number": 0}, "DBMS_XPLAN.DISPLAY_CURSOR"),
-    ("mysql", {"sql_text": "SELECT 1"}, "EXPLAIN FORMAT=JSON SELECT 1;"),
-    ("postgresql", {"query": "SELECT 1"}, "EXPLAIN (FORMAT JSON) SELECT 1;"),
+    ("mysql", {"sql_text": "SELECT 1", **COMPLETE_SQL}, "EXPLAIN FORMAT=JSON SELECT 1;"),
+    ("postgresql", {"query": "SELECT 1", **COMPLETE_SQL}, "EXPLAIN (FORMAT JSON) SELECT 1;"),
 ])
 def test_native_plan_commands_are_text_only_and_do_not_mutate_or_connect(engine, row, command, monkeypatch):
     import socket
@@ -81,15 +84,16 @@ def test_native_plan_commands_are_text_only_and_do_not_mutate_or_connect(engine,
     assert DatabaseType(engine).value == engine
 
 
-@pytest.mark.parametrize("row", [
-    {"sql_text": "SELECT 1; DELETE FROM x"},
-    {"sql_text": "UPDATE x SET a=1"},
-    {"sql_text": "SELECT 1", "sql_text_truncated": True}, {},
+@pytest.mark.parametrize(("row", "reason"), [
+    ({"sql_text": "SELECT 1; DELETE FROM x", **COMPLETE_SQL}, "UNKNOWN"),
+    ({"sql_text": "UPDATE x SET a=1", **COMPLETE_SQL}, "UNKNOWN"),
+    ({"sql_text": "SELECT 1", "sql_text_truncated": True}, PLAN_REFERENCE_SKIP_REASON),
+    ({}, PLAN_REFERENCE_SKIP_REASON),
 ])
-def test_unsafe_missing_or_truncated_sql_has_no_explain_command(row):
+def test_unsafe_missing_or_truncated_sql_has_no_explain_command(row, reason):
     for engine in ("mysql", "postgresql"):
         result = _native_plan_guidance(engine, row, "56", DEFAULT_HUMAN_REPORT_POLICY)
-        assert result.startswith("UNKNOWN") and "EXPLAIN " not in result
+        assert result.startswith(reason) and "EXPLAIN " not in result
 
 
 def test_recent_batch_is_context_and_native_values_are_retained():
@@ -98,15 +102,15 @@ def test_recent_batch_is_context_and_native_values_are_retained():
     original = asdict(value)
     page = HtmlReportRenderer().render(build_report_model(value, build_incident_summary(value)))
     assert "最近批处理 SQL（上下文参考）" in page
-    assert "most_recent_sql_handle" in page
-    assert "不等于获取锁的 SQL" in page
+    assert "sys.dm_exec_connections.most_recent_sql_handle" in page
+    assert "不等于获取锁的 SQL，不据此推断锁源头" in page
     assert asdict(value) == original
 
 
 @pytest.mark.parametrize("engine", ["mysql", "postgresql"])
 def test_cte_plan_guidance_preserves_sql_and_redacts_secrets(engine):
     text = "WITH q AS (SELECT 1 AS n) SELECT n FROM q"
-    result = _native_plan_guidance(engine, {"sql_text": text}, "56", DEFAULT_HUMAN_REPORT_POLICY)
+    result = _native_plan_guidance(engine, {"sql_text": text, **COMPLETE_SQL}, "56", DEFAULT_HUMAN_REPORT_POLICY)
     assert text in result
     assert not result.startswith("UNKNOWN")
 
@@ -124,8 +128,8 @@ def test_oracle_missing_or_unsafe_plan_identity_is_unknown(row):
     ("sqlserver", {"session_id": 56, "statement_sql_text": "SELECT 1"}, "sys.dm_exec_query_plan"),
     ("oracle", {"sid": 56, "sql_id": "7973bt387z3fu", "child_number": 0,
                 "sql_text": "SELECT 1 FROM dual"}, "DBMS_XPLAN.DISPLAY_CURSOR"),
-    ("mysql", {"processlist_id": 56, "sql_text": "SELECT 1"}, "EXPLAIN FORMAT=JSON SELECT 1;"),
-    ("postgresql", {"pid": 56, "query": "SELECT 1"}, "EXPLAIN (FORMAT JSON) SELECT 1;"),
+    ("mysql", {"processlist_id": 56, "sql_text": "SELECT 1", **COMPLETE_SQL}, "EXPLAIN FORMAT=JSON SELECT 1;"),
+    ("postgresql", {"pid": 56, "query": "SELECT 1", **COMPLETE_SQL}, "EXPLAIN (FORMAT JSON) SELECT 1;"),
 ])
 def test_native_guidance_reaches_actual_workbench_html(engine, row, command, monkeypatch):
     import socket
@@ -143,7 +147,8 @@ def test_native_guidance_reaches_actual_workbench_html(engine, row, command, mon
 
 
 def test_leaf_waiters_distinguish_direct_and_downstream_scope():
-    value = report([edge(56, 0), edge(57, 56), edge(58, 57), edge(59, 56)])
+    value = report([edge(56, 0), edge(57, 56), edge(58, 57), edge(59, 56)],
+                   [{"session_id": sid, "login_time": FIXTURE_LOGIN} for sid in (56, 57, 58, 59)])
     model = build_report_model(value, build_incident_summary(value))
     rows = next(s for s in model.sections if s.section_id == "wb-sessions").tables[0].rows
     roles = {row[0]: row[-1] for row in rows}

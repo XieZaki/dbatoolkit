@@ -10,6 +10,7 @@ import pytest
 from dba.collectors import CollectorResult
 from dba.core import DatabaseInstance, DatabaseType
 from dba.credentials import MockCredentialProvider, Mode
+from dba.database_errors import normalize_oracle_error
 from dba.errors import ToolkitError
 from dba.incident import build_incident_summary
 from dba.oracle import ORACLE_TOP_SQL_METRICS, OracleAdapter
@@ -77,8 +78,11 @@ def _row(sql_id: str, child: int, value: int, *, plan_hash: int | None = 44,
 def _result(name: str, rows: list[dict[str, Any]], *, success: bool = True,
             error: str | None = None, truncated: bool = False) -> CollectorResult:
     now = datetime.now(timezone.utc)
+    detail = None
+    if error == "PermissionDenied":
+        detail = normalize_oracle_error(RuntimeError("ORA-01031: insufficient privileges")).to_dict()
     return CollectorResult(INSTANCE.id, name, now, now, 1.0, tuple(rows), len(rows),
-                           truncated, success, error)
+                           truncated, success, error, database_error=detail)
 
 
 class FakeOracleAdapter:

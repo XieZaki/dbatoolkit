@@ -4,7 +4,7 @@ risk: READ_ONLY
 timeout_seconds: 10
 max_rows: 2000
 reviewed: true
-description: InnoDB lock waits and blocking thread relationships.
+description: InnoDB wait edges and native requested and held lock metadata, without row key values.
 feature: slow
 version_families:
 - '8.0'

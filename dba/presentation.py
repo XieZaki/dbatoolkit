@@ -12,18 +12,24 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
+from dba.blocking import shared_impact
 from dba.core import DiagnosticReport
-from dba.incident import IncidentSummary
+from dba.incident import IncidentSummary, manual_action_decisions
 from dba.logging import redact
+from dba.postgresql_blocking import verified_lock_wait
 from dba.reporting.normalizers import (
+    blocking_counts_summary,
     display_database_type,
     display_error_message,
     display_error_title,
     display_label,
     display_message,
     display_value,
+    postgresql_client_source,
 )
+from dba.sql_text_evidence import plan_reference_skip_reason, sql_text_evidence_label
 from dba.sqlserver_locks import root_lock_fields
+from dba.top_sql_report import top_sql_error_fields
 
 
 class OutputMode(StrEnum):
@@ -63,7 +69,7 @@ def render_json(value: Any, *, allow_nan: bool = True) -> str:
                       allow_nan=allow_nan)
 
 
-def write_json_report(path: Path, value: Any) -> None:
+def write_json_report(path: Path, value: Any, *, overwrite: bool = True) -> None:
     """Publish a validated, BOM-free UTF-8 report without passing through stdout."""
     text = render_json(value, allow_nan=False) + "\n"
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -76,7 +82,12 @@ def write_json_report(path: Path, value: Any) -> None:
             stream.write(text)
         with temporary.open(encoding="utf-8") as staged:
             json.load(staged)
-        os.replace(temporary, path)
+        if overwrite:
+            os.replace(temporary, path)
+        elif os.name == "nt":
+            temporary.rename(path)
+        else:
+            os.link(temporary, path)
         with path.open(encoding="utf-8") as published:
             json.load(published)
     finally:
@@ -446,6 +457,13 @@ def render_incident_summary(value: IncidentSummary | dict[str, Any], verbose: bo
                   _line("Severity", data.get("severity")),
                   _line("Primary Problem", data.get("primary_problem")),
                   _line("Observed Now", data.get("observed_now"))])
+    if data.get("blocking_evidence_completeness") not in (None, "NOT_APPLICABLE"):
+        lines.append(_line("Blocking Evidence Completeness", data["blocking_evidence_completeness"]))
+    if isinstance(counts := data.get("blocking_counts"), dict):
+        lines.append(blocking_counts_summary(counts))
+    elif (data.get("blocking_evidence_completeness") in {"FAILED", "PARTIAL", "UNKNOWN"}
+          and "blocked_requests" not in data.get("impact", {})):
+        lines.append("阻塞会话总数：未知")
     if data.get("impact"):
         lines.extend(["", "Impact"])
         lines.extend(_line(label.replace("_", " ").title(), count)
@@ -593,6 +611,7 @@ def render_top_sql_human(data: Any) -> str:
         if isinstance(display_value, str):
             display_value = display_value[:256]
         lines.append(_line(label, display_value))
+    lines.extend(_line(label, value) for label, value in top_sql_error_fields(data))
     items: list[Any] = data.get("items", [])
     if not isinstance(items, list):
         items = []
@@ -635,6 +654,8 @@ def render_emergency_triage(report: DiagnosticReport, candidates: tuple[dict[str
                            *, capture_started_at: str, slow_threshold: int = 10) -> str:
     """Render the bounded Chinese first-pass response from current evidence."""
     details = getattr(report, "details", {})
+    shared_counts = shared_impact(details)
+    shared = details.get("shared_blocking_graph")
     title = "数据库性能应急诊断" if report.scenario == "slow" else "数据库空间应急诊断"
     candidate_labels = {
         "ROOT_BLOCKER": "根阻塞", "IDLE_OPEN_TRANSACTION": "未结束事务",
@@ -670,6 +691,46 @@ def render_emergency_triage(report: DiagnosticReport, candidates: tuple[dict[str
              version_label, f"采集开始：{capture_started_at}"]
     if report.scenario == "slow":
         lines.append(f"慢 SQL 阈值：{slow_threshold} 秒")
+        for key, label in (("oracle_lock_evidence_reason", "Oracle 锁明细采集"),
+                           ("wait_detail_reason", "MySQL 等待明细采集")):
+            if isinstance(reason := details.get(key), str) and reason:
+                lines.append(f"{label}：{redact(reason)}")
+        engine = report.instance.db_type.value
+        if engine in {"mysql", "postgresql"}:
+            rows = details.get("active_requests")
+            requests = [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
+            for row in requests[:5]:
+                sid = row.get("processlist_id", row.get("pid"))
+                session = f"会话 {sid if sid is not None else '未知'}"
+                if status_text := sql_text_evidence_label(row):
+                    lines.append(f"{session} SQL 文本完整性：{status_text}")
+                if skip_reason := plan_reference_skip_reason(row):
+                    lines.append(f"{session} {skip_reason}")
+            if len(requests) > 5:
+                lines.append(f"另有 {len(requests) - 5} 条 SQL 文本完整性记录，详见报告。")
+        if isinstance(shared, dict):
+            lines.append(f"阻塞证据完整性：{shared['completeness']}（仅已观察子图）")
+            if isinstance(counts := shared.get("blocking_counts"), dict):
+                lines.append(blocking_counts_summary(counts))
+            if report.instance.db_type.value == "oracle":
+                oracle_native_only = [row for row in shared["native_edges"] if row["status"] != "OBSERVED"]
+                for row in oracle_native_only[:5]:
+                    lines.append(f"原生阻塞观察（待核验）：{row['blocked']} ← {row['blocker']} · {row['status']}")
+            if report.instance.db_type.value == "mysql":
+                unbound = [row for row in details.get("active_requests", ())
+                           if row.get("request_session_identity") not in (None, "MATCHED")]
+                for row in unbound[:5]:
+                    lines.append(f"原生请求归属（待核验）：连接 {row.get('processlist_id')} · "
+                                 f"线程 {row.get('thread_id')} · {row['request_session_identity']}")
+            if report.instance.db_type.value == "sqlserver":
+                native_only = [row for row in details.get("all_requests", ())
+                               if row.get("blocking_attribution_status") not in (None, "OBSERVED", "CYCLE")]
+                for row in native_only[:5]:
+                    lines.append(f"原生阻塞观察（待核验）：SID {row['session_id']} ← "
+                                 f"{row['blocking_session_id']} · {row['blocking_attribution_status']}")
+        longest_oracle_wait = details.get("oracle_longest_lock_wait_us")
+        if report.instance.db_type.value == "oracle" and type(longest_oracle_wait) is int:
+            lines.append(f"已观察最长锁等待：{longest_oracle_wait / 1000:,.3f} ms")
         concurrency = details.get("concurrency", {})
         if isinstance(concurrency, dict):
             count = next((concurrency[key] for key in
@@ -682,6 +743,13 @@ def render_emergency_triage(report: DiagnosticReport, candidates: tuple[dict[str
                 lines.append(f"活动/连接会话：{count}")
             if blocked is not None:
                 lines.append(f"阻塞会话/请求：{blocked}")
+            elif report.instance.db_type.value in {"mysql", "postgresql"} and "blocked_sessions" in concurrency:
+                lines.append("阻塞会话：未知")
+            if (lock_waits := concurrency.get("innodb_lock_wait_sessions")):
+                lines.append(f"InnoDB LOCK WAIT：{lock_waits} 个已核验会话")
+            if pg_lock_waits := concurrency.get("lock_wait_sessions"):
+                events = "、".join(f"{event} {count}" for event, count in details["pg_lock_wait_events"].items())
+                lines.append(f"PostgreSQL 锁等待：{pg_lock_waits} 个已观测会话（{events}）")
             if tx is not None:
                 lines.append(f"事务相关计数：{tx}")
         lines.extend(("", "【现场初步判断】"))
@@ -708,8 +776,9 @@ def render_emergency_triage(report: DiagnosticReport, candidates: tuple[dict[str
             lines.append("当前证据没有可列出的会话候选。")
         for item in candidates:
             category_values = item.get("categories", [item.get("category")])
-            category = " / ".join(candidate_labels.get(str(value), "待核查会话")
-                                  for value in category_values)
+            root_status = shared_counts.get(str(item.get("session_key") or item.get("session_id")), {}).get("root_status")
+            category = " / ".join("根阻塞候选" if value == "ROOT_BLOCKER" and root_status == "ROOT_CANDIDATE"
+                                  else candidate_labels.get(str(value), "待核查会话") for value in category_values)
             lines.append(f"{item['rank']}. 会话 {item['session_id']}｜{category}")
             labels = item.get("classification_labels", [])
             if labels:
@@ -758,7 +827,14 @@ def render_emergency_triage(report: DiagnosticReport, candidates: tuple[dict[str
                                  f"{item['transaction_start_time_text']}")
                 if item.get("transaction_start_time_source"):
                     lines.append(f"   时间来源：{item['transaction_start_time_source']}")
-            lines.append(f"   用户：{item.get('username') or 'N/A'}；主机：{item.get('host') or 'N/A'}；IP：{item.get('client_ip') or 'N/A'}；应用：{item.get('application') or 'N/A'}；状态：{item.get('state') or 'N/A'}")
+            pg_source = item.get("session_source")
+            if report.instance.db_type.value == "postgresql" and isinstance(pg_source, dict):
+                _, _, endpoint, hostname = postgresql_client_source(pg_source)
+                host_label = f"主机：{hostname}；" if hostname else ""
+                lines.append(f"   用户：{pg_source.get('usename') or '未知'}；{host_label}数据库观测对端：{endpoint}；"
+                             f"应用：{pg_source.get('application_name') or '未知'}；状态：{item.get('state') or '未知'}")
+            else:
+                lines.append(f"   用户：{item.get('username') or 'N/A'}；主机：{item.get('host') or 'N/A'}；IP：{item.get('client_ip') or 'N/A'}；应用：{item.get('application') or 'N/A'}；状态：{item.get('state') or 'N/A'}")
             if item.get("mysql_connection_id") is not None:
                 candidate_identity = (
                     f"MySQL 连接 ID：{item['mysql_connection_id']}；"
@@ -780,7 +856,11 @@ def render_emergency_triage(report: DiagnosticReport, candidates: tuple[dict[str
                 for label, value in root_lock_fields(details.get("lock_resources"), sqlserver_root,
                                                      item.get("session_id")):
                     lines.append(f"   {label}：{value}")
-            if item.get("mysql_connection_id") is not None:
+            impact_row = shared_counts.get(str(item.get("session_id")))
+            if item.get("mysql_connection_id") is not None and impact_row and impact_row["root_status"]:
+                lines.append(f"   直接影响：{impact_row['direct']}；间接影响：{impact_row['indirect']}；"
+                             f"总影响：{impact_row['total']}")
+            elif item.get("mysql_connection_id") is not None and "shared_blocking_graph" not in details:
                 root_evidence = next((root for root in details.get("roots", [])
                                       if isinstance(root, dict) and str(root.get("processlist_id"))
                                       == str(item["mysql_connection_id"])), {})
@@ -851,10 +931,55 @@ def render_emergency_triage(report: DiagnosticReport, candidates: tuple[dict[str
                         lines.append("   说明：明确的主动等待，不代表数据库资源瓶颈。")
                     elif wait.get("request_interpretation"):
                         lines.append(f"   说明：{wait['request_interpretation']}")
+                    if engine == "postgresql":
+                        session = f"会话 {pid if pid is not None else '未知'}"
+                        status_text = sql_text_evidence_label(wait) or "未知（未采集 SQL 文本完整性证据）"
+                        lines.append(f"   {session} SQL 文本完整性：{status_text}")
+                        if skip_reason := plan_reference_skip_reason(wait):
+                            lines.append(f"   {session} {skip_reason}")
+        pg_locks = details.get("pg_blocking_evidence") if report.instance.db_type.value == "postgresql" else None
+        if isinstance(pg_locks, dict) and pg_locks.get("waitstart_supported") is False and not pg_locks.get("edges"):
+            lines.append("锁采集限制：PG13 无 waitstart。")
+        if isinstance(pg_locks, dict) and pg_locks.get("edges"):
+            lines.extend(("", f"【PostgreSQL 原生锁证据】{pg_locks.get('status', 'UNKNOWN')}"))
+            wait_summary = pg_locks.get("wait_summary", {})
+            longest = wait_summary.get("longest_ms")
+            if type(longest) is int:
+                scope = "部分采样" if wait_summary.get("status") == "PARTIAL" else "本次采样"
+                lines.append(f"最长锁等待：{longest:,} ms（{scope}）")
+            elif pg_locks.get("waitstart_supported") is False:
+                lines.append("采集限制：PG13 无 waitstart。")
+            else:
+                lines.append(f"最长锁等待：未知（{wait_summary.get('status', 'UNKNOWN')}）")
+            if pg_locks.get("reason"):
+                lines.append(f"锁采集说明：{pg_locks['reason']}")
+            identities = pg_locks.get("session_identities", {})
+            for edge in list({(edge["blocked_pid"], edge["blocker_pid"]): edge
+                              for edge in pg_locks["edges"]}.values())[:5]:
+                lock = edge.get("waiting_lock") or {}
+                verified = verified_lock_wait(edge, identities.get(str(edge["blocked_pid"]), {}))
+                duration = verified[1] if verified else None
+                resource = ".".join(str(lock[key]) for key in ("object_schema", "object_name") if lock.get(key))
+                if not resource and lock.get("transactionid") is not None:
+                    resource = f"transactionid={lock['transactionid']}"
+                if not resource and lock.get("relation") is not None:
+                    resource = f"database={lock.get('database')} · relation={lock['relation']}"
+                label = {"HARD": "硬阻塞", "SOFT": "软阻塞", "UNKNOWN": "未知"}.get(edge.get("relation_type"), "未知")
+                wait_text = f"{duration} ms" if type(duration) is int else "未知"
+                blocker = "0（预备事务）" if edge.get("prepared_transaction") else edge["blocker_pid"]
+                wait_suffix = f" · 锁等待 {wait_text}" if verified else ""
+                edge_identity_status = next((str(edge[key])
+                                             for key in ("blocker_identity_status", "blocked_identity_status")
+                                             if edge.get(key) == "IDENTITY_CONFLICT"), "")
+                label = f"{edge_identity_status}（原生阻塞观察，待核验）" if edge_identity_status else label
+                lines.append(f"PID {edge['blocked_pid']} ← {blocker} · {label} · "
+                             f"{resource or lock.get('locktype') or '资源未知'}{wait_suffix}")
+            lines.append("终端展示前五条唯一关系，完整原生证据见同次 JSON。")
         lines.extend(("", "【处置提示】",
                       "人工操作前重新核对会话 ID、登录时间、用户、主机、应用及事务身份。",
                       "终止可能触发回滚、额外 I/O、日志/Undo 压力和应用错误；终止不保证立即恢复。Toolkit 未执行任何处置命令。"))
-        decisions = details.get("manual_action_decisions", [])
+        decisions = (manual_action_decisions(report) if "shared_blocking_graph" in details
+                     else details.get("manual_action_decisions", []))
         if isinstance(decisions, (list, tuple)) and decisions:
             lines.extend(("", "【人工处置参考】"))
             for decision in decisions:
@@ -866,16 +991,29 @@ def render_emergency_triage(report: DiagnosticReport, candidates: tuple[dict[str
                                  item.get("session_key") if report.instance.db_type.value == "oracle"
                                  else _first(item, "session_id", "pid", "processlist_id", "sid"))
                              == str(target)), {})
-                blocked = _first(root, "blocked_count", "blocked_session_count")
+                impact = shared_counts.get(str(target))
+                if "shared_blocking_graph" in details and (not impact or not impact["root_status"]):
+                    continue
+                blocked = impact["total"] if impact else _first(root, "blocked_count", "blocked_session_count")
                 status = _first(root, "status", "command_name", "state", "state_name")
                 manual_action = root.get("manual_action", {})
                 transaction = (root.get("unfinished_transaction_confirmed") is True
                                or _first(root, "trx_id", "transaction_id") not in (None, ""))
-                lines.append(f"根阻塞会话：{target if target is not None else 'UNKNOWN'}")
+                root_label = "根阻塞候选" if impact and impact["root_status"] == "ROOT_CANDIDATE" else "根阻塞会话"
+                lines.append(f"{root_label}：{target if target is not None else 'UNKNOWN'}")
                 if report.instance.db_type.value == "oracle":
                     lines.append(f"INST_ID / SID / SERIAL#：{root.get('inst_id') or '未知'} / {root.get('sid') or '未知'} / {root.get('serial_number') or '未知'}")
+                    age = root.get("transaction_age_seconds")
+                    if type(age) is int:
+                        lines.append(f"未结束事务年龄：{age} 秒")
+                    source = " · ".join(str(root[key]) for key in (
+                        "username", "machine", "client_port", "program", "module") if root.get(key))
+                    if source:
+                        lines.append(f"会话来源：{source}")
                 lines.append(f"影响会话：{blocked if blocked is not None else 0}")
-                if root.get("direct_blocked_count") is not None:
+                if impact:
+                    lines.append(f"直接影响：{impact['direct']}；间接影响：{impact['indirect']}；总影响：{impact['total']}")
+                elif root.get("direct_blocked_count") is not None:
                     lines.append(f"直接影响：{root['direct_blocked_count']}；间接影响：{root.get('indirect_blocked_count', 0)}；总影响：{blocked or 0}")
                 lines.append(f"状态：{status or 'UNKNOWN'}")
                 if report.instance.db_type.value == "oracle":
@@ -892,22 +1030,27 @@ def render_emergency_triage(report: DiagnosticReport, candidates: tuple[dict[str
                 lines.append(f"{transaction_prefix}：{transaction_text}")
                 if report.instance.db_type.value == "oracle":
                     manual_action = root.get("manual_action", {})
-                    sql_text = root.get("current_sql") or root.get("current_sql_reason") \
-                        or "未获取到对应 SQL 文本，原因未确认"
-                    previous_text = root.get("previous_sql") or root.get("previous_sql_reason") \
-                        or "未获取到对应 SQL 文本，原因未确认"
-                    sql_text = " ".join(str(sql_text).split())
-                    previous_text = " ".join(str(previous_text).split())
-                    sql_text = sql_text[:500] + ("…（摘要截断）" if len(sql_text) > 500 else "")
-                    previous_text = previous_text[:500] + ("…（摘要截断）"
-                                                           if len(previous_text) > 500 else "")
-                    lines.extend(("【根阻塞 SQL 上下文】",
-                                  f"当前 SQL_ID：{root.get('current_sql_id') or '未获取'}",
-                                  f"当前 SQL：{sql_text}",
-                                  f"PREV_SQL_ID：{root.get('prev_sql_id') or '未获取'}",
-                                  f"上一条 SQL：{previous_text}",
-                                  root.get("previous_sql_cause_note") or
-                                  "上一条 SQL 不等于一定是持锁 SQL。"))
+                    current, previous = root.get("current_sql"), root.get("previous_sql")
+                    if current or previous:
+                        summary_text = " ".join(str(current or previous).split())
+                        truncated = root.get("current_sql_truncated" if current else "previous_sql_truncated")
+                        excerpt = summary_text[:500] + ("…（已截断）" if truncated or len(summary_text) > 500 else "")
+                        if current:
+                            lines.extend((f"当前 SQL_ID：{root.get('current_sql_id')}", f"当前 SQL：{excerpt}"))
+                        else:
+                            lines.extend((f"PREV_SQL_ID：{root.get('prev_sql_id')}", f"上一条 SQL：{excerpt}",
+                                          root.get("previous_sql_cause_note") or
+                                          "上一条 SQL 不等于一定是持锁 SQL。"))
+                    for lock in details.get("oracle_lock_resources", []):
+                        if not isinstance(lock, dict) or f"{lock.get('inst_id')}:{lock.get('blocker_sid')}" != target:
+                            continue
+                        obj = ".".join(str(lock[field]) for field in
+                                       ("database_name", "object_schema", "object_name") if lock.get(field))
+                        object_suffix = f" · {obj}" if lock.get("object_name") else ""
+                        lines.append(
+                            f"等待者 {lock['inst_id']}:{lock['blocked_sid']} · {lock['lock_type']} "
+                            f"({lock['lock_id1']}, {lock['lock_id2']}) · "
+                            f"持有模式 {lock['held_mode']} / 请求模式 {lock['request_mode']}{object_suffix}")
                     checks = manual_action.get("identity_evidence", {}).get("session_checks", {}) \
                         if isinstance(manual_action, dict) and isinstance(
                             manual_action.get("identity_evidence"), dict) else {}
@@ -933,6 +1076,12 @@ def render_emergency_triage(report: DiagnosticReport, candidates: tuple[dict[str
                         lines.append(f"事务持续：{root['transaction_age_seconds']} 秒")
                     lines.append(f"事务身份质量：{root.get('transaction_identity_quality') or 'UNKNOWN'}")
                 elif report.instance.db_type.value == "postgresql":
+                    address, port, endpoint, hostname = postgresql_client_source(root)
+                    host_label = f"；客户端主机：{hostname}" if hostname else ""
+                    lines.append(f"数据库观测对端：{endpoint}；客户端 IP：{address}；客户端源端口：{port}{host_label}")
+                    lines.append(f"数据库：{root.get('datname') or '未知'}；用户：{root.get('usename') or '未知'}；"
+                                 f"应用程序：{root.get('application_name') or '未知'}")
+                    lines.append("对端地址可能经过 NAT、代理或连接池。")
                     lines.append(f"backend_start：{root.get('backend_start') or '未采集'}；xact_start：{root.get('xact_start') or '未采集'}")
                 if _first(root, "transaction_id", "trx_id") is not None:
                     if report.instance.db_type.value == "mysql":
@@ -940,6 +1089,36 @@ def render_emergency_triage(report: DiagnosticReport, candidates: tuple[dict[str
                         lines.append(f"MySQL 连接 ID：{root.get('processlist_id', target)}；Performance Schema THREAD_ID：{root.get('thread_id') or 'N/A'}")
                     else:
                         lines.append(f"事务标识：{_first(root, 'transaction_id', 'trx_id')}")
+                if report.instance.db_type.value == "mysql":
+                    lines.append(f"会话状态：{root.get('command_name') or '未知'}")
+                    current_sql = root.get("current_sql")
+                    last_sql = root.get("last_sql")
+                    if current_sql:
+                        lines.append(f"当前 SQL：{current_sql}")
+                    if last_sql:
+                        lines.append("上一条 SQL（历史记录，不是当前执行语句；事务归属未证实）："
+                                     f"{last_sql}")
+                        source = root.get("last_sql_source") or "matched_request"
+                        thread_id = root.get("last_sql_thread_id")
+                        event_id = root.get("last_sql_event_id")
+                        lines.append(
+                            f"历史来源：{source} · THREAD_ID {thread_id if thread_id is not None else 'N/A'}"
+                            + (f" · EVENT_ID {event_id}" if type(event_id) is int else ""))
+                        lines.append(str(root.get("last_sql_reason") or
+                                         "事务归属未确认，不能据此认定持锁语句。"))
+                    elif root.get("last_sql_identity_status") == "AMBIGUOUS_EVENT_ID":
+                        if not current_sql:
+                            lines.append("当前 SQL：无")
+                        lines.append("历史 SQL：无法唯一确定")
+                        if root.get("last_sql_reason"):
+                            lines.append(str(root["last_sql_reason"]))
+                    elif not current_sql:
+                        lines.append("当前 SQL：无")
+                        if root.get("command_name") == "Sleep":
+                            lines.append("历史 SQL：未采集")
+                            reason = root.get("last_sql_reason")
+                            if isinstance(reason, str) and reason != "未采集历史记录":
+                                lines.append(reason)
                 identity_quality = _first(root, "identity_quality", "transaction_identity_quality") or "需要人工重新核对"
                 lines.append(f"身份状态：{identity_quality}")
                 if decision.get("status") == "AVAILABLE":

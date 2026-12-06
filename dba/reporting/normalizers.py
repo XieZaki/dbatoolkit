@@ -3,7 +3,31 @@
 from __future__ import annotations
 
 import re
+from ipaddress import ip_interface
 from typing import Any
+
+
+def postgresql_client_source(row: dict[str, Any]) -> tuple[str, str, str, str]:
+    """Format the observed database peer while preserving raw values in JSON."""
+    address = row.get("client_addr")
+    port = row.get("client_port")
+    hostname = row.get("client_hostname")
+    try:
+        ip = ip_interface(address).ip if isinstance(address, str) and address else None
+    except ValueError:
+        ip = None
+    address_text = str(ip) if ip is not None else "未知"
+    tcp_port = type(port) is int and 0 < port <= 65535
+    port_text = str(port) if tcp_port else "未知"
+    if type(port) is int and port == -1:
+        port_text = "本地 Unix 套接字（无 TCP 端口）"
+        if ip is None:
+            address_text = "本地 Unix 套接字"
+    endpoint = address_text
+    if ip is not None and tcp_port:
+        endpoint = f"[{ip}]:{port}" if ip.version == 6 else f"{ip}:{port}"
+    hostname_text = f"{hostname}（数据库已提供）" if isinstance(hostname, str) and hostname else ""
+    return address_text, port_text, endpoint, hostname_text
 
 _REQUEST_STATUS_LABELS = {
     "RUNNABLE": "可运行", "RUNNING": "运行中", "SUSPENDED": "挂起", "SLEEPING": "空闲",
@@ -20,7 +44,11 @@ DISPLAY_LABELS = {
     "NOT_DETECTED": "未观测到",
     "NOT_ASSESSED": "未评估",
     "BLOCKING": "锁与阻塞",
-    "IDLE_TRANSACTION": "长期未提交事务",
+    "INNODB_LOCK_WAIT": "InnoDB 锁等待",
+    "LOCK_WAIT": "锁等待",
+    "Lock Wait Sessions": "已观测锁等待会话",
+    "Innodb Lock Wait Sessions": "InnoDB LOCK WAIT 已核验会话",
+    "IDLE_TRANSACTION": "未结束事务",
     "LONG_RUNNING_SQL": "慢 SQL",
     "WAITING_SQL": "需关注的请求等待",
     "HIGH_CONCURRENCY": "高并发",
@@ -41,7 +69,7 @@ DISPLAY_LABELS = {
     "Root Cause Candidate": "根因候选",
     "Recent SQL Evidence": "最近执行 SQL",
     "Blocking Analysis": "锁与阻塞链",
-    "Transaction Analysis": "长期未提交事务",
+    "Transaction Analysis": "事务分析",
     "Session Identity": "会话身份与来源",
     "Request Runtime": "请求运行信息",
     "Workload Summary": "当前数据库状态",
@@ -353,6 +381,8 @@ DISPLAY_LABELS = {
     "Review the execution plan and runtime metrics in the detailed report.": "在详细报告中核查执行计划和运行指标。",
     "Review replication transport, apply state, and vendor evidence with the database owner.": "与数据库负责人共同核查复制传输、应用状态和数据库证据。",
     "Review the detailed report and validate the observed database impact.": "核查详细报告，并结合业务证据确认观测到的数据库影响。",
+    "Review the InnoDB lock-wait sessions and verify the blocking chain before intervention.": "复核 InnoDB 锁等待会话，确认阻塞链后再决定是否处置。",
+    "Review the observed PostgreSQL lock waits and verify the blocking chain before intervention.": "复核原生锁等待会话，确认阻塞链后再决定是否处置。",
     "No obvious active database-side issue detected in this snapshot.": "当前快照未发现明显的数据库侧活动异常。",
     "Review the observed replication evidence with the database owner; Toolkit performs no repair.": "与数据库负责人共同核查复制证据；Toolkit 不执行修复。",
     "No replication configuration was observed on this instance.": "当前实例未观测到复制配置。",
@@ -968,6 +998,15 @@ def display_slow_label(value: str) -> str:
     if match := re.fullmatch(r"Root blocker affecting (\d+) sessions", value):
         return f"根阻塞会话影响 {match[1]} 个会话"
     return _SLOW_HTML_LABELS.get(value.casefold(), display_label(value))
+
+
+def blocking_counts_summary(counts: dict[str, int]) -> str:
+    return " · ".join(f"{label} {counts[key]}" for key, label in (
+        ("native_observation_count", "原生阻塞观察"),
+        ("confirmed_session_blocked_count", "已确认受阻会话"),
+        ("prepared_transaction_blocking_count", "预备事务阻塞提示"),
+        ("unverified_blocking_count", "未核验阻塞观察"),
+    ))
 
 
 def display_slow_wait(value: str) -> str:

@@ -47,7 +47,8 @@ class DatabaseErrorDetail:
 
 
 _SECRET = re.compile(
-    r"""(?i)(?P<key>\b(?:password|passwd|pwd|secret|token|access_token|uid|user(?:name|\s+id)?))"""
+    r"""(?i)(?P<key>\b(?:password|passwd|pwd|secret|token|access_token|uid|user(?:name|\s+id)?"""
+    r"""|dsn|connection[ _-]?string))"""
     r"""(?P<sep>["']?\s*[:=]\s*)(?:\{(?:[^}]|}})*\}|N?"(?:[^"\\]|\\.|"")*"|"""
     r"""N?'(?:[^'\\]|\\.|'')*'|[^;\s,)]+)"""
 )

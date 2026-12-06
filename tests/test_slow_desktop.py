@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from test_slow import INSTANCE, edge, report, sample
+from test_slow import FIXTURE_LOGIN, INSTANCE, edge, report, sample
 from test_sqlserver import ROOT
 
 from dba.cli import _redact_diagnostic_json
@@ -32,7 +32,7 @@ def _session_filters(page: str) -> dict[str, str]:
 
 
 def _sleeping(*session_ids: int) -> list[dict[str, Any]]:
-    return [dict(session_id=sid, status="sleeping") for sid in session_ids]
+    return [dict(session_id=sid, status="sleeping", login_time=FIXTURE_LOGIN) for sid in session_ids]
 
 
 def test_session_filters_keep_observed_roles_and_drawer_targets() -> None:
@@ -43,9 +43,15 @@ def test_session_filters_keep_observed_roles_and_drawer_targets() -> None:
     value.details["priority_candidates"] = build_priority_candidates(value, include_blocking_victims=True)
     page = _page(value)
     groups = _session_filters(page)
-    assert groups == {"51": "blocking", "55": "blocked", "56": "idle", "57": "active"}
+    assert groups == {"51": "blocking", "55": "blocked", "56": "clear", "57": "clear"}
     select = page.split('id="sessionFilter"', 1)[1].split("</select>", 1)[0]
-    assert re.findall(r'<option value="([^"]+)">', select) == ["all", "blocking", "blocked", "active", "idle"]
+    assert re.findall(r'<option value="([^"]+)">', select) == [
+        "all", "blocking", "candidate", "blocked", "clear", "unknown",
+    ]
+    states = page.split('id="sessionStateFilter"', 1)[1].split("</select>", 1)[0]
+    assert '<option value="sleeping">' in states
+    assert 'data-session="57" data-filter="clear" data-native-state="sleeping"' in page
+    assert "SELECT 57" in page
     assert re.findall(r'data-detail-index="(\d+)"', page) == re.findall(r'data-session-detail="(\d+)"', page)
     assert 'data-open-session="51"' in page and 'href="#current-request-001"' in page
     assert "直接等待者" in page and "LCK_M_S" in page and "SELECT 55" in page
@@ -58,8 +64,10 @@ def test_multiple_blockers_and_intermediate_waiters_are_filtered_by_role() -> No
         edge(54, 55, status="suspended"),
     ], sessions=_sleeping(51, 52, 54, 55))
     page = _page(value)
-    assert _session_filters(page) == {"51": "blocking", "52": "blocking", "54": "blocked", "55": "blocked"}
-    assert "51、52" in page and "中间阻塞" in page and "下游等待者" in page
+    assert _session_filters(page) == {"51": "candidate", "52": "candidate", "54": "blocked", "55": "blocked"}
+    assert "根阻塞候选" in page and "KILL 51" not in page and "KILL 52" not in page
+    assert "直接阻塞者 51" in page and "其他阻塞者 52" in page
+    assert "中间阻塞" in page and "下游等待者" in page
 
 
 def test_incomplete_blocking_data_keeps_confirmed_edges_and_explicit_unknowns() -> None:
@@ -73,10 +81,12 @@ def test_incomplete_blocking_data_keeps_confirmed_edges_and_explicit_unknowns() 
         sample("transactions", []),
     ), SQLServerSettings())
     assert _session_filters(_page(value)) == {
-        "51": "blocking", "55": "blocked", "56": "unknown", "57": "unknown", "58": "unknown",
+        "51": "candidate", "55": "blocked", "56": "unknown", "57": "unknown", "58": "unknown",
     }
+    assert "KILL 51" not in _page(value)
     # Older or incomplete reports may carry only the direct request relation.
     value.details.pop("blocking_graph")
+    value.details.pop("shared_blocking_graph")
     assert _session_filters(_page(value)) == {
         "51": "unknown", "55": "blocked", "56": "unknown", "57": "unknown", "58": "unknown",
     }
@@ -106,12 +116,16 @@ def test_slow_header_and_copy_deduplicate_only_equal_display_labels(
     payload = re.search(r'id="copySummary" type="button" data-copy="([^"]*)"', page)
     assert payload is not None
     status_fields = [line for line in unescape(payload[1]).splitlines() if line.startswith("状态：")]
-    assert len(status_fields) == 1 and status_fields[0].startswith(f"状态：{copy_label}；问题：")
+    assert len(status_fields) == 1
+    if tone == "clear":
+        assert status_fields[0] == f"状态：{copy_label}"
+    else:
+        assert status_fields[0].startswith(f"状态：{copy_label}；问题：")
     assert render_json({"report": asdict(value), "incident_summary": asdict(incident)}) == before
 
 
 def _connection(sid: int, identity: str, *, port: int | None = 52341, transport: str = "TCP",
-                parent: str | None = None, login_time: str | None = None) -> dict[str, Any]:
+                parent: str | None = None, login_time: str | None = FIXTURE_LOGIN) -> dict[str, Any]:
     return {"session_id": sid, "connection_id": identity, "parent_connection_id": parent,
             "net_transport": transport, "client_tcp_port": port, "session_login_time": login_time}
 
@@ -144,7 +158,10 @@ def test_client_tcp_port_status_agrees_between_raw_json_and_html(
     assert dict(sections["current-request-001"].detail_fields)["客户端源端口"] == label
     assert dict(sections["wb-root-blocker-001"].fields)["客户端源端口"] == "52051"
     page = HtmlReportRenderer().render(model)
-    assert f"<dt>客户端源端口</dt><dd>{label}</dd>" in page
+    if label in {"未知", "未采集"}:
+        assert f"<dt>客户端源端口</dt><dd>{label}</dd>" not in page
+    else:
+        assert f"<dt>客户端源端口</dt><dd>{label}</dd>" in page
     assert 'class="detail-label">客户端源端口</span><strong>52056</strong>' in page
 
 
@@ -196,14 +213,17 @@ def test_reused_session_id_does_not_borrow_port_from_another_login() -> None:
     assert value.details["all_sessions"][0]["client_tcp_port_status"] == "NO_MATCH"
 
 
-def test_duplicate_root_session_preserves_ambiguity_in_json_and_root_card() -> None:
+def test_duplicate_root_session_preserves_ambiguity_without_a_root_card() -> None:
     value = report([edge(55, 51)], sessions=_sleeping(51, 51, 55),
                    connections=[_connection(51, "first"), _connection(51, "second", port=52342)])
-    root = value.details["roots"][0]
-    assert root["client_tcp_port"] is None and root["client_tcp_port_status"] == "AMBIGUOUS"
+    assert not value.details["roots"]
+    shared = value.details["shared_blocking_graph"]
+    assert "51" in shared["unresolved_nodes"]
+    candidates = [row for row in value.details["all_sessions"] if row["session_id"] == 51]
+    assert len(candidates) == 2
+    assert all(row["client_tcp_port"] is None for row in candidates)
     model = build_report_model(value, build_incident_summary(value))
-    section = next(item for item in model.sections if item.section_id == "wb-root-blocker-001")
-    assert dict(section.fields)["客户端源端口"] == "无法唯一确认"
+    assert all(item.section_id != "wb-root-blocker-001" for item in model.sections)
 
 
 @pytest.mark.parametrize(("error_type", "status", "label"), [
@@ -227,7 +247,11 @@ def test_unavailable_connections_keep_session_and_request_evidence(
     assert all(row["client_tcp_port_status"] == status for row in value.details["all_sessions"])
     assert value.details["blocking_graph"]["roots"] == [51]
     page = _page(value)
-    assert "SELECT 55" in page and f"<dt>客户端源端口</dt><dd>{label}</dd>" in page
+    assert "SELECT 55" in page
+    if label in {"未知", "未采集"}:
+        assert f"<dt>客户端源端口</dt><dd>{label}</dd>" not in page
+    else:
+        assert f"<dt>客户端源端口</dt><dd>{label}</dd>" in page
 
 
 def test_truncated_connections_keep_exact_request_but_cannot_confirm_session_uniqueness() -> None:

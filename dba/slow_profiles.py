@@ -117,17 +117,17 @@ SLOW_SQL_PROFILES: dict[str, dict[str, str]] = {
     "oracle12c_121_slow": {
         "active_sessions": "active_sessions", "active_requests": "active_requests",
         "transactions": "transactions", "blocking": "blocking_basic",
-        "previous_sql": "previous_sql",
+        "previous_sql": "previous_sql", "blocking_locks": "blocking",
     },
     "oracle12c_122_slow": {
         "active_sessions": "active_sessions", "active_requests": "active_requests",
         "transactions": "transactions", "blocking": "blocking_basic",
-        "previous_sql": "previous_sql",
+        "previous_sql": "previous_sql", "blocking_locks": "blocking",
     },
     "oracle_modern_slow": {
         "active_sessions": "active_sessions", "active_requests": "active_requests",
         "transactions": "transactions", "blocking": "blocking_basic",
-        "previous_sql": "previous_sql",
+        "previous_sql": "previous_sql", "blocking_locks": "blocking",
     },
 }
 
@@ -140,9 +140,9 @@ SLOW_OPTIONAL_COLLECTORS: dict[str, tuple[str, ...]] = {
     "mysql84_slow": ("transactions", "blocking", "recent_statements"),
     "pg13_18_slow": ("long_running", "transactions", "blocking"),
     "oracle11gr2_slow": ("transactions", "blocking", "previous_sql"),
-    "oracle12c_121_slow": ("transactions", "blocking", "previous_sql"),
-    "oracle12c_122_slow": ("transactions", "blocking", "previous_sql"),
-    "oracle_modern_slow": ("transactions", "blocking", "previous_sql"),
+    "oracle12c_121_slow": ("transactions", "blocking", "previous_sql", "blocking_locks"),
+    "oracle12c_122_slow": ("transactions", "blocking", "previous_sql", "blocking_locks"),
+    "oracle_modern_slow": ("transactions", "blocking", "previous_sql", "blocking_locks"),
 }
 
 SLOW_REQUIRED_COLLECTORS: dict[str, tuple[str, ...]] = {

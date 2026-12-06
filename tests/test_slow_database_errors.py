@@ -194,6 +194,8 @@ def test_slow_preserves_dbapi_error_in_report_and_jsonl(
     if engine == "postgresql" and not timeout_case:
         assert error["detail"] == "detail sentinel"
     html = Path(document["report_path"]).read_text(encoding="utf-8")
+    saved = Path(document["report_path"]).with_suffix(".json")
+    assert json.loads(saved.read_bytes().decode("utf-8")) == document
     assert "失败" in html and driver_name in html and expected_category in html
     assert execution["script_path"] in html
     assert message.replace("'", "&#x27;") in html
@@ -228,6 +230,10 @@ def test_sqlserver_late_error_keeps_prior_session_evidence(
     output = capsys.readouterr().out
     if failure_stage:
         document = json.loads(output)
+        saved = json.loads((tmp_path / "slow.json").read_bytes().decode("utf-8"))
+        assert saved["success"] is False and saved["error"] == document["error"]
+        assert saved["report_error"] == document["report_error"]
+        assert (tmp_path / "slow.html").is_file() is (failure_stage == "assemble")
         assert document["error_type"] == "QueryFailed" and document["error"]["vendor_code"] == 207
         assert document["report_error"]["error_type"] == "ReportRenderFailed"
         if failure_stage == "render":
@@ -244,6 +250,34 @@ def test_sqlserver_late_error_keeps_prior_session_evidence(
         assert (tmp_path / "slow.html").is_file()
 
 
+@pytest.mark.parametrize("preflight", [False, True])
+def test_diagnose_connection_or_preflight_failure_saves_safe_reports(
+    preflight: bool, tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    driver = FakeDriver()
+    if preflight:
+        driver.connection.results["monitor_capabilities"][0]["is_sysadmin"] = 1
+    else:
+        driver.failure = RuntimeError("08001", f"Connection rejected [{TEST_CREDENTIAL}]")
+    args = _command(tmp_path, "sqlserver")
+    assert cli.main(args, provider=MemoryCredentialProvider(), driver=driver) == 1
+    terminal = json.loads(capsys.readouterr().out)
+    html = (tmp_path / "slow.html").read_text(encoding="utf-8")
+    saved = (tmp_path / "slow.json").read_bytes().decode("utf-8")
+    data = json.loads(saved)
+    assert data["success"] is False
+    assert data["error_type"] == terminal["error_type"]
+    assert data["error_message"] == terminal["error_message"]
+    assert data["scenario"] == "slow" and data["failure_reported_at"] in html
+    assert "诊断失败" in html and "未完成采样" in html
+    assert all(secret not in saved + html for secret in (TEST_CREDENTIAL, "fixture-alias"))
+    assert len(driver.calls) == 1 and "active_sessions" not in driver.connection.executed
+    if preflight:
+        assert "sysadmin" in html and driver.connection.closed
+    else:
+        assert data["error"]["sqlstate"] == "08001" and "08001" in html
+
+
 def test_sqlserver_2022_session_fields_stay_with_the_right_request(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], audit: Path,
 ) -> None:
@@ -257,12 +291,14 @@ def test_sqlserver_2022_session_fields_stay_with_the_right_request(
          "client_net_address": f"192.0.2.{sid}", "database_name": f"database-{sid}"}
         for sid in (51, 52)
     ]
-    driver.connection.results["active_sessions"] = sessions
+    driver.connection.results["active_sessions"] = [
+        {**row, "login_time": "2026-11-28T11:00:00"} for row in sessions
+    ]
     driver.connection.results["transactions"] = []
     driver.connection.results["connections"] = []
     driver.connection.results["active_requests"] = [
         {"session_id": sid, "request_id": 0, "elapsed_ms": 100, "database_name": f"database-{sid}",
-         "statement_sql_text": f"SELECT {sid}"}
+         "start_time": "2026-11-28T12:00:00", "statement_sql_text": f"SELECT {sid}"}
         for sid in (52, 51)
     ]
     assert cli.main(_command(tmp_path, "sqlserver"), provider=MemoryCredentialProvider(), driver=driver) == 0
