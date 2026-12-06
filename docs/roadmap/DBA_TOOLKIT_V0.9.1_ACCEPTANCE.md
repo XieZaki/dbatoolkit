@@ -5932,3 +5932,19 @@ Stage 2 保持 **PARTIAL**，P0-06 保持 **CODE_COMPLETE**，P0-07 为 **NOT_ST
 - `WINDOWS_LOCAL_REAL_E2E`。本机获准 MySQL 8.4.11 和 PostgreSQL 16.15 原并发场景各执行一次，诊断前分别独立确认 99 个锁等待会话。MySQL 阻塞采集由原 FetchTimeout 5012 ms 变为 215 ms 返回 2000 行，达到既有行数上限，PARTIAL，CLI 退出码 1。PostgreSQL 由原 ExecuteTimeout 5008 ms 变为 140 ms 返回 4852 条原生关系及 99 个确认受阻会话，COMPLETE，退出码 0。两库实际期限 10 秒，服务端计时器 9500 ms，两套夹具均回滚并关闭。历史数据库端取消状态未确认，本次未触发超时。
 - `ISOLATED_OFFLINE_TEST`。15 项定向回归、Ruff 和 MyPy 通过。复审 HTML 从同次实机 JSON 重放，JSON 与 CLI 保留原始字节。PostgreSQL 的单条阻塞审计从同次合并日志按资产提取，未重复执行。制品和对照在 `reports/rc6-real-report-targeted-20261205/final-budget-live-20261206/`。复审 ZIP 摘要为 `9e49f7650eb7cb65c0337a5a996c6b92cb38ec80daeed2fd8c583fd821c45517`。
 - 本节为整改待审证据。旧候选、发布包和已登记实机覆盖状态继续保留。未重新构建或发布。任务状态以 Backlog 为准。
+
+
+## 185. RC6-BLOCKING-DIAGNOSTICS-001 / RC6-P0-06 — RC6 最终构建收口 — 2026-12-06
+
+- `ISOLATED_OFFLINE_TEST`。使用 §184 归档 JSON 重放。MySQL 的 99 个已核验锁等待会话、2,000 条唯一已确认关系与未知的完整阻塞范围分别展示。会话 124 排在事务已核验候选首位。2,000 行上限登记为已知采集限制。PostgreSQL 会话 655 的事务时长为 1 秒，实际阈值为 60 秒，长事务规则未触发。
+- 首轮离线回归 2659 通过、15 失败、2 跳过、40 取消选择。修复前一轮引入的原生阻塞观察回退、归档暂存路径与旧报告断言，15 个原节点全部定向通过。最终完整回归 2673 通过、1 失败、2 跳过、40 取消选择。该失败为旧的历史 SQL 安全文案断言，更正后单节点通过。Portable Update 31 项、Ruff、严格 MyPy 与 122 条 SQL Registry 校验通过。完整日志和 JUnit 均保留。
+- 候选 `rc6-ab1cf3017128` 的 Full、Update、SHA256SUMS、中文手册、源码快照和验收工具包位于 `reports/rc6-release-final-closeout-20261206/`。制品核验记录摘要为 `0c82adbe511377de8db2c3ec8ff324a3de4e3d5daa0bcfdec90346da85f260f0`。本机通过候选的解压运行、0.9.0 升级、用户数据保留及回滚，自检摘要为 `5190e874076b7ca9b1cbea4756eea398bce6722d72ec8d92010cfe13e846a1bc`。
+- 本轮未新增实机测试。独立断网主机和浏览器对新包的检查仍待执行。历史候选、制品和证据保留，未启动 P0-07，未发布 GitHub Release。
+
+
+## 186. RC6-BLOCKING-DIAGNOSTICS-001 / RC6-P0-06 — V0.9.1 正式发布 — 2026-12-06
+
+- 用户批准使用唯一冻结候选 `rc6-ab1cf3017128` 正式发布。GitHub [Release](https://github.com/XieZaki/dbatoolkit/releases/tag/v0.9.1-final) 于 `2026-12-06T18:17:23+08:00` 发布为 Latest。新 Tag `v0.9.1-final` 指向提交 `a66b194ba6db2690af3f0f91f451f27491c05978`。历史 `v0.9.1` Tag 和 Release 保留。
+- 交付一致性核验于 `2026-12-06T18:24:48+08:00` 完成。从 GitHub 下载的 603 个源码文件与冻结快照逐字节一致，Tag 提交另外包含中文发布说明。分别从公开下载地址重新下载 Full、Update、SHA256SUMS 和中文手册。四个文件的 SHA-256 均与原交付清单及 GitHub 值一致，文件内 SHA256SUMS 校验通过。Full、Update 及更新包载荷内的版本清单均确认版本 0.9.1、x64、Build ID `rc6-ab1cf3017128`。
+- 受控归档清单位于 `V0.9.1/RC6/RC6-BLOCKING-DIAGNOSTICS-001/20261206-v0.9.1-final-a66b194/manifest.json`，SHA-256 `ed976b5750cfb73e2612fa840d3b5292d63f03a1a7eb037e6b02b97418982645`，共 19 项。包含冻结源码清单、归档、四项远端下载、GitHub Release 与 Tag 元数据及核验结果。原证据见 §185。本轮只执行发布与交付一致性核验，未修改产品源码、重新构建或追加测试。
+- 独立 Windows 物理断网及浏览器交互均为 `NOT_EXECUTED`。历史受管浏览器曾阻断本地 HTML。Oracle TM 的历史定向证据为 `BLOCKED / ROOT_CAUSE_UNKNOWN`，Oracle 多层阻塞链证据不足，SQL Server 新长当前语句完整验收为 `NOT_EXECUTED`。Oracle TX 与 SQL Server 多层链保留既有手工结果。MySQL 2,000 行阻塞采集限制按 §§184–185 和发布说明登记。任务状态见 Backlog。

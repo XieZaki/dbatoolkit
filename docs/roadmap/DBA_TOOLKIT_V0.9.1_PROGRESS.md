@@ -10,15 +10,23 @@ CURRENT_TASK: RC6-BLOCKING-DIAGNOSTICS-001 / RC6-P0-06
 CURRENT_TASK_STATUS_SOURCE: docs/roadmap/DBA_TOOLKIT_V0.9.1_BACKLOG.md
 LAST_VERIFIED_BUG: RC6-P0-06-FIX2 / P2-1 and P2-2 — scoped acceptance recorded in §179.
 CURRENT_VERSION: 0.9.1
-BASE_HEAD_FOR_CURRENT_CHECKPOINT: 622cc199468f957fec8da9f12c3aaf251fbe101c plus RC5 and P0-02 through P0-05 worktree revisions (Acceptance §§161–169).
+BASE_HEAD_FOR_CURRENT_CHECKPOINT: a66b194ba6db2690af3f0f91f451f27491c05978 (tag v0.9.1-final, Acceptance §186).
 CURRENT_TASK_DELIVERY: Workbench static review and scope freeze recorded in Acceptance §180. Current status and remaining gates are in Backlog.
 LAST_COMPLETED_TASK: V091-P5-WORKBENCH-001 — scoped closure approved in §157.
 CURRENT_SUBTASK_DELIVERY: §179 records the completed acceptance of P2-1 (SQL integrity gate) and P2-2 (active-wait evidence and CLI).
 NEXT_READY_TASK: Await authorization for the remaining P0-06 Stage 2 acceptance items. P0-07 requires separate instruction.
 WAITING_FOR_USER_REVIEW: No outstanding Phase 5 closure review.
-WAITING_FOR_USER_ACTION: Review the RC6 release-gate evidence in §182. Follow the Backlog for the remaining Stage 2 gates.
+WAITING_FOR_USER_ACTION: Independent Windows offline and browser acceptance. See Acceptance §186 and Backlog for the remaining Stage 2 scope.
 FOLLOWING_ORDER: Keep Backlog as the status authority. SQL-TIMEOUT-CANCEL-VERIFY-009 remains E2E_PENDING and does not block Phase 5. Oracle Net recovery remains optional research. OFFLINE-RUNTIME-001 and PORTABLE-UPDATE-001 retain their separate acceptance gaps.
 ```
+
+### RC6-P0-06 — V0.9.1 正式发布 — 2026-12-06
+
+`rc6-ab1cf3017128` 已通过交付一致性核验并正式发布。新 Tag `v0.9.1-final` 绑定冻结源码提交 `a66b194ba6db2690af3f0f91f451f27491c05978`，四项发布资产已从 GitHub 下载并校验。Acceptance §186 登记证据和仍待人工验收的项目。[GitHub Release](https://github.com/XieZaki/dbatoolkit/releases/tag/v0.9.1-final)
+
+### RC6-P0-06 — RC6 最终构建收口 — 2026-12-06
+
+Acceptance §185 登记 `rc6-ab1cf3017128` 的归档重放、发布离线门禁与本机制品自检。制品和验收工具包位于 `reports/rc6-release-final-closeout-20261206/`。MySQL 既有行数上限登记为已知采集限制。新包等待人工验收和发布审批。任务状态以 Backlog 为准。
 
 ### RC6-P0-06 — 两库并发阻塞定点复验 — 2026-12-06
 
