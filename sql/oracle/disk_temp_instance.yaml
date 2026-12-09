@@ -1,0 +1,19 @@
+name: disk_temp_instance
+database_type: oracle
+risk: READ_ONLY
+timeout_seconds: 10
+max_rows: 200
+reviewed: true
+description: Oracle disk temp instance snapshot evidence
+feature: disk-growth
+profile_role: required
+version_families:
+- 12c
+- 18c
+- 19c
+- 21c
+- 23ai
+- 26ai
+runtime_variants:
+- 'default'
+- '12_2_plus'

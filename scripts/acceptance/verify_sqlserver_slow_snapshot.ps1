@@ -9,7 +9,8 @@ param(
     [int]$RootSessionId,
     [int]$VictimSessionId,
     [string]$BaselineJson,
-    [string]$ReplayDirectory
+    [string]$ReplayDirectory,
+    [string]$ReplayPython
 )
 
 $ErrorActionPreference = 'Stop'
@@ -21,8 +22,8 @@ if ($ReplayDirectory) {
     if ($Inventory -or $Settings -or $PreflightOnly) {
         throw 'ReplayDirectory cannot be combined with Inventory, Settings or PreflightOnly.'
     }
-} elseif (-not $Inventory) {
-    throw 'Inventory is required for live collection.'
+} elseif ($ReplayPython -or -not $Inventory) {
+    throw 'Inventory is required for live collection. ReplayPython is for archive replay only.'
 }
 if (-not $PreflightOnly -and $Scenario -eq 'B' -and $WorkloadSessionId -le 0) {
     throw 'B requires the test workload SPID.'
@@ -44,11 +45,10 @@ $approvedSettings = if ($Settings) { (Resolve-Path -LiteralPath $Settings).Path 
 $repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 Push-Location -LiteralPath $repo
 try {
-    $dba = (Resolve-Path -LiteralPath '.\.venv\Scripts\dba.exe').Path
-    $python = (Resolve-Path -LiteralPath '.\.venv\Scripts\python.exe').Path
-    $pythonPath = & $python -E -c 'import sys; assert sys.platform == ''win32''; print(sys.executable)'
-    if ($LASTEXITCODE -ne 0 -or $pythonPath -ne $python) { throw 'Project Windows Python could not be confirmed.' }
-
+    $pythonPath = if ($ReplayPython) { $ReplayPython } else { '.\.venv\Scripts\python.exe' }
+    $python = (Resolve-Path -LiteralPath $pythonPath).Path
+    $reportedPython = & $python -E -c 'import sys; assert sys.platform == ''win32''; print(sys.executable)'
+    if ($LASTEXITCODE -ne 0 -or $reportedPython -ne $python) { throw 'Windows Python could not be confirmed.' }
     if ($ReplayDirectory) {
         $output = (Resolve-Path -LiteralPath $ReplayDirectory).Path
         $jsonPath = Join-Path $output "$Scenario.json"
@@ -58,6 +58,8 @@ try {
             throw 'Replay requires the existing same-scenario JSON and HTML pair.'
         }
     } else {
+        $dba = (Resolve-Path -LiteralPath '.\.venv\Scripts\dba.exe').Path
+
         $dbaOptions = @('--inventory', $approvedInventory, '--sql-root', (Resolve-Path -LiteralPath '.\sql').Path)
         if ($approvedSettings) { $dbaOptions += @('--settings', $approvedSettings) }
         $asset = & $dba @dbaOptions show sqlserver2022 --json | ConvertFrom-Json

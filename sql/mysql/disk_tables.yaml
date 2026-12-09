@@ -2,9 +2,9 @@ name: disk_tables
 database_type: mysql
 risk: READ_ONLY
 timeout_seconds: 10
-max_rows: 201
+max_rows: 200
 reviewed: true
-description: Largest table data and index sizes (bounded top 201); DATA_FREE is engine-reported
+description: Largest table data and index sizes (bounded top 200); DATA_FREE is engine-reported
   unused-space evidence, not proof of OS-reclaimable bytes.
 feature: disk-growth
 version_families:

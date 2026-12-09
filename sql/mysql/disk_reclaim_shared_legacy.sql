@@ -1,0 +1,10 @@
+SELECT s.SPACE AS space_id, s.NAME AS space_name, s.SPACE_TYPE AS space_type,
+       COUNT(f.FILE_ID) AS matched_files,
+       CASE WHEN COUNT(f.FILE_ID) = COUNT(f.DATA_FREE) AND MIN(f.DATA_FREE) = MAX(f.DATA_FREE)
+            THEN MAX(f.DATA_FREE) END AS data_free_bytes
+FROM information_schema.INNODB_SYS_TABLESPACES s
+LEFT JOIN information_schema.FILES f ON f.ENGINE = 'InnoDB' AND f.FILE_TYPE = 'TABLESPACE'
+     AND f.FILE_ID = s.SPACE AND BINARY f.TABLESPACE_NAME = BINARY s.NAME
+WHERE s.SPACE = 0 OR s.SPACE_TYPE = 'General'
+GROUP BY s.SPACE, s.NAME, s.SPACE_TYPE
+ORDER BY s.SPACE

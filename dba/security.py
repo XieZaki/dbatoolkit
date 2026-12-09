@@ -71,12 +71,13 @@ def _has_multiple_statements(sql: str, database_type: DatabaseType | None = None
     """Reject content after a statement terminator, ignoring quoted text/comments."""
     index = 0
     terminated = False
+    last_character = ""
     length = len(sql)
     while index < length:
         if _is_line_comment(sql, index, database_type):
             line_end = _line_comment_end(sql, index)
             if line_end < 0:
-                return False
+                break
             index = line_end + 1
             continue
         if sql.startswith("/*", index):
@@ -102,6 +103,7 @@ def _has_multiple_statements(sql: str, database_type: DatabaseType | None = None
                 if closing < 0:
                     return False
                 index = closing + len(delimiter)
+                last_character = "$"
                 if terminated:
                     return True
                 continue
@@ -114,6 +116,7 @@ def _has_multiple_statements(sql: str, database_type: DatabaseType | None = None
             if closing < 0:
                 return False
             index = closing + 2
+            last_character = "'"
             if terminated:
                 return True
             continue
@@ -132,19 +135,26 @@ def _has_multiple_statements(sql: str, database_type: DatabaseType | None = None
                         break
                 else:
                     index += 1
+            last_character = closer
             if terminated:
                 return True
             continue
 
         if character == ";":
+            if database_type == DatabaseType.ORACLE:
+                raise ValidationError("Oracle Registry SQL must omit SQL client statement terminators")
             if terminated:
                 return True
             terminated = True
             index += 1
             continue
-        if terminated and not character.isspace():
-            return True
+        if not character.isspace():
+            if terminated:
+                return True
+            last_character = character
         index += 1
+    if database_type == DatabaseType.ORACLE and last_character == "/":
+        raise ValidationError("Oracle Registry SQL must omit SQL client statement terminators")
     return False
 
 

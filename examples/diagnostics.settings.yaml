@@ -1,5 +1,13 @@
 diagnostics:
   diagnostic_sql_timeout_seconds: 30
+  disk_growth:
+    mysql:
+      binlog_warning_bytes: 10737418240
+      long_transaction_seconds: 3600
+    postgresql:
+      long_transaction_seconds: 3600
+    oracle:
+      long_transaction_seconds: 3600
   slow:
     threshold_seconds: 10
   limits:

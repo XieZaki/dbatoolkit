@@ -4,6 +4,7 @@ import hashlib
 import time
 import xml.etree.ElementTree as ET
 from collections.abc import Sequence
+from dataclasses import replace
 from datetime import date, datetime, timezone
 from decimal import Decimal
 from types import TracebackType
@@ -351,7 +352,48 @@ class SQLServerAdapter(Adapter):
             or ((active_sql_top_n, active_sql_top_n, active_sql_top_n)
                 if active_sql_top_n is not None else None)
         )
+        if script.metadata.name == "disk_files":
+            return self._disk_file_pages(script)
         return self._run(script, parameters)
+
+    def _disk_file_pages(self, script: SqlScript) -> CollectorResult:
+        page = first = self._run(script, (0,))
+        if not page.success or not page.rows:
+            return page
+        visible = page.rows[0].get("visible_file_count")
+        # A missing catalog count prevents continuation. Preserve observed evidence.
+        if type(visible) is not int:
+            return page
+        observed: list[dict[str, Any]] = []
+        expected_db = (self.instance.database or "master").casefold()
+        database_id = page.rows[0].get("database_id")
+        last_id = 0
+        elapsed = page.elapsed_ms
+        for page_number in range(4):
+            ids = [file_id for row in page.rows if type(file_id := row.get("file_id")) is int]
+            verified = (
+                type(database_id) is int and database_id > 0 and ids
+                and len(ids) == len(page.rows) and all(last_id < value <= 32767 for value in ids)
+                and ids == sorted(set(ids))
+                and all(row.get("visible_file_count") == visible and row.get("database_id") == database_id
+                        and str(row.get("database_name", "")).casefold() == expected_db for row in page.rows)
+            )
+            if not verified:
+                break
+            observed.extend(page.rows)
+            if not page.truncated and len(observed) == visible:
+                return replace(first, finished_at=page.finished_at, elapsed_ms=elapsed,
+                               rows=tuple(observed), row_count=len(observed))
+            if page.truncated or len(page.rows) < 8192 or page_number == 3:
+                break
+            last_id = ids[-1]
+            page = self._run(script, (last_id,))
+            elapsed += page.elapsed_ms
+            if not page.success:
+                break
+        return replace(first, finished_at=page.finished_at, elapsed_ms=elapsed, rows=tuple(observed),
+                       row_count=len(observed), truncated=True,
+                       error_type=page.error_type, error_message=page.error_message, database_error=page.database_error)
 
     def execute_lock_metadata(
         self, script: SqlScript, *, database_id: int, database_name: str,

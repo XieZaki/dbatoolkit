@@ -1,0 +1,16 @@
+name: disk_vlf
+database_type: sqlserver
+risk: READ_ONLY
+timeout_seconds: 10
+max_rows: 2
+reviewed: true
+description: SQL Server disk vlf current observation
+feature: disk-growth
+profile_role: optional
+version_families:
+- '2016'
+- '2017'
+- '2019'
+- '2022'
+runtime_variants:
+- default

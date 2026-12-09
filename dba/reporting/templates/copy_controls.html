@@ -1,0 +1,14 @@
+<div id="copy-status" role="status" aria-live="polite"></div>
+<script>
+  (function () {
+    'use strict';
+    function toast(message, state) {
+      document.getElementById('copy-status').textContent = state === 'success' ? '已复制' : message;
+    }
+{{COPY_FUNCTIONS}}
+    document.addEventListener('click', function (event) {
+      var button = event.target.closest('button[data-copy]');
+      if (button) { copyText(sampleCopyValue(button), button); }
+    });
+  }());
+</script>

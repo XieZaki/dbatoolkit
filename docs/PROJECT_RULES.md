@@ -43,6 +43,7 @@
 - 查询失败关闭游标和连接；连接非 autocommit 时尝试 rollback，失败仍尝试 close。驱动异常仅映射为受控错误类别/消息，禁止透传原始异常或连接串。
 - NativeTool 与 SQL Collector 分离。未来 mysqlbinlog 仅使用远程协议及固定审查参数；禁止任意 shell 和数据库服务器破坏性操作。
 - Analyzer 按数据库类型和场景注册。disk-growth 可按空间来源调用数据库专属分析器，禁止把统一规则硬套不同数据库。
+- 执行计划后续仅展示当前 TOP 5 SQL 的原生计划查询语句，支持实际运行统计时优先提供对应查询语句，交由 DBA 在原生客户端判断与执行。保持现有功能边界，无新增分析器、计划树、自动获取或解析计划。
 - 预留 slow、blocking、long-transaction、disk-growth、log-growth、replication-lag、space、backup、connection、high-cpu、io、temp-growth。
 - SQL Server 日志：log_reuse_wait_desc、使用率、恢复模式、最老/长事务、备份、AG、复制、CDC、VLF、增长配置及突发事务。
 - PostgreSQL WAL：生成速率、pg_wal、LSN、slot/restart_lsn/confirmed_flush_lsn、retained WAL、流复制、归档、checkpoint、长事务、逻辑复制及写入压力。
@@ -205,6 +206,15 @@
 - Slow diagnosis resolves SQL, parser contract, support state, runtime variant, and collector slots atomically through `DiagnosticProfileResolver`. Slow SQL changes must update version/profile metadata, the deployment permission guide where needed, and consistency tests; no Collector may branch on server version.
 - DBA Toolkit must never automatically promote, fail over, restart, reset, reconfigure, resynchronize, or repair database replication.
 - Replication lag must not be converted between bytes and time unless supported by explicit reliable rate evidence; a single snapshot cannot establish a trend.
+
+## HTML 诊断报告公共展示规范
+
+- 已批准的 Slow Workbench 是 HTML 报告的视觉基准。沿用其正文优先的页面层级、目录布局、系统字体栈、数据密度、语义配色与键盘焦点样式。优先复用报告模型、表格、字段、折叠、格式化和复制组件。不同诊断场景保留实际工作所需的章节及原生指标。
+- 数据表使用列标题和一致的对齐规则，容量和数值单位明确，标识符、SQL 与数值可逐行比较。桌面目录清楚可达，窄屏目录可换行，宽表可在容器内滚动。键盘可进入正文、查阅和展开证据、触发已有复制操作。严重度和采集状态有文本，颜色用于辅助识别。
+- 继承公共容量、耗时和时间格式，注明单位与时区。原始 JSON 数值及采集证据保持完整。明确区分零、未知、无数据、未采集、不适用、权限不足、超时及截断。全空列默认隐藏，关键缺失与原生错误仍在采集证据区可追溯。
+- 总览优先展示已观察事实、具体对象和可验证异常。合并重复口径，证据详情按需展开。删除空表、装饰标签、重复标题与笼统建议，保留实际采集边界和脱敏错误。原生数据库术语按照引擎语义显示。
+- SQL 详情复用已有的折叠与可访问复制交互。复制内容使用已采集并按既有规则脱敏和截断的 SQL，保留来源与完整性状态。报告为离线静态页面，复制操作只写入剪贴板。
+- 展示变更保持采集 SQL、诊断规则、版本路由、权限及安全门禁。用代表性报告核对正常、缺失和失败状态，区分静态核验、获准浏览器实测与实机验收。
 
 ## 验收证据归档
 

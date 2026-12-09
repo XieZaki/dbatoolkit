@@ -404,10 +404,12 @@ def test_jit_save_y_persists_in_existing_os_store_and_save_n_does_not(
 def test_no_master_password_cli_option_exists(capsys: pytest.CaptureFixture[str]) -> None:
     from dba.cli import main
 
-    with pytest.raises(SystemExit):
-        main(["credentials", "init", "--backend", "encrypted", "--master-password"])
+    with pytest.raises(SystemExit) as exc:
+        main(["credentials", "init", "--backend", "encrypted", "--master-password", "PRIVATE_TEST_VALUE"])
     output = capsys.readouterr().err
-    assert "--master-password" in output
+    assert exc.value.code == 2
+    assert "存在无法识别的参数" in output
+    assert "PRIVATE_TEST_VALUE" not in output
 
 
 @pytest.mark.skipif(not crypto_available(), reason="cryptography and argon2-cffi are not installed")

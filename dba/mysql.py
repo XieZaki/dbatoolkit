@@ -317,7 +317,7 @@ class MySQLAdapter(Adapter):
     STREAMING_SCRIPTS = frozenset({
         "active_sessions", "active_requests", "active_requests_no_waits",
         "active_requests_basic", "transactions", "blocking", "database_status",
-        "disk_binlogs", "disk_schemas", "disk_replica",
+        "disk_binlogs", "disk_schemas", "disk_replica", "disk_transactions",
     })
     TOP_SQL_METRICS = MYSQL_TOP_SQL_METRICS
 

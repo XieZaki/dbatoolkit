@@ -177,7 +177,7 @@ def test_disk_growth_findings_map_to_summary_problem_without_kill_action() -> No
                                {"log_used_percent": 90}, "review"),),
                       {"incomplete": False, "samples": [], "log": {"log_used_percent": 90}})
     value = build_incident_summary(disk, "reports/disk.md")
-    assert value.primary_problem == "LOG_PRESSURE"
+    assert value.primary_problem == "SQLSERVER_LOG_HIGH_USAGE"
     assert value.status == "DEGRADED" and value.observed_now == "ACTIVE"
     assert not value.recovery_actions
 

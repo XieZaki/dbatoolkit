@@ -27,6 +27,84 @@ Automated tests alone cannot move a database E2E task beyond `CODE_COMPLETE`. Hi
 
 All task details use these fields: goal; database/module scope; input evidence; expected output; change scope; safety risk; automated verification; real E2E; completion criteria; status.
 
+### V091-DISK-GROWTH-MYSQL-001 — MySQL 当前磁盘、空间与日志诊断
+
+- 范围。以正式基线 `rc6-ab1cf3017128` 为准，审核四库，实施 MySQL 当前状态与日志证据改进。维持 0.9.1。
+- 交付。Binlog、Relay Log、Schema、表、索引合计、InnoDB 表空间与事务证据；CLI、HTML、JSON 同次采集。四库基线见 [审核矩阵](../audits/disk-growth-baseline-20261206.md)。
+- 证据。Acceptance §188 登记定向离线回归及样本。历史验收状态沿用原证据。
+- 验收边界。MySQL 5.7、8.0、8.4 路由有离线覆盖，新增显示无实机验收结论。逐索引空间、会话级临时空间及历史窗口延期。其他数据库本轮只审核。
+- 第二轮。Acceptance §189 登记复制优先级、配置阈值及来源、截断样本与连接恢复、容量口径和 SQL 展示复核。
+- 独立复审与收尾。用户确认 MySQL 第二轮源码及展示复审主体通过，授权收尾后直接推进 PostgreSQL。§190 记录部分证据状态和共享复制回归。独立实机及浏览器仍待验收。
+- 状态。 `CODE_COMPLETE`。
+- 更新。 2026-12-07。
+
+### V091-DISK-GROWTH-POSTGRESQL-001 — PostgreSQL 当前空间与 WAL 诊断
+
+- 范围。以正式产品基线 `rc6-ab1cf3017128` 为准，在现有独立检出扩展 PostgreSQL disk-growth。沿用现有 pg_monitor 部署权限、Registry、配置与报告基础设施。
+- 交付。本机 WAL 与默认表空间临时文件、WAL 生成统计、物理与逻辑复制槽、归档异常、发送和备库回放进度、表及索引合计、长事务。§191 登记定向回归和同次配对报告。
+- 审核整改。§192 记录格式、空间推断、复制语义、长事务证据和样本时间，保留 JSON 重复字段兼容契约。
+- 边界。单次快照保留目录文件大小、累计计数和 LSN 距离的各自口径。物理磁盘用量与增长趋势不在本轮。13 不查询 14+ 的 pg_stat_wal，17–18 才读取相关扩展槽字段。未进行实机或浏览器复验。
+- 独立复审。用户确认源码与三端报告通过，结束本模块开发轮次。实机及浏览器仍待执行。
+- 状态。 `CODE_COMPLETE`。
+- 更新。 2026-12-07。
+
+### V091-DISK-GROWTH-ORACLE-001 — Oracle 当前空间与日志诊断
+
+- 范围。在现有独立开发目录补齐 Oracle 容量口径、归档、FRA、TEMP、UNDO、大段、未结束事务及 Data Guard。保持 V0.9.1 正式发布基线。
+- 证据。Acceptance §§193–194 记录第一轮及收尾，用户确认收尾静态复审通过。§196 记录 Oracle TEMP 表空间和段类型补齐。实机和浏览器未执行。
+- 边界。权限不变。只读取连接服务可见证据，不做 RAC 全实例或 CDB 全容器汇总。无增长速率、文件系统余量推断和数据库处置操作。
+- 状态。 `CODE_COMPLETE`。
+- 更新。 2026-12-07。
+
+### V091-DISK-GROWTH-SQLSERVER-001 — SQL Server 当前空间、日志与 TempDB
+
+- 范围。目标库数据文件和事务日志、复用等待、VLF、TempDB 文件与会话计数、目标库长事务和 Always On。保持正式发布基线、现有权限和历史制品。
+- 证据。Acceptance §195 记录针对性离线验证与三端合成样本，用户确认主体通过。§196 记录 2008 R2 TempDB、事务及 SQL 关联、SQLPERF 错误保留与双排行修复。
+- 边界。VLF 按 2016 SP2 和后续已支持版本路由；只展示现有权限可见证据；不把队列字节、单次占用或任务计数当作时延、增长速率或全文件用量。实机及浏览器待验收。
+- 状态。 `CODE_COMPLETE`。
+- 更新。 2026-12-07。
+
+### V091-P0-ORACLE-VERSION-001 — Oracle 12c 版本检测与子版本路由
+
+- 输入。2026-12-08 内网正式 Full 报告 Oracle 12c 版本查询出现 ORA-00933，随后 CLI 输出 Python traceback。原始实机证据由用户持有。
+- 修复。Oracle Registry 禁止未引用的分号和尾部客户端斜线。版本检测失败保留原生错误，缺少核验结果时退出。适配器入口将 ProfileResolutionError 转为正常 CLI 错误。
+- 证据。Acceptance §198 记录 45 条 Oracle SQL 审查、82 项定向测试、一次整库离线门禁和 15 个失败节点补验。
+- 候选。 `dg-p0-0c47d9911882`。最终候选单次完整离线门禁通过，见 Acceptance §199。四库实机、Oracle 12c 内网独立复验与浏览器验收待执行。已有 Windows 宿主单次采集材料。四库功能冻结，正式 Full 基线保留。
+- 展示候选。 `dg-html-138c27841976` 在上述候选上更新 Disk-Growth HTML 外壳。定向测试、归档重放及新宿主入口见 Acceptance §200。四库集中实机验收使用该展示候选。
+- 构建审批候选。 `dg-closeout-918f5bd64158` 仅包含已审实机报告的展示收尾。父候选四库实机结果和本候选重放验证见 Acceptance §201。Oracle 12c 内网复验和实际浏览器交互仍待执行。
+- 构建证据。 `dg-closeout-918f5bd64158` 的 Windows x64 Full 与 Update 已完成构建和本机制品验收，见 Acceptance §202。2026-12-09 用户暂停该候选的发布，保留原制品。
+- 状态。 `CODE_COMPLETE`，发布审批待验收。
+- 更新。 2026-12-08。
+
+### V091-DISK-RECLAIM-P1-001 — 四库空间回收分析
+
+- 授权。2026-12-09 批准开发。Oracle 原生区段按文件核验 HWM、内部空闲及连续尾部。SQL Server 仅核对目标数据库文件。MySQL 独立计算 DATA_FREE 前十，区分共享表空间及分区。PostgreSQL 使用目录统计估算表堆膨胀。
+- 边界。沿用 V2 原型的信息层级及现有 HTML 框架。采集只读、有界，依赖原生错误及证据分级。验收要求定向测试、四库同次样本和独立网页版复审。
+- 证据。用户确认独立源码及报告复审通过。候选 `dg-reclaim-final-66fb38198527` 冻结。Windows Docker、浏览器、一次完整离线门禁及本机制品验收见 Acceptance §203–207。Oracle Free `SYS.DBA_EXTENTS` 与回收正例、Oracle 12c 内网、PostgreSQL 实机有效估算正例和 MySQL 未核验表空间身份继续登记。
+- 状态。 `CODE_COMPLETE`，本地构建及制品验收通过，等待正式发布审批。
+- 更新。 2026-12-09。
+
+### V091-DISK-RECLAIM-P2-001 — 尾部定位和精细膨胀检测
+
+- 待审批范围。SQL Server 日志尾部 VLF、Oracle 尾部段定位、PostgreSQL 精细膨胀检测。
+- 状态。 `NOT_STARTED`。
+
+### V091-DISK-GROWTH-COMMON-001 — 四库公共报告展示与 CLI 状态过滤
+
+- 范围。四库 Disk-Growth 开发结束后，集中核查 PostgreSQL 剩余非阻断展示问题和 CLI 状态过滤，统一共享规则。以实际报告和采集状态对照确定修改范围。
+- 入口。核对普通输出与详细输出的完整、空结果、部分、截断、失败及不适用状态。汇总公共时间格式、全空列、配置展示、重复与 AI 化文案、三端一致性及公共错误提示。公共整改后集中开展一次完整回归和经批准的实机验收。Inventory 配置输入错误仍由 `V091-INVENTORY-CLI-ERROR-001` 独立追踪。
+- 证据。Acceptance §196 登记集中整改。用户确认集中静态审核主体通过。§197 登记 MySQL 原生列名、零值与缺失、四库报告重放及最终冻结。
+- 验收安排。在同一冻结候选上集中执行一次完整离线回归，再于获准 Windows 主机集中验收 MySQL、PostgreSQL、Oracle、SQL Server。每库仅选择一个已确认测试资产并保留同次三端证据。记录连接与权限限制、浏览器结果和任何未覆盖版本。
+- 状态。 `CODE_COMPLETE`，功能冻结，集中验收使用 Oracle 版本检测 P0 的候选。
+- 更新。 2026-12-08。
+
+### V091-INVENTORY-CLI-ERROR-001 — Inventory 校验错误的 CLI 提示
+
+- 范围。四库 Disk-Growth 完成后集中处理 Inventory 输入校验的人类可读错误。保留可安全披露的校验原因和文件上下文，避免输出 YAML 内容、凭据和敏感连接信息。适用四库公共入口。
+- 证据。§192 记录 Inventory 校验被泛化的原问题。§196 定向复核路径缺失、YAML 格式、配置取值和参数错误。CLI 显示脱敏原因及处理提示。
+- 状态。 `CODE_COMPLETE`，随公共整改集中审核。
+- 更新。 2026-12-07。
+
 ### CONFIG-003 — unified diagnostic configuration
 
 - Goal and scope. Resolve bounded diagnostic policies across global settings, Inventory defaults, per-instance overrides and explicit CLI arguments. Preserve engine-specific semantics, legacy settings, shared Execute/Fetch deadlines, manual plans and existing workspace changes.

@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import shutil
 import subprocess
-from pathlib import Path
 
 import pytest
 
@@ -404,10 +403,13 @@ def test_slow_report_inline_interactions_with_node_vm() -> None:
     if node is None:
         pytest.skip("Node.js is not installed; no browser or extra Python dependency is required.")
 
-    template_path = Path(__file__).parents[1] / "dba" / "reporting" / "templates" / "slow_report.html"
+    from dba.reporting.html_renderer import HtmlReportRenderer
+
+    renderer = HtmlReportRenderer()
+    template = renderer._fragment("slow_report.html", COPY_FUNCTIONS=renderer._template("copy_functions.html"))
     result = subprocess.run(
         [node, "-e", _NODE_INTERACTION_HARNESS],
-        input=template_path.read_text(encoding="utf-8"),
+        input=template,
         capture_output=True,
         check=False,
         text=True,

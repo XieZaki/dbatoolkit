@@ -1,0 +1,13 @@
+name: disk_reclaim_files_legacy
+database_type: oracle
+risk: READ_ONLY
+timeout_seconds: 10
+max_rows: 10000
+reviewed: true
+description: Bounded current storage reclamation evidence
+feature: disk-growth
+profile_role: optional
+version_families:
+- '11gr2'
+runtime_variants:
+- default

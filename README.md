@@ -257,3 +257,9 @@ V0.7 与 2026-10-15 Oracle Free 23.0.0.0.0 记录保留其历史代码和环境�
 
 
 验收证据的目录定位、清单校验、保留与迁移规则见[验收证据归档指南](docs/EVIDENCE_ARCHIVE.md)。
+
+## 四库磁盘、日志与空间回收
+
+使用 `dba diagnose <资产ID> disk-growth` 获取单次采样的 HTML 和 UTF-8 JSON。Disk-Growth 支持 MySQL、PostgreSQL、Oracle 和 SQL Server。空间回收 P1 区分文件内部空闲、理论上限和可确认的尾部证据。诊断不会执行空间处置操作。
+
+[中文用户手册](使用说明.md) · [V0.9.1 变更与验收限制](docs/releases/DBAToolkit-0.9.1-Release-Notes-zh.md)

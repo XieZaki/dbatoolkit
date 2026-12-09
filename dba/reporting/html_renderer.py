@@ -85,7 +85,7 @@ class HtmlReportRenderer:
 
     def _table(self, table: ReportTable, *, table_id: str | None = None,
                session_search: bool = False, tree: bool = False,
-               section_id: str | None = None, slow: bool = False) -> str:
+               section_id: str | None = None, slow: bool = False, disk: bool = False) -> str:
         label = display_slow_label if slow else _label
         headers = "".join(f"<th scope=\"col\">{_escape(label(header))}</th>" for header in table.headers)
         links = {(row_index, column_index): target
@@ -134,6 +134,8 @@ class HtmlReportRenderer:
                 if target is not None:
                     escaped = f'<a href="{_escape(target)}">{escaped}</a>'
                 cell_class = ' class="tree-session"' if tree and header == "Session" else ""
+                if disk and re.fullmatch(r"-?[\d,]+(?:\.\d+)?(?: ?(?:[KMGT]iB|B|%|秒))?", display_cell):
+                    cell_class = ' class="numeric-cell"'
                 cells.append(f"<td{cell_class}>{escaped}</td>")
             state = table.row_states[row_index] if row_index < len(table.row_states) else ""
             if state not in {"blocked", "clear", "partial", "observed-blocking"}:
@@ -147,9 +149,11 @@ class HtmlReportRenderer:
             r"[a-z][a-z0-9_-]{0,100}", table_id) else ""
         search_attr = ' data-session-search="true"' if session_search else ""
         table_markup = f"<table{identifier}{search_attr}><thead><tr>{headers}</tr></thead><tbody>{rows}</tbody></table>"
-        return f'<div class="table-wrap">{table_markup}</div>'
+        region = f' tabindex="0" role="region" aria-label="{_escape("、".join(table.headers[:2]))}"' if disk else ""
+        return f'<div class="table-wrap"{region}>{table_markup}</div>'
 
-    def _section(self, section: ReportSection, *, slow: bool = False) -> str:
+    def _section(self, section: ReportSection, *, slow: bool = False, copy_sql: bool = False,
+                 disk: bool = False) -> str:
         label = display_slow_label if slow else _label
 
         def fields_markup(fields: tuple[tuple[str, str], ...]) -> str:
@@ -172,13 +176,16 @@ class HtmlReportRenderer:
                       "sessionIdentityTable" if section.section_id == "session-sources" and index == 0 else
                       f"{section.section_id}-table-{index + 1}" if slow else None),
             session_search=searchable,
-            tree=section.section_id == "blocking", section_id=section.section_id, slow=slow)
+            tree=section.section_id == "blocking", section_id=section.section_id, slow=slow, disk=disk)
             for index, table in enumerate(section.tables))
         blocks: list[str] = []
         for block in section.code_blocks:
             code = self._fragment("code_block.html", TITLE=_escape(_label(block.title)),
                                   LANGUAGE=_escape("SQL" if slow and block.language == "sql" else block.language),
                                   CONTENT=_escape(block.content))
+            if disk:
+                heading = "" if block.collapsed else f"<h3>{_escape(_label(block.title))}</h3>"
+                code = re.sub(r"<h3>.*?</h3>", lambda _: heading, code, count=1)
             if slow and block.language == "sql" and _sql_is_long(block.content):
                 code = code.replace(
                     "<pre><code>", '<div class="sql-fold"><pre class="sql-box sql-preview"><code>', 1,
@@ -186,13 +193,14 @@ class HtmlReportRenderer:
                     "</code></pre>",
                     '</code></pre><button class="button" type="button" data-sql-expand>展开完整 SQL</button></div>',
                     1)
-            if slow:
+            if slow or (copy_sql and block.copy_content is not None):
                 copy_value = block.copy_content if block.copy_content is not None else block.content
                 copy_label = "复制采样 SQL" if block.copy_content is not None else "复制文本"
                 copy_button = (f'<button class="button button-copy" type="button" data-copy="{_escape(copy_value)}">'
                                f'{copy_label}</button>')
                 code = code.replace("<div class=\"code-block\">", '<div class="code-block code-copyable">', 1)
-                code = code.replace("<h3>", f"{copy_button}<h3>", 1)
+                marker = "<pre>" if disk and block.collapsed else "<h3>"
+                code = code.replace(marker, copy_button + marker, 1)
             anchor_id = getattr(block, "anchor_id", None)
             if anchor_id and re.fullmatch(r"[a-z][a-z0-9_-]{0,100}", anchor_id):
                 code = f'<div id="{_escape(anchor_id)}">{code}</div>'
@@ -210,14 +218,27 @@ class HtmlReportRenderer:
         detail = (self._fragment("details.html", TITLE="连接与请求详情", BODY=fields_markup(section.detail_fields))
                   .replace("<details>", '<details data-expandable>', 1) if section.detail_fields else "")
         fields_html = fields_markup(section.fields)
-        body = summary + fields_html + tables + "".join(blocks) + detail
+        metrics = ""
+        if disk and section.metrics:
+            cards = []
+            for metric in section.metrics:
+                meter = (f'<meter min="0" max="100" value="{metric.ratio:.4f}" aria-label="{_escape(metric.label)}"></meter>'
+                         if metric.ratio is not None else "")
+                note = f'<small>{_escape(metric.note)}</small>' if metric.note else ""
+                cards.append(f'<div class="disk-metric"><div>{_escape(metric.label)}</div>'
+                             f'<strong>{_escape(metric.value)}</strong>{meter}{note}</div>')
+            metrics = '<div class="disk-metrics">' + "".join(cards) + "</div>"
+        if disk and section.section_id.endswith("-disk-overview") and tables:
+            tables = '<div class="disk-focus"><h3>重点异常</h3>' + tables + "</div>"
+        body = metrics + summary + fields_html + tables + "".join(blocks) + detail
         if slow and not fields_html and not tables and not blocks and not detail and not section.summary:
             return ""
+        badge = "" if (slow or disk) and section.severity.upper() in {"INFO", "OK"} else _severity_badge(section.severity)
+        if disk and section.collapsed:
+            return self._fragment("collapsible_section.html", ID=_escape(section.section_id),
+                                  TITLE=_escape(_label(section.title)) + badge, BODY=body)
         section_html = self._fragment("section.html", ID=_escape(section.section_id),
-                                      TITLE=_escape(_label(section.title)),
-                                      BADGE="" if slow and section.severity.upper() in {"INFO", "OK"}
-                                      else _severity_badge(section.severity),
-                                      BODY=body)
+                                      TITLE=_escape(_label(section.title)), BADGE=badge, BODY=body)
         if slow:
             section_html = section_html.replace("<section id=", '<section class="report-section" id=', 1)
             if section.section_id == "immediate-recovery":
@@ -237,6 +258,12 @@ class HtmlReportRenderer:
             return self._render_slow(model)
         if model.scenario == "top-sql":
             return self._render_top_sql(model)
+        disk_engine = dict(model.metadata).get("Database Type") if model.scenario == "disk-growth" else None
+        scoped_disk = disk_engine in {"mysql", "postgresql", "oracle", "sqlserver"}
+        copy_disk_sql = scoped_disk and any(block.copy_content is not None
+                                            for section in model.sections for block in section.code_blocks)
+        if scoped_disk:
+            return self._render_disk(model, copy_sql=copy_disk_sql)
         incident = model.incident_summary
         cards = (
             ("状态", _label(incident.status)), ("主要问题", _label(incident.primary_problem)),
@@ -275,13 +302,25 @@ class HtmlReportRenderer:
         metadata = "".join(self._fragment("field.html", LABEL=_escape(label), VALUE=_escape(value))
                             for label, value in _human_metadata(model))
         sections = [self._section(section) for section in model.sections]
+        toc_sections = (ReportSection("incident-summary", "故障概况"), *model.sections)
         toc = "".join(f"<a href=\"#{_escape(section.section_id)}\">{_escape(_label(section.title))}</a>"
-                      for section in (ReportSection("incident-summary", "故障概况"), *model.sections))
+                      for section in toc_sections)
         body = self._fragment("report_body.html", TITLE=_escape(model.title), SUMMARY=summary_section,
                               METADATA=metadata, TOC=toc, SECTIONS="".join(sections))
         page = self._template("report.html").replace("{{PAGE_TITLE}}", _escape(model.title))
         page = page.replace("{{BODY}}", body)
         return page + "\n"
+
+    def _render_disk(self, model: ReportModel, *, copy_sql: bool) -> str:
+        metadata = "".join(self._fragment("field.html", LABEL=_escape(label), VALUE=_escape(value))
+                           for label, value in _human_metadata(model))
+        toc = "".join(f'<a href="#{_escape(section.section_id)}">{_escape(_label(section.title))}</a>'
+                      for section in model.sections)
+        sections = "".join(self._section(section, copy_sql=copy_sql, disk=True) for section in model.sections)
+        clipboard = (self._fragment("copy_controls.html", COPY_FUNCTIONS=self._template("copy_functions.html"))
+                     if copy_sql else "")
+        return self._fragment("disk_report.html", TITLE=_escape(model.title), METADATA=metadata,
+                              TOC=toc, SECTIONS=sections, CLIPBOARD=clipboard) + "\n"
 
     def _render_top_sql(self, model: ReportModel) -> str:
         """Render Top SQL as a statistics snapshot, not an incident assessment."""
@@ -910,6 +949,7 @@ class HtmlReportRenderer:
                     cause, primary_fields.get("不确定因素"), chain_limits)))),
             ])),
             "INSTANCE_CHIPS": instance_chips, "TOC": toc,
+            "COPY_FUNCTIONS": self._template("copy_functions.html"),
         }
         page = self._template("slow_report.html")
         page = re.sub(r"\{\{([A-Z_]+)\}\}", lambda match: values.get(match.group(1), match.group(0)), page)

@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{TITLE}}</title>
+  <style>
+    :root {
+      color-scheme:light;
+      --bg:#f4f6fa; --surface:#fff; --surface-2:#f8fafc; --line:#d8e1ed;
+      --text:#172033; --muted:#59657a; --nav:#111c2f; --nav-text:#aebbd0;
+      --nav-hover:#263b5d; --focus:#356df3; --link:#315fc5;
+      --red:#9f303a; --red-soft:#fff0f1; --amber:#795018; --amber-soft:#fff5e5;
+      --green:#087550; --green-soft:#e9f8f2; --code-bg:#101b2c; --code-ink:#dce8f7;
+      --font-ui:Inter,"Segoe UI","Microsoft YaHei","PingFang SC",Arial,sans-serif;
+      --font-code:Consolas,"SFMono-Regular","Courier New",monospace;
+    }
+    * { box-sizing:border-box; }
+    body { margin:0; color:var(--text); background:var(--bg); font:.875rem/1.5 var(--font-ui); }
+    .disk-report { display:grid; min-height:100vh; grid-template-columns:14rem minmax(0,1fr); }
+    .disk-nav { position:sticky; top:0; align-self:start; max-height:100vh; overflow:auto;
+      min-height:100vh; padding:1.25rem .75rem; background:var(--nav); }
+    .disk-nav a { display:block; padding:.45rem .7rem; border-radius:.4rem;
+      color:var(--nav-text); text-decoration:none; overflow-wrap:anywhere; }
+    .disk-nav a:hover,.disk-nav a:focus-visible { color:var(--surface); background:var(--nav-hover); }
+    main { min-width:0; width:100%; max-width:90rem; justify-self:center; padding:1.25rem clamp(.75rem,2vw,2rem) 2rem; }
+    header { margin-bottom:1rem; }
+    h1 { margin:0 0 .6rem; font-size:1.5rem; }
+    h2 { margin:0; font-size:1.125rem; }
+    h3 { margin:.75rem 0 .4rem; font-size:.9375rem; }
+    p { margin:.45rem 0; }
+    a,summary { color:var(--link); }
+    :focus-visible { outline:2px solid var(--focus); outline-offset:2px; }
+    .skip-link { position:absolute; inset:.5rem auto auto .5rem; z-index:2;
+      transform:translateY(-200%); padding:.4rem .7rem; background:var(--surface); }
+    .skip-link:focus { transform:none; }
+    section,main > details { margin:.75rem 0; padding:.8rem 1rem; border:1px solid var(--line);
+      border-radius:.55rem; background:var(--surface); scroll-margin-top:1rem; }
+    .meta,.fields { display:grid; grid-template-columns:minmax(8rem,13rem) minmax(0,1fr);
+      gap:.2rem .85rem; margin:.45rem 0; }
+    dt { color:var(--muted); font-weight:600; }
+    dd { margin:0; overflow-wrap:anywhere; }
+    .table-wrap { max-width:100%; overflow:auto; margin:.65rem 0 .2rem; }
+    table { width:100%; border-collapse:collapse; font-size:.8125rem; }
+    th,td { padding:.42rem .65rem; border-bottom:1px solid var(--line); text-align:left;
+      vertical-align:top; overflow-wrap:anywhere; }
+    th { background:var(--surface-2); }
+    tbody tr:hover { background:var(--surface-2); }
+    .numeric-cell { text-align:right; white-space:nowrap; font-variant-numeric:tabular-nums; }
+    .badge,.state-badge { display:inline-block; padding:.08rem .4rem; border-radius:.25rem;
+      font-size:.75rem; font-weight:650; }
+    .badge.CRITICAL,.badge.HIGH,.state-badge.danger { background:var(--red-soft); color:var(--red); }
+    .badge.WARNING,.state-badge.caution { background:var(--amber-soft); color:var(--amber); }
+    .badge.HEALTHY,.state-badge.clear { background:var(--green-soft); color:var(--green); }
+    details { margin:.55rem 0; }
+    summary { cursor:pointer; font-weight:650; }
+    pre { margin:.4rem 0; padding:.65rem .85rem; border-radius:.35rem; background:var(--code-bg);
+      color:var(--code-ink); white-space:pre-wrap; overflow-wrap:anywhere; }
+    pre,code { font:.8125rem/1.55 var(--font-code); }
+    .button { margin:.4rem 0 .1rem; padding:.25rem .55rem; border:1px solid var(--line);
+      border-radius:.35rem; color:var(--link); background:var(--surface); font:inherit; cursor:pointer; }
+    .button:hover { background:var(--surface-2); }
+    .disk-metrics { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(10.5rem,100%),1fr));
+      gap:.7rem; margin:.8rem 0; }
+    .disk-metric { padding:.75rem; border:1px solid var(--line); border-radius:.45rem; background:var(--surface-2);
+      color:var(--muted); overflow-wrap:anywhere; }
+    .disk-metric strong { display:block; color:var(--text); font-size:clamp(1rem,2vw,1.35rem);
+      font-variant-numeric:tabular-nums; }
+    .disk-metric small { display:block; }
+    .disk-metric meter { display:block; width:100%; height:.6rem; margin:.35rem 0; accent-color:var(--link); }
+    .disk-focus { border-inline-start:3px solid var(--amber); padding-inline-start:.65rem; margin-top:.8rem; }
+    #copy-status:not(:empty) { position:fixed; z-index:2; inset:auto 1rem 1rem auto; max-width:calc(100% - 2rem);
+      padding:.35rem .65rem; border-radius:.35rem; color:var(--surface); background:var(--nav); }
+    @media (max-width:52rem) {
+      .disk-report { display:block; }
+      .disk-nav { position:static; min-height:0; max-height:none; display:flex; flex-wrap:wrap; padding:.45rem; }
+    }
+    @media (max-width:30rem) {
+      .meta,.fields { grid-template-columns:minmax(0,1fr); }
+      dd { margin-bottom:.3rem; }
+    }
+    @media print {
+      .disk-report { display:block; } .disk-nav,.skip-link,.button,#copy-status { display:none; }
+      body,pre { color:#111; background:#fff; } main { max-width:none; padding:0; }
+      .table-wrap { overflow:visible; } tr,pre { break-inside:avoid; }
+    }
+  </style>
+</head>
+<body>
+  <a class="skip-link" href="#disk-content">跳转到报告正文</a>
+  <div class="disk-report">
+    <nav class="disk-nav" aria-label="报告目录">{{TOC}}</nav>
+    <main id="disk-content" tabindex="-1">
+      <header><h1>{{TITLE}}</h1><dl class="meta">{{METADATA}}</dl></header>
+      {{SECTIONS}}
+    </main>
+  </div>
+  {{CLIPBOARD}}
+</body>
+</html>

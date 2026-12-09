@@ -215,7 +215,7 @@ def detect_database_version(
         result = executor.execute_readonly(script)
     except Exception as exc:
         if isinstance(exc, ToolkitError):
-            return VersionDetection(None, exc.error_type, str(exc))
+            return VersionDetection(None, exc.error_type, str(exc), exc.database_error_payload())
         return VersionDetection(None, "VersionDetectionFailed",
                                 "Version detection query could not be completed.")
     if not result.success:
@@ -366,16 +366,18 @@ def _sqlserver_plan_binding(family: str) -> ProfileBinding:
 _DISK_GROWTH_BINDINGS: tuple[ProfileBinding, ...] = (
     _disk_growth_binding(DatabaseType.SQLSERVER, "2008r2", "sqlserver_disk_2008r2"),
     _disk_growth_binding(DatabaseType.SQLSERVER, "2012", "sqlserver_disk_2012"),
-    *(_disk_growth_binding(DatabaseType.SQLSERVER, family, "sqlserver_disk_2014_2019")
-      for family in ("2014", "2016", "2017", "2019")),
+    _disk_growth_binding(DatabaseType.SQLSERVER, "2014", "sqlserver_disk_2014_2019"),
+    *(_disk_growth_binding(DatabaseType.SQLSERVER, family, "sqlserver_disk_2016_2019")
+      for family in ("2016", "2017", "2019")),
     _disk_growth_binding(DatabaseType.SQLSERVER, "2022", "sqlserver_disk_2022"),
     _disk_growth_binding(DatabaseType.SQLSERVER, "2025", "", support=SupportState.UNKNOWN),
     _disk_growth_binding(DatabaseType.MYSQL, "5.7", "mysql_disk_57"),
     *(_disk_growth_binding(DatabaseType.MYSQL, "8.0", "mysql_disk_80", variant)
       for variant in ("pre_8022", "8022_plus")),
     _disk_growth_binding(DatabaseType.MYSQL, "8.4", "mysql_disk_84"),
-    *(_disk_growth_binding(DatabaseType.POSTGRESQL, family, "postgresql_disk_13_16")
-      for family in ("13", "14", "15", "16")),
+    _disk_growth_binding(DatabaseType.POSTGRESQL, "13", "postgresql_disk_13"),
+    *(_disk_growth_binding(DatabaseType.POSTGRESQL, family, "postgresql_disk_14_16")
+      for family in ("14", "15", "16")),
     *(_disk_growth_binding(DatabaseType.POSTGRESQL, family, "postgresql_disk_17_18")
       for family in ("17", "18")),
     _disk_growth_binding(DatabaseType.ORACLE, "11gr2", "oracle_disk_11gr2"),
@@ -548,7 +550,7 @@ class DiagnosticProfileResolver:
         status = version_status(declared_version_family, detected_version)
         family = detected_family if status == VersionStatus.AUTO_DETECTED else declared_version_family
         variant = detected_version.variant_key if detected_version else None
-        if family is None or status in {VersionStatus.UNKNOWN, VersionStatus.MISMATCH}:
+        if family is None or status in {VersionStatus.UNKNOWN, VersionStatus.MISMATCH, VersionStatus.UNVERIFIED}:
             return ResolvedDiagnosticProfile(
                 database_type, feature, declared_version_family,
                 detected_version.raw_version if detected_version else None, detected_family,
@@ -583,8 +585,17 @@ PROFILE_RESOLVER = DiagnosticProfileResolver()
 
 def resolve_profile_for_adapter(adapter: Any, feature: str) -> tuple[ResolvedDiagnosticProfile, VersionDetection]:
     """Detect the connected target version and resolve one complete static profile."""
-    detection = DEFAULT_VERSION_DETECTOR.detect(adapter.instance.db_type, adapter.registry, adapter)
-    profile = PROFILE_RESOLVER.resolve(
-        adapter.instance.db_type, adapter.instance.version_family, detection.detected, feature,
-    )
+    instance = adapter.instance
+    detection = DEFAULT_VERSION_DETECTOR.detect(instance.db_type, adapter.registry, adapter)
+    if detection.error_type is not None:
+        raise ToolkitError(
+            "VersionVerificationRequired",
+            "A verified version family is required. The reviewed version query did not establish it.",
+            trigger_reason={"version_detection_error": detection.error_type, "feature": feature},
+            database_error=detection.database_error,
+        )
+    try:
+        profile = PROFILE_RESOLVER.resolve(instance.db_type, instance.version_family, detection.detected, feature)
+    except ProfileResolutionError as exc:
+        raise ToolkitError("ProfileResolutionError", str(exc), database_error=detection.database_error) from None
     return profile, detection

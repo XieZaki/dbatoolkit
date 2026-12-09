@@ -5956,3 +5956,158 @@ Stage 2 保持 **PARTIAL**，P0-06 保持 **CODE_COMPLETE**，P0-07 为 **NOT_ST
 - 六项远端资产的 SHA-256 和大小与冻结制品一致。新交付的 SHA256SUMS、中文手册及两项 ZIP 旁车文件已从公开地址下载复核。两个 ZIP 的 GitHub SHA-256 与冻结制品及 §186 公开下载记录一致。源码树核对通过。仓库敏感信息扫描通过，基线外的本地材料、真实 Inventory、运行报告与日志均未纳入提交。
 - 补充证据清单 `V0.9.1/RC6/RC6-BLOCKING-DIAGNOSTICS-001/20261206-v0.9.1-delivery-471091379/manifest.json`，SHA-256 `b71aea5e5c2bf964e5af909078ae7a8badc6e5ff6cb9d8858dba13f55521dac5`，共 14 项。发布说明和仓库文档补充了交付下载与校验入口。产品源码、安装包和嵌入手册沿用冻结版本。
 - 独立 Windows 断网验收和浏览器交互仍为 `NOT_EXECUTED`。MySQL 2,000 行上限，以及 Oracle TM、Oracle 多层阻塞链和 SQL Server 新长当前语句的实机覆盖限制延续 §186。本轮未追加测试。任务状态见 Backlog。
+
+
+## 188. V091-DISK-GROWTH-MYSQL-001 — MySQL 当前磁盘与日志诊断离线验收 — 2026-12-06
+
+- `ISOLATED_OFFLINE_TEST`。以 `rc6-ab1cf3017128` 为产品基线、文档主线 `8ad94b7fd616edbd5b4e587ed3a249c7336165c4`，本轮产品差异 SHA-256 `35581d95018d5ede20906274f2cacfa111c1591c18c4fcbab1c7906ccf66554b`。四库审核见 [对照文档](../audits/disk-growth-baseline-20261206.md)。
+- `tests/test_mysql_disk_growth.py` 与 `tests/test_disk_growth.py` 共 85 个测试通过。覆盖 MySQL 5.7／8.0.21／8.0.22／8.4 路由、源不可用与成功空结果、Binlog 整数和截断、通道状态、事务分析及真实 CLI 入口对合成报告的配对。Ruff、严格 MyPy（9 个源码文件）、Registry 校验（122 条 SQL）及 Git 差异检查通过。
+- `reports/mysql-disk-growth-20261206/final/` 保留同次合成采样的 HTML、JSON、CLI 和 JUnit。样本为 MySQL 8.4.11 合成数据。受控归档 `V0.9.1/DISK-GROWTH/V091-DISK-GROWTH-MYSQL-001/20261206-offline-first/manifest.json`，SHA-256 `2ac995502517ed5a8177d9c7046962d88b089e13c05ac99bb88d17c8bbcb2f14`，共 10 项。登记时间 `2026-12-06T20:21:21+08:00`。
+- `WINDOWS_LOCAL_REAL_E2E` 本轮 `NOT_EXECUTED`。历史实机缺口、独立断网及浏览器验收延续既有证据。Windows 宿主定向复核需先确认授权的单一测试 Inventory、实际主机进程和安全凭据会话，再通过该项目的 `.venv` 运行只读 `diagnose <已核验的测试资产ID> disk-growth`。任务状态见 Backlog。
+
+
+## 189. V091-DISK-GROWTH-MYSQL-001 — 第二轮定向整改 — 2026-12-06
+
+- `ISOLATED_OFFLINE_TEST`。原独立检出和 `rc6-ab1cf3017128` 均保留。第二轮增量补丁 SHA-256 `9670c64e26fc0fcbab7ea4ee428b6143d9b0a6d7c68f564adeeb2bfaafb98e60`。25 项定向测试通过，Ruff、严格 MyPy 和 122 条 Registry 校验通过。
+- 同次 MySQL 8.4.11 合成报告核对停止、连接中和历史错误。Binlog 达 1,000 行采集上限，完整总量未知，已观测下界及排行保留。首次样本在流式采集截断后因连接已被关闭而提前退出。修复后重新连接并通过前检，后续独立采集继续，已采结果不重跑。
+- 同次 HTML、JSON、CLI 校验复制内容等于 JSON 采样 SQL，HTML 内嵌脚本通过语法检查。浏览器剪贴板及本轮实机验收为 `NOT_EXECUTED`。本轮保留已通过的第一轮、历史 RC6 验收证据。
+- 证据目录 `reports/mysql-disk-growth-20261206/round2/`。受控归档 `V0.9.1/DISK-GROWTH/V091-DISK-GROWTH-MYSQL-001/20261206-offline-round2/manifest.json`，SHA-256 `7acc2ed2450880c19133ce637e31190f2f008be4701298310a044ee52be49889`，共 14 项。登记时间 `2026-12-06T23:39:28+08:00`。任务状态见 Backlog。
+
+
+## 190. V091-DISK-GROWTH-MYSQL-001 — 独立复审收尾 — 2026-12-07
+
+- 用户确认 §189 第二轮独立源码及报告复审主体通过，授权本轮收尾后直接推进 PostgreSQL。MySQL 维持 `CODE_COMPLETE`。
+- `ISOLATED_OFFLINE_TEST`。SHOW 复制状态成功返回零行，而 Performance Schema 观察到接收线程时，整体证据与可见性降为 PARTIAL。无当前异常时健康状态为 UNKNOWN。1 项定向回归通过。
+- 同批执行 4 项既有 Slow 复制相关回归并通过，包含 Node VM 的复制交互与回退，以及采样文本完整性和 HTML 转义。共 5 项通过。MySQL 统一秒数、过期天数和复制线程中文状态，简化复制反馈并保留 DATA_FREE 口径说明。
+- MySQL 实机及浏览器验收仍为 `NOT_EXECUTED`。证据清单 `V0.9.1/DISK-GROWTH/V091-DISK-GROWTH-MYSQL-001/20261207-closeout/manifest.json`，SHA-256 `a4e7cc6868c1fc556056966ed1bb5c6236af5fbc9c66edf3e87747e2ec236f70`，共 4 项。任务状态见 Backlog。
+
+## 191. V091-DISK-GROWTH-POSTGRESQL-001 — PostgreSQL 当前空间与 WAL 定向验收 — 2026-12-07
+
+- `ISOLATED_OFFLINE_TEST`。52 项定向测试通过，31 项取消选择。Ruff、严格 MyPy 和 125 条 Registry 校验通过。包含 PostgreSQL 13／14／16／17／18 路由、文件大小零值／截断／权限拒绝、归档时间比较、复制槽失效、主备 LSN 口径以及三渠道一致性。
+- PostgreSQL 16.4 合成同次 HTML、JSON、CLI 位于 `reports/postgresql-disk-growth-20261207/`。示例 pg_wal 普通文件合计 50,331,648 B，累计生成 150,994,944 B。物理与逻辑槽 LSN 距离分别保留。默认表空间当前临时文件与当前库累计临时文件写入独立呈现。
+- `pg_ls_waldir()` 和 `pg_ls_tmpdir()` 沿用既有 `pg_monitor` 权限。SQL 各返回至多 1,000 个大小条目，整体文件枚举由数据库执行，受现有语句超时约束。实际文件系统分配、剩余容量和跨时间速率未测量。
+- 本轮实机、浏览器及权限变更均未执行。清单 `V0.9.1/DISK-GROWTH/V091-DISK-GROWTH-POSTGRESQL-001/20261207-synthetic/manifest.json`，SHA-256 `d57952fb51fa8ba1395d2bb866653c790423c4dc596b6448f8012635a804236c`，共 12 项。正式发布基线、版本和历史证据保留。任务状态见 Backlog。
+
+
+## 192. V091-DISK-GROWTH-POSTGRESQL-001 — 集中审核整改 — 2026-12-07
+
+- `ISOLATED_OFFLINE_TEST`。25 项受影响回归通过。最终合成样本按事务查询执行时间取时，再执行 2 项生成与复制补验，均通过。Ruff、严格 MyPy 和 125 条 Registry 校验通过。
+- PostgreSQL 不以当前容量、槽距离或长事务推断磁盘压力。保留具体原生观察项。HTML 与 CLI 共用格式、配置来源和事务采样 SQL；JSON 保持原始数值和既有重复字段，已对照 slots、archive 和配置。采集明细默认折叠。复制端空结果仅表明当次无对应进程。
+- 合成样本数据库名一致，事务年龄等于采样时间减开始时间；事务采样时间落在本次采集区间。复制载荷等于采集后 SQL，脚本语法通过。实机、浏览器剪贴板仍为 NOT_EXECUTED。最终源码差异 SHA-256 `7256426e4d0681ca919675cd59d749cac4c68c44ab6f003fac78e67c2e826c40`。
+- 主回归和 Inventory 泛化提示复现归档 `V0.9.1/DISK-GROWTH/V091-DISK-GROWTH-POSTGRESQL-001/20261207-review-fixes/manifest.json`，SHA-256 `a050301a88edebefccfe3d6212a4e0816a1f7212b3de533c2cfbbd189dd1230c`。最终样本和补验归档 `V0.9.1/DISK-GROWTH/V091-DISK-GROWTH-POSTGRESQL-001/20261207-review-final-timestamp/manifest.json`，SHA-256 `823292a7030a01dabe6cf877b70bd721495af9cc1ab5100dbd967e8780300db7`。Inventory 问题登记为 `V091-INVENTORY-CLI-ERROR-001`，本轮不改实现。任务状态见 Backlog。
+
+## 193. V091-DISK-GROWTH-ORACLE-001 — Oracle 当前空间与日志 — 2026-12-07
+
+- `ISOLATED_OFFLINE_TEST`。30 项 Oracle 与受影响的 Registry 路由定向测试通过，58 项未选。Ruff、11 个文件严格 MyPy、131 条正式 SQL Registry 校验及源码差异反向核对通过。Registry 校验为静态验证，样本使用 Fake Driver。
+- Oracle 19c 合成样本采集时间 `2026-12-07T10:49:09.682809+00:00`。同次 CLI、HTML、JSON 对照容器、连接实例、事务标识、时长、配置来源和 SQL 复制载荷。权限不足、执行超时、执行失败、部分证据与后续独立采集均有离线测试覆盖。
+- 正式基线 `rc6-ab1cf3017128`，独立检出 HEAD `8ad94b7fd616edbd5b4e587ed3a249c7336165c4`。本轮源码差异 SHA-256 `33de23db82e46b405b7e0679ca051ad94cbf504625e9800a3fb46ecf1c6ca1bc`。证据原件在 `reports/oracle-disk-growth-20261207/`。
+- 受控归档 `V0.9.1/DISK-GROWTH/V091-DISK-GROWTH-ORACLE-001/20261207-synthetic/manifest.json`，清单 SHA-256 `24655600d3bbcc7dc82776233fce2a91b6d1f3a722543037db2222ca8a696770`，共 8 项。无新增权限。Oracle 实机及浏览器为 `NOT_EXECUTED`。用户确认 PostgreSQL 源码与三端报告通过，其实机及浏览器仍待执行。任务状态见 Backlog。
+
+## 194. V091-DISK-GROWTH-ORACLE-001 — Oracle 定向收尾 — 2026-12-07
+
+- `ISOLATED_OFFLINE_TEST`。36 项 Oracle 及受影响路由定向测试通过，58 项未选。包含合成三端、TEMP 权限降级、归档历史去重逻辑、FRA 与备库延迟缺失、超过展示上限的归档目标异常。归档 SQL 的分组语义用 SQLite 夹具验证，未连接 Oracle。
+- 同次合成 HTML、JSON 与 CLI 采集时间 `2026-12-07T11:52:43.042825+00:00`。独立检出 HEAD `8ad94b7fd616edbd5b4e587ed3a249c7336165c4`，正式基线 `rc6-ab1cf3017128`。该阶段增量补丁 SHA-256 `1e61cd61910df20f36df3f2a11474bc78cbd7fc007b819875a2d0a270b5e32dd`。
+- 受控归档 `V0.9.1/DISK-GROWTH/V091-DISK-GROWTH-ORACLE-001/20261207-closeout/manifest.json`，清单 SHA-256 `940852a59f5b0318bf0de15777073d0a140939163a27e4b9395debf3abad726f`，共 5 项。无新增数据库授权。浏览器和实机验收均为 `NOT_EXECUTED`。任务状态见 Backlog。
+
+## 195. V091-DISK-GROWTH-SQLSERVER-001 — SQL Server 当前空间、日志与 TempDB — 2026-12-07
+
+- `ISOLATED_OFFLINE_TEST`。25 项 SQL Server、受影响的共享代码及 Oracle 报告呈现定向测试通过，102 项未选。包含 2008 R2、2012、2016 SP2 前、2022 合成路由、2016 SP2 构建边界、VLF 部分证据、日志空结果、权限与超时隔离。Ruff、12 个文件严格 MyPy、136 条正式 SQL Registry 和差异校验通过。
+- 同次合成 HTML、JSON 与 CLI 采集时间 `2026-12-07T11:59:31.994559+00:00`。独立检出 HEAD `8ad94b7fd616edbd5b4e587ed3a249c7336165c4`，正式基线 `rc6-ab1cf3017128`。该阶段增量补丁 SHA-256 `5ee95a53adb2d2b9711e7de97bf3b8f7b763fd390e14f53c129cc2389c38c0de`。
+- 受控归档 `V0.9.1/DISK-GROWTH/V091-DISK-GROWTH-SQLSERVER-001/20261207-synthetic/manifest.json`，清单 SHA-256 `2ee7f9d2c0003629c6762911bb48fb1a80cb51861a91867f56e0e7994c1a52c7`，共 7 项。无新增数据库授权。浏览器和实机验收均为 `NOT_EXECUTED`。任务状态见 Backlog。
+
+## 196. V091-DISK-GROWTH-COMMON-001 — 四库最终集中整改 — 2026-12-07
+
+- `ISOLATED_OFFLINE_TEST`。77 项受影响定向测试通过，86 项未选。报告大小边界另有 1 项定向测试通过。Ruff、15 个文件严格 MyPy、137 条 SQL Registry 静态校验、四份样本复制脚本语法和增量补丁反向核对通过。
+- 四库合成样本每库运行一次，HTML、JSON、CLI 来自同一诊断对象。采样时间为 mysql `2026-12-07T12:20:10.703910+00:00`、postgresql `2026-12-07T12:20:11.404532+00:00`、oracle `2026-12-07T12:20:12.140417+00:00`、sqlserver `2026-12-07T12:20:12.877933+00:00`。核对了原生字段、关键指标、状态降级、SQL 证据、容量和时间单位。SQL Server 2008 R2、双排行和 Oracle 采集的原生视图兼容性仍以实机复验为准。
+- 独立检出 HEAD `8ad94b7fd616edbd5b4e587ed3a249c7336165c4`，正式发布基线 `rc6-ab1cf3017128`。增量补丁 SHA-256 `e937b4c1d7860b2ee27bdc116c4d63f80a0abad24cdcce81b316d222ad64009b`。
+- 受控归档 `V0.9.1/DISK-GROWTH/V091-DISK-GROWTH-COMMON-001/20261207-final-synthetic/manifest.json`，清单 SHA-256 `cc44a9e7ae98c08a7385fd81066327e35ef87d6bdafe868414939933c2e18d57`，共 18 项。实机、浏览器及集中完整回归为 `NOT_EXECUTED`。任务状态见 Backlog。
+
+## 197. V091-DISK-GROWTH-COMMON-001 — 最终收尾与功能冻结 — 2026-12-08
+
+- `ISOLATED_OFFLINE_TEST`。18 项定向通过，Ruff、9 个文件严格 MyPy 和 Git 差异检查通过。MySQL 用例验证原生大小写、零值、缺失时 `PARTIAL`。
+- 四库重放使用 §196 原 JSON 并逐份核对源 SHA-256。MySQL 归档中的两条 Binlog 行覆盖全部文件，重放只在内存重算该项完整性。输出四份 HTML 与四份默认 CLI，默认 CLI 为 16–21 行。留存异常、采集限制和 SQL 复制入口。浏览器未执行。
+- 冻结清单 `reports/disk-growth-freeze-20261208/source-manifest.json`，范围为 139 个 Disk-Growth 相关文件，SHA-256 `d082fd84071fafebe32f1b83107ffbcecc991a2eb544cab30d3ed1f6e64d4cd1`。正式发布基线 `rc6-ab1cf3017128`，独立检出 HEAD `8ad94b7fd616edbd5b4e587ed3a249c7336165c4`。
+- 受控归档 `V0.9.1/DISK-GROWTH/V091-DISK-GROWTH-COMMON-001/20261208-freeze-replay/manifest.json`，清单 SHA-256 `264927ee8a9b4a91ff62d60780b33c8596423e9029166f02c48600bd5a0a2a38`，共 11 项。集中完整离线回归、四库实机及浏览器均为 `NOT_EXECUTED`。验收顺序见 Backlog。
+
+## 198. V091-P0-ORACLE-VERSION-001 — Oracle 12c P0 与四库候选 — 2026-12-08
+
+- 输入为用户报告的内网正式 Full 故障。Oracle `version_detect.sql` 末尾分号触发 ORA-00933，缺少 12c 子版本时触发未捕获的 ProfileResolutionError。原始实机报告未在本轮取得，事件归因由源码、官方驱动约束及离线重现交叉核对。
+- `ISOLATED_OFFLINE_TEST`。45 条 Oracle Registry SQL 与 137 条全库 Registry 校验通过，Oracle 12.1、12.2 和 MySQL 8.0 的路由、原生错误、失败 HTML/JSON 与无 traceback 行为有离线覆盖。首次定向 82 项通过，Ruff、严格 MyPy 和 Git 差异检查通过。
+- 初始候选 `dg-p0-7acfc7e3a9ff` 执行一次整库离线回归，2,818 通过、15 失败、2 跳过、36 取消选择，退出码 1。排除 system 和 pg_sleep 专项，独立 SQL 文本截断测试文件另行排除。
+- 15 个失败分为 1 项版本报错文案兼容、13 项与冻结展示、参数范围或证据口径不符的测试断言与夹具、1 项离线归档测试的 Python 路径依赖。修复后 15 项均定点通过，初始整库记录保持失败。离线归档脚本调整只用于验收路径。
+- 最终候选 `dg-p0-0c47d9911882` 覆盖产品、Registry、配置、测试及依赖锁定文件共 595 项，候选清单 SHA-256 `69f5f1422457089394ec1e215c38621f5685dda996da9586c2ee7ac89300b730`。正式发布基线 `rc6-ab1cf3017128` 和历史证据保留。
+- 受控归档 `V0.9.1/DISK-GROWTH/V091-P0-ORACLE-VERSION-001/20261208-dg-p0-0c47d9911882/manifest.json`，清单 SHA-256 `0ffcb1f186b5cf1ae847b5f885bdbf16585c62c8c8c6f90366bed0adb074a017`，共 14 项。当前 Codex 受管进程的 Windows CIM 访问被拒，且未核验获准的四库资产身份及凭据。本轮未连接数据库。最终候选的整库验收、四库实机、浏览器及实机报告评审均为 `NOT_EXECUTED`。证据目录含 Windows 宿主采集脚本及验收说明。
+
+## 199. V091-P0-ORACLE-VERSION-001 — 最终候选集中验收 — 2026-12-08
+
+- `ISOLATED_OFFLINE_TEST`。最终候选 `dg-p0-0c47d9911882` 独立完成 1 次完整离线回归，2,833 通过、0 失败、0 错误、2 跳过、36 取消选择，退出码 0。JUnit 起始时间为 2026-12-08 20:51:12 +08:00，运行耗时 148.91 秒。运行前后 595 个候选文件全部匹配冻结清单。§198 的初始失败和定点复验保留原结果。
+- 跳过的两项分别是 Windows 无 POSIX 权限位的 Linux 凭据权限检查，以及当前 Windows 进程令牌无法创建符号链接的 Inventory 检查。35 项历史 `pg_sleep` 用例由关键字排除，1 项真实 CLI 系统用例由 system 标记排除。独立 SQL 文本截断测试文件在收集前排除。
+- 15 项前序失败和 9 个变更文件已逐项复核。产品变更局限于版本核验错误契约，其余为断言、夹具或归档回放入口修正。四库冻结功能、只读校验、权限及凭据保护范围保持原样。
+- 四库实机报告、Oracle 12c 内网独立复验及浏览器检查为 `NOT_EXECUTED`。当前会话未满足获准 Windows 宿主及资产身份核验条件，未连接数据库。发布审批待实机与浏览器证据。
+- 原件位于 `reports/dg-p0-final-acceptance-20261208/`。受控归档 `V0.9.1/DISK-GROWTH/V091-P0-ORACLE-VERSION-001/20261208-final-acceptance/manifest.json`，10 项副本大小和 SHA-256 均核对通过。归档清单 SHA-256 `fe0ab13042cabec4ad52a2560582f95841f7f3b8e73940a066dd0fdc8a9a063e`。
+
+## 200. V091-P0-ORACLE-VERSION-001 — Disk-Growth HTML 公共展示复审 — 2026-12-08
+
+- 以 Slow Workbench 视觉规范复审。四库使用统一的目录、字体、表格密度、语义颜色和键盘入口，复用现有 SQL 展开与复制机制。采集 SQL、诊断规则和权限保持原样。公共展示规则登记在 `docs/PROJECT_RULES.md`。
+- `ISOLATED_OFFLINE_TEST`。10 项定向通过，Ruff 通过，四库原归档 JSON 哈希复核后重放 HTML。四库复制入口分别为 1、1、1、2 个，仅核对结构。§199 的 2,833 项结果属于原冻结候选。
+- 展示候选 `dg-html-138c27841976` 从 `dg-p0-0c47d9911882` 派生。596 项候选清单 SHA-256 `5376b2e9365df1f5109d60c36987b4fa1190df573692c4cc798649d7a5de98c0`。候选入口已通过本地 `--help` 核对。获准宿主四库、浏览器及 Oracle 12c 内网独立复验均为 `NOT_EXECUTED`。
+- 受控归档 `V0.9.1/DISK-GROWTH/V091-P0-ORACLE-VERSION-001/20261208-dg-html-138c27841976/manifest.json`，14 项副本大小及 SHA-256 已核对。归档清单 SHA-256 `b4cda0822f2db953c175aac5c53c885308a31f4902537dcde0ab0d66084d98da`。
+
+## 201. V091-P0-ORACLE-VERSION-001 — 四库实机证据及展示收尾 — 2026-12-08
+
+- `WINDOWS_LOCAL_REAL_E2E`。用户确认对 `dg-html-138c27841976` 的独立网页版审核为 8.7/10，无 P0。实机四库诊断均成功，MySQL、PostgreSQL 和 SQL Server 完整，Oracle 部分完整。Oracle 的 6 项失败均记录 ORA-00942。原件 `V0.9.1/DISK-GROWTH/V091-P0-ORACLE-VERSION-001/20261208-231725395-docker-dg-html-138c27841976/capture-review.zip`，SHA-256 `462aeb507334c7b86e5af07eb44124b299035b8d3dc706b033f9c8a1cd45d3df`。
+- 展示收尾修正 Oracle 采集限制及双口径表空间使用率、PostgreSQL 事务总览及自动检查点软限制标签、百分比精度、MySQL 排行与零值折叠，以及 CLI 标题和必要的原生状态释义。归档 MySQL 7 个全空对象与官方 Sakila 视图清单吻合，筛除依据为对排行可用的存储证据，原生记录保留。
+- `ISOLATED_OFFLINE_TEST`。12 项直接受影响的定向测试及 Ruff 通过。原 ZIP 的 22 项摘要及 42 项采集 SQL 摘要复核通过，四库从同批真实 JSON 重放 HTML 和 CLI。2,833 项历史回归未重跑。本轮未连接数据库。
+- 构建审批候选 `dg-closeout-918f5bd64158`，冻结清单 596 项，SHA-256 `dcda495635170e899af2b85ac93fa545d2d1a3f03fbfcd302b1f3fb5ddb73f2a`。与父候选相差 8 个展示相关源码文件和 2 个定向测试文件。采集 SQL、诊断规则、权限、公共 HTML 布局与 Slow Workbench 保持原样。
+- 最终重放和 JUnit 保存于 `V0.9.1/DISK-GROWTH/V091-P0-ORACLE-VERSION-001/20261208-display-closeout-replay/dg-closeout-918f5bd64158/`。逐文件 `SHA256SUMS` 的 SHA-256 为 `ae436e70ddaff5c763dd2c26e79ba7c31e8724ce3da14e8ebf493a71f7d9fbfb`。Oracle 12c 内网独立复验及实际浏览器交互仍为 `NOT_EXECUTED`。
+
+## 202. V091-P0-ORACLE-VERSION-001 — 构建和制品验收 — 2026-12-08
+
+- 以 596 项冻结清单构建 Windows x64 Full 与 Update，Build ID `dg-closeout-918f5bd64158`，候选清单 SHA-256 `dcda495635170e899af2b85ac93fa545d2d1a3f03fbfcd302b1f3fb5ddb73f2a`。补充记录随包文档、历史一致的便携入口、CPython Embeddable 输入和 19 个锁定 wheel。沙箱暂存遇到 wheel METADATA ACL 拒绝，改用获准 Windows 进程离线构建成功。
+- Full 89,525,758 字节，SHA-256 `a684234950f9ccc9238ff34f36580630531a3f50a970cead0f2cf4a0a2db3057`。Update 40,347,343 字节，SHA-256 `7dc499730c149c59551033c8ce708f37980d8692628a15d437f478dc458385d4`。421 项 Full 源码与文档映射和 1,425 项 Update 程序文件一致性已核验。中文快启与两包内文档逐字节一致。
+- `ISOLATED_OFFLINE_TEST` 制品核验通过。CPython 3.13.17 x64，四库离线驱动加载与 137 条 Registry 校验通过，运行进程 PATH 无系统 Python。上一正式 0.9.1 与本地历史 0.9.0 r4 的升级和回退均通过，合成 Inventory、设置、加密凭据库、报告、日志及自定义驱动标记摘要保持不变。
+- `dba --version` 显示 `dba-toolkit 0.9.1`。构建标识在包清单，报告继续保留数据库版本及 Profile。独立 Windows 断网、Oracle 12c 内网复验与浏览器交互仍为 `NOT_EXECUTED`。本轮未重新执行数据库测试或历史完整回归。制品与发布方案位于 `reports/dg-build-20261208/`，待最终审批。
+- 受控归档 `V0.9.1/DISK-GROWTH/V091-P0-ORACLE-VERSION-001/20261208-dg-closeout-918f5bd64158-build/manifest.json`，清单 SHA-256 `1442264ac4fe9f72161d516cebc52f360dbd1c45ad911b21d24cc3f38ed03308`，26 项制品和记录均已逐项核对。
+
+## 203. V091-DISK-RECLAIM-P1-001 — 空间回收分析 P1 — 2026-12-09
+
+- 用户暂停 Disk-Growth 发布。原候选 `dg-closeout-918f5bd64158` 的 596 项构建源副本和现有 Full／Update 及校验文件复核无变化。新增 P1 延用 V2 原型的信息层级及现有 HTML 框架。
+- Oracle 核验当前容器及文件身份，按文件区分 HWM、内部空闲、连续尾部和保守估算。SQL Server 仅采集当前目标数据库，按文件键分页，内部空闲仅用于理论上限。MySQL 从原生目录独立计算 DATA_FREE 前十，区分表分区和共享表空间。PostgreSQL 在目录范围估算表堆膨胀，统计不足时保持未知。
+- `ISOLATED_OFFLINE_TEST`。32 项定向通过，Ruff、8 个 Python 文件严格 MyPy、144 条 SQL Registry 校验通过。Oracle 相邻空闲区、MySQL 分区及共享去重、PostgreSQL fillfactor 和统计失效分别有 SQLite 目录模拟。SQL Server 有分页、后页失败保留及 2008 R2 模拟路径。
+- 四库同次合成 HTML、JSON、CLI 与 JUnit 已归档。审核 ZIP SHA-256 `053b5777a6fb714ff50fd66c8f683505aec6e0ba3d10296307d8488b8ed7bcca`。18 项受控归档见 `V0.9.1/DISK-GROWTH/V091-DISK-RECLAIM-P1-001/20261209-synthetic-review/manifest.json`，清单 SHA-256 `0ba3ee400e1e15579fab118937ef1cfe1d76993c96fcc43ddff29aca86eda279`。
+- P1 真库、实际浏览器交互及网页版独立审核均为 `NOT_EXECUTED`。没有重跑历史专项，也没有新增授权、构建或发布。Oracle 12c 内网复验继续独立登记。
+
+## 204. V091-DISK-RECLAIM-P1-001 — 第二轮定向整改 — 2026-12-09
+
+- `ISOLATED_OFFLINE_TEST`。32 项定向通过，MySQL 目录兼容修正后 18 项回收用例通过，两个批次有重合。144 条 Registry 校验通过。四库同次合成三端及两份 JUnit 随包。
+- `WINDOWS_LOCAL_REAL_E2E`。获准 Windows Docker 四库各执行一次，来自 `dg-reclaim-review-7f40026c01ed`。22 项文件及 46 项采集 SQL 摘要复核通过。SQL Server 两条文件引用和已用页换算通过。PostgreSQL 堆采集 391 毫秒，返回零条候选。Oracle Free 普通文件四条，回收采集返回 ORA-00942，保留原生失败。
+- MySQL 8.4.11 原报告回收排行返回 1054，根因是 `PARTITIONS.ENGINE` 不存在。使用 `TABLES.ENGINE` 修复，宿主单条 Registry 验证耗时 3.516 秒，有效排行 10 条、待核验样本 11 条。保留初次完整报告和单条复验记录。
+- 提交审核候选 `dg-reclaim-review-99e2bb39e2b0`，613 项冻结清单 SHA-256 `2f2adbd9dce27b4aaa07d04add154fac1dc7a25dd5d2be4a51cbc134bb9921f7`。审核包含 33 个新增或修改源码。受控归档为 `V0.9.1/DISK-GROWTH/V091-DISK-RECLAIM-P1-001/20261209-191148422-docker-dg-reclaim-review-7f40026c01ed/disk-reclaim-p1-web-review.zip`，SHA-256 `5cbb72cdc805c35358bde678f50006c0b4d74cf43c49a7a35a93ad3d1e0fb0bf`。
+- 实际浏览器交互、Oracle 12c 内网和网页版独立审核为 `NOT_EXECUTED`。原候选与制品继续保留。
+
+## 205. V091-DISK-RECLAIM-P1-001 — 最终定向收口 — 2026-12-09
+
+- 候选 `dg-reclaim-final-66fb38198527`。613 项冻结清单 SHA-256 `02080d36ec2f95525ec165447109698e08f0b3bbb58525ccc2425b557a4c106f`。相对 §204 提审候选变更 13 个文件，真实源码随审核包。
+- `ISOLATED_OFFLINE_TEST`。11 项通过，17 项因定向选择未运行。144 条 Registry 校验、Ruff 定向检查、7 个文件严格 MyPy 和 Git diff 检查通过。Oracle 覆盖数量、完整身份、部分小计及 ORA-00942 细分通过；SQL Server 数据文件内部空闲合计及日志容量重复展示已核对。
+- `WINDOWS_LOCAL_REAL_E2E`。最终候选 MySQL 与 PostgreSQL 各一次完整诊断。MySQL 8.4.11 独立排行 2235 毫秒，前十及 11 条待核验样本，另有 1 条共享记录。PostgreSQL 16.15 目标 `pagila`，目录查询 187 毫秒，21 张候选表均缺少有效估算证据，实机正例未通过证据门槛。两库三端同次采样，12 项文件及 23 项 Registry 摘要通过。
+- 本机 Chrome 158 实际检查 MySQL、PostgreSQL 实机 HTML 和 Oracle、SQL Server 合成 HTML。1440／414 像素下导航、明细展开及无页面横向溢出通过。Oracle 和 SQL Server 合成报告剪贴板点击与粘贴读回通过。两份实机报告无采样 SQL 复制按钮。
+- Oracle Free 现有实机权限制约为 `SYS.DBA_EXTENTS` / ORA-00942。未重采 Oracle 或 SQL Server；Oracle Free 回收正例及 Oracle 12c 内网复验独立待执行。本轮未发放权限。
+- 受控证据 `V0.9.1/DISK-GROWTH/V091-DISK-RECLAIM-P1-001/20261209-195717307-dg-reclaim-final-66fb38198527/manifest.json`，清单 SHA-256 `79c3fb6a49ce713142e0fe41cbc596185968f62940966ffd737480fd93856cff`。网页审核包 `disk-reclaim-p1-final-web-review.zip`，SHA-256 `79474b1fdb7a16814b726f0fcd21188a9a20d71c7f44a1a2ff3eda99526e65f4`。保留旧候选、制品及历史证据。完整离线发布门禁与构建审批待网页复审。
+
+## 206. V091-DISK-RECLAIM-P1-001 — 冻结和完整离线发布门禁 — 2026-12-09
+
+- 用户确认网页版独立源码与报告复审通过，冻结 `dg-reclaim-final-66fb38198527` 的四库 Disk-Growth 功能、HTML 布局、CLI 和 JSON 契约。613 项清单 SHA-256 `02080d36ec2f95525ec165447109698e08f0b3bbb58525ccc2425b557a4c106f`，回归前后均匹配。
+- `ISOLATED_OFFLINE_TEST`。在普通 Windows 宿主完成一次完整离线回归，2,860 通过、0 失败、0 错误、2 跳过、36 取消选择，退出码 0，Pytest 耗时 136.05 秒。其中 Portable Update 31 项全部通过。宿主使用原 PowerShell 策略及 Windows ACL。JUnit 起始时间为 2026-12-09T21:17:20.167600+08:00。
+- 两项跳过分别是 Linux 凭据权限位和 Windows 当前进程令牌不能创建符号链接。36 项取消选择包含 35 项已验收的 pg_sleep 专项和 1 项实机 CLI 系统用例。独立全局 SQL 截断文件在收集前排除，沿用历史证据。本批未连接数据库。
+- Ruff、严格 MyPy（100 个源码文件）、144 项 SQL Registry 校验、候选 613 项敏感信息扫描和 Git diff --check 均通过，退出码均为 0。真实运行日志、JUnit、取消选择节点及静态检查退出码单独保留。
+- 源码 ZIP 共 625 项，其中 613 项冻结源和 12 项独立哈希登记的随包文档。源码 ZIP SHA-256 `125091f9de3d8134bb113a61b679e7fdb498b922cbf2a3f65405bdead0857efe`。五份 Windows 依赖锁和 20 项运行时输入已核对，包括 CPython 3.13.17 x64 嵌入版及 19 个 wheel。Runtime 输入 ZIP SHA-256 `d836187d8da58a27b967b67e9101909e8941f43261a4378fd24310e5ac876f96`。
+- 现存覆盖限制。Oracle Free 的 SYS.DBA_EXTENTS 可见性及回收正例受限。Oracle 12c 内网独立复验待执行。PostgreSQL 已采样，实机有效估算正例未验证。MySQL 11 条表空间身份待核验。浏览器按 §205 的两组真实与两组合成样本范围登记。本轮未增加授权或开展新实机测试。
+- 受控归档 `V0.9.1/DISK-GROWTH/V091-DISK-RECLAIM-P1-001/20261209-211720-dg-reclaim-final-66fb38198527-offline-gate/manifest.json`，清单 SHA-256 `08aafcf6c01ee90c7bea6d927db92d68fd3cafab863f948b841209cf6a691836`。构建、升级回滚、保全及独立断网验收方案为门禁 ZIP 内 `BUILD-APPROVAL.md`。等待构建审批；本轮未构建、推送或发布。
+
+## 207. V091-DISK-RECLAIM-P1-001 — Windows x64 构建及制品验收 — 2026-12-09
+
+- 用户批准构建，候选 `dg-reclaim-final-66fb38198527`，产品版本 0.9.1。封存源码 613 项、12 项随包文档、5 份锁文件、CPython 3.13.17 x64 嵌入版及 19 个 wheel 验证后离线构建，pip 使用本地 wheel、锁定哈希及 `--no-index`。PowerShell 5.1 原生参数转发首次预检失败，改用已安装的 PowerShell 7 正常运行。封存清单漏列的便携入口从原正式 Full 提取，与既有登记及工作区逐字节核对。只在暂存区更新中文手册，登记覆盖哈希及补充入口，冻结源保持一致。
+- Full 89,546,182 字节，SHA-256 `012e1162915f22c48ecf8065f372728164c3335feed61a106499c56942aba8fc`。Update 40,368,561 字节，SHA-256 `af634e25d507ae7937ff80a5737a189de9ba667c3a48bfd1bd7950732d207c83`。Full 437 项源码相关载荷和 33 项原始嵌入式运行时文件通过比对。Update 1,441 项程序载荷逐字节匹配同批 Full。SHA256SUMS、旁车和工件版本清单已生成。中文手册双包与独立文档一致，覆盖空间回收指标、Oracle 12c 兼容修复及限制。
+- 本机制品验收通过，证据类型为 `ISOLATED_OFFLINE_TEST`。中文路径启动、无系统 Python 的进程 PATH、版本与帮助、四库驱动离线加载、144 条 Registry 校验均通过。以包内真实 CLI 入口及合成驱动验证单次采集默认输出同名 HTML 和 UTF-8 JSON。验收脚本首次因 UTF-8 编码识别未能建立中文解压路径，修正脚本 BOM 后通过。
+- 已发布 0.9.1（`rc6-ab1cf3017128`）及历史 0.9.0 r4 独立副本的升级、回滚全部通过。验证配置、加密合成 SQLite 凭据、报告、日志和自定义驱动文件字节及 ACL 保全，并于更新前、更新后和回滚后成功解密。未访问生产凭据或真实 Windows Credential Manager 条目。独立 Windows 物理断网、Oracle Free 回收正例、Oracle 12c 内网及 PostgreSQL 实机有效膨胀正例仍待核验；保留 MySQL 11 条表空间身份待核验样本。
+- 审核 ZIP 130,066,170 字节，核验 47 项文件，SHA-256 `283d30e4c1112715367da5762ab53becebe74ada756f723c118fb239b6b8c28b`。受控归档 `V0.9.1/DISK-GROWTH/V091-DISK-RECLAIM-P1-001/20261209-dg-reclaim-final-66fb38198527-build/manifest.json`，清单 SHA-256 `f81ad037d1b05cdc96726babb4734a67f47a518bb48cf12f058cc28d10687283`。原件见 `reports/disk-reclaim-build-20261209/`。未重跑 2,860 项离线回归及历史实机专项，旧候选和制品保留。等待最终发布审批。

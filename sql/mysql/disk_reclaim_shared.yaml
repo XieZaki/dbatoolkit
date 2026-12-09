@@ -1,0 +1,16 @@
+name: disk_reclaim_shared
+database_type: mysql
+risk: READ_ONLY
+timeout_seconds: 10
+max_rows: 1000
+reviewed: true
+description: Bounded current storage reclamation evidence
+feature: disk-growth
+profile_role: optional
+version_families:
+- '8.0'
+- '8.4'
+runtime_variants:
+- default
+- pre_8022
+- 8022_plus

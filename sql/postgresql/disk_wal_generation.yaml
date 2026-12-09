@@ -1,0 +1,17 @@
+name: disk_wal_generation
+database_type: postgresql
+risk: READ_ONLY
+timeout_seconds: 10
+max_rows: 2
+reviewed: true
+description: Local cluster WAL generation counters since reset.
+feature: disk-growth
+profile_role: optional
+version_families:
+- '14'
+- '15'
+- '16'
+- '17'
+- '18'
+runtime_variants:
+- default

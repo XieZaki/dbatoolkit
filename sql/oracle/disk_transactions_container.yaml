@@ -1,0 +1,20 @@
+name: disk_transactions_container
+database_type: oracle
+risk: READ_ONLY
+timeout_seconds: 10
+max_rows: 5000
+reviewed: true
+description: Oracle disk transactions container snapshot evidence
+feature: disk-growth
+profile_role: optional
+version_families:
+- 12c
+- 18c
+- 19c
+- 21c
+- 23ai
+- 26ai
+runtime_variants:
+- 'default'
+- '12_1'
+- '12_2_plus'

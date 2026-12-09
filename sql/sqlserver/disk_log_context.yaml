@@ -1,0 +1,14 @@
+name: disk_log_context
+database_type: sqlserver
+risk: READ_ONLY
+timeout_seconds: 10
+max_rows: 2
+reviewed: true
+description: SQL Server disk log context current observation
+feature: disk-growth
+profile_role: optional
+version_families:
+- '2008r2'
+- '2012'
+runtime_variants:
+- default

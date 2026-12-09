@@ -85,8 +85,10 @@ diagnostics:
 
 
 @pytest.mark.parametrize("name", PARAMETERS)
-@pytest.mark.parametrize("value", [None, "10", 1.5, [], {}, -1, 0, 1000000001])
+@pytest.mark.parametrize("value", [None, "10", 1.5, [], {}, -1, 0, "above-hard-limit"])
 def test_invalid_policy_values(name: str, value: object) -> None:
+    if value == "above-hard-limit":
+        value = PARAMETERS[name][3] + 1
     parts = name.split(".")
     document: object = value
     for part in reversed(parts):
@@ -326,7 +328,14 @@ def test_each_policy_priority_layer(
 @pytest.mark.parametrize("name", PARAMETERS)
 def test_hard_limit_evidence_and_rejection(name: str, tmp_path: Path) -> None:
     _, _, _, maximum = PARAMETERS[name]
-    instance = DatabaseInstance("demo", "Example", DatabaseType.SQLSERVER, "test.invalid", 1433, "example",
+    engine_settings = {
+        "disk_growth.mysql.": (DatabaseType.MYSQL, MySQLSettings()),
+        "disk_growth.postgresql.": (DatabaseType.POSTGRESQL, PostgreSQLSettings()),
+        "disk_growth.oracle.": (DatabaseType.ORACLE, OracleSettings()),
+    }
+    engine, settings_object = next((value for prefix, value in engine_settings.items() if name.startswith(prefix)),
+                                   (DatabaseType.SQLSERVER, SQLServerSettings()))
+    instance = DatabaseInstance("demo", "Example", engine, "test.invalid", 1433, "example",
                                 diagnostics=nested_policy(name, maximum))
     # Ratio pairs are constrained together.
     if name == SQL_TEXT_LIMIT:
@@ -341,7 +350,7 @@ def test_hard_limit_evidence_and_rejection(name: str, tmp_path: Path) -> None:
         with pytest.raises(ValidationError):
             _effective_settings(instance, None)
     elif name != "transactions.idle_threshold_seconds":
-        _, evidence = resolve_diagnostics(SQLServerSettings(), instance, None)
+        _, evidence = resolve_diagnostics(settings_object, instance, None)
         assert evidence[name]["at_hard_limit"] is True
     with pytest.raises(ValidationError):
         flatten_diagnostics(nested_policy(name, maximum + 1))

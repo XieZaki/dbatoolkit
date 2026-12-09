@@ -954,6 +954,11 @@ DIAGNOSTIC_CONFIGURATION_LABELS = {
     "limits.top_n": ("TOP 榜单展示数量", "项"),
     "concurrency.active_requests_threshold": ("高并发活动请求阈值", "个活动请求"),
     "transactions.idle_threshold_seconds": ("空闲事务判定阈值", "秒"),
+    "disk_growth.usage_warning_percent": ("容量使用率告警阈值", "%"),
+    "disk_growth.mysql.binlog_warning_bytes": ("Binlog 容量关注阈值", "字节"),
+    "disk_growth.mysql.long_transaction_seconds": ("长事务判定阈值", "秒"),
+    "disk_growth.oracle.long_transaction_seconds": ("长事务判定阈值", "秒"),
+    "disk_growth.postgresql.long_transaction_seconds": ("长事务判定阈值", "秒"),
     "transactions.sqlserver_long_transaction_seconds": ("SQL Server 长事务判定阈值", "秒"),
     "plans.sqlserver.max_xml_bytes": ("执行计划 XML 最大字节数", "字节"),
     "plans.sqlserver.top_operators": ("执行计划重点算子数量", "个算子"),
@@ -974,7 +979,10 @@ def diagnostic_configuration_label(key: str) -> str:
 def diagnostic_configuration_value(key: str, value: Any, source: str) -> str:
     unit = DIAGNOSTIC_CONFIGURATION_LABELS.get(key, ("", "单位未定义"))[1]
     source_label = _CONFIGURATION_SOURCE_LABELS.get(source, "配置来源未知")
-    return f"{value} {unit}（{source_label}）"
+    display = (f"{value:,}" if key in {"disk_growth.postgresql.long_transaction_seconds",
+                                     "disk_growth.oracle.long_transaction_seconds"}
+               and type(value) is int else value)
+    return f"{display} {unit}（{source_label}）"
 
 
 def display_slow_ui_text(value: str) -> str:

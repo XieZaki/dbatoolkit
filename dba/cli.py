@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 from functools import partial
 from pathlib import Path
 from time import perf_counter
-from typing import Any, cast
+from typing import Any, NoReturn, cast
 from uuid import uuid4
 
 from dba import __version__
@@ -32,7 +32,14 @@ from dba.credentials import (
     prompt_credential_for_storage,
     validate_alias,
 )
-from dba.diagnostic_config import resolve_diagnostics
+from dba.diagnostic_config import (
+    DISK_USAGE_WARNING_PERCENT,
+    MYSQL_DISK_BINLOG_BYTES,
+    MYSQL_DISK_TRANSACTION_SECONDS,
+    ORACLE_DISK_TRANSACTION_SECONDS,
+    PG_DISK_TRANSACTION_SECONDS,
+    resolve_diagnostics,
+)
 from dba.disk_growth import collect_disk_growth_phase
 from dba.disk_growth_profiles import validate_disk_profiles
 from dba.encrypted_credentials import (
@@ -52,7 +59,7 @@ from dba.incident import (
     build_priority_candidates,
     manual_action_decisions,
 )
-from dba.inventory import Inventory, ValidationError
+from dba.inventory import Inventory, ValidationError, file_read_reason
 from dba.logging import configure_logging, redact
 from dba.memory_grant import (
     MemoryGrantDiagnosticReport,
@@ -149,8 +156,37 @@ TOP_SQL_METRIC_CHOICES = tuple(dict.fromkeys((*SQLSERVER_TOP_SQL_METRICS,
                                              *ORACLE_TOP_SQL_METRICS)))
 
 
+class _InputFileError(ValidationError):
+    def __init__(self, path: Path, reason: str, guidance: str) -> None:
+        super().__init__(reason)
+        self.path = path
+        self.guidance = guidance
+
+
+def _load_cli_inventory(path: Path) -> Inventory:
+    try:
+        return Inventory.load(path)
+    except (ValidationError, OSError) as exc:
+        reason = file_read_reason(exc) if isinstance(exc, OSError) else str(exc)
+        raise _InputFileError(path, reason, "核对 --inventory 路径和读取权限，按示例检查 YAML 后运行 dba validate。") from None
+
+
+def _input_file_payload(error: _InputFileError) -> dict[str, Any]:
+    return {"success": False, "error_type": "ValidationError", "error_message": str(error),
+            "input_path": str(error.path), "guidance": error.guidance}
+
+
 class _ChineseArgumentParser(argparse.ArgumentParser):
     """Keep argparse's generated labels consistent with the Chinese CLI."""
+
+    def error(self, message: str) -> NoReturn:
+        argument = re.match(r"^(argument [^:]+): invalid (choice|[\w-]+ value):", message)
+        if argument:
+            message = f"{argument[1]} 参数值无效"
+        elif message.startswith("unrecognized arguments:"):
+            message = "存在无法识别的参数"
+        self.print_usage(sys.stderr)
+        self.exit(2, f"{self.prog}: 参数错误。{str(redact(message))}。请运行 {self.prog} --help 查看用法。\n")
 
     def format_help(self) -> str:
         result = super().format_help()
@@ -275,9 +311,15 @@ def _runtime_defaults(database_type: DatabaseType, path: Path | None) -> object:
 
 
 def _effective_settings(instance: Any, path: Path | None) -> object:
-    settings = resolve_connection_settings(
-        instance.db_type, instance.connection, _runtime_defaults(instance.db_type, path))
-    return resolve_diagnostics(settings, instance, path)[0]
+    try:
+        settings = resolve_connection_settings(
+            instance.db_type, instance.connection, _runtime_defaults(instance.db_type, path))
+        return resolve_diagnostics(settings, instance, path)[0]
+    except (ValidationError, OSError) as exc:
+        if path is None:
+            raise
+        reason = file_read_reason(exc) if isinstance(exc, OSError) else str(exc)
+        raise _InputFileError(path, reason, "核对 --settings 路径、配置项及取值范围。") from None
 
 
 def _diagnostic_report_path(database_id: str, scenario: str, requested: Path | None) -> Path:
@@ -631,7 +673,11 @@ def main(
         if args.database:
             configured = {DatabaseType(item) for item in args.database}
         else:
-            inventory = Inventory.load(args.inventory)
+            try:
+                inventory = _load_cli_inventory(args.inventory)
+            except _InputFileError as exc:
+                _emit(args, "doctor", redact(_input_file_payload(exc)))
+                return 1
             configured = {instance.db_type for instance in inventory.instances}
         doctor_report = doctor(configured_databases=configured)
         _emit(args, "doctor", doctor_report)
@@ -925,7 +971,7 @@ def main(
     diagnostic_in_progress = False
     render_failure_path: Path | None = None
     try:
-        inventory = Inventory.load(args.inventory)
+        inventory = _load_cli_inventory(args.inventory)
         if args.command == "list":
             rows = [redact(asdict(instance)) for instance in
                     inventory.filter(args.type, args.env, args.group, args.tag)]
@@ -948,7 +994,13 @@ def main(
                 effective["selected_driver"] = runtime_info()["sqlserver_odbc"]["selected"]
             _emit(args, "show", redact({**asdict(shown), "effective_connection": effective}))
         elif args.command == "validate":
-            validate_diagnostic_settings(args.settings)
+            try:
+                validate_diagnostic_settings(args.settings)
+            except (ValidationError, OSError) as exc:
+                if args.settings is None:
+                    raise
+                reason = file_read_reason(exc) if isinstance(exc, OSError) else str(exc)
+                raise _InputFileError(args.settings, reason, "核对 --settings 路径、配置项及取值范围。") from None
             registry = SqlScriptRegistry(args.sql_root)
             scripts = registry.validate()
             profile_errors = PROFILE_RESOLVER.validate()
@@ -1005,6 +1057,22 @@ def main(
             if args.command == "diagnose":
                 resolved_settings, configuration_evidence = resolve_diagnostics(
                     _effective_settings(instance, args.settings), instance, args.settings, top=args.explicit_top)
+                mysql_disk = args.scenario == "disk-growth" and instance.db_type == DatabaseType.MYSQL
+                postgres_disk = args.scenario == "disk-growth" and instance.db_type == DatabaseType.POSTGRESQL
+                oracle_disk = args.scenario == "disk-growth" and instance.db_type == DatabaseType.ORACLE
+                sqlserver_disk = args.scenario == "disk-growth" and instance.db_type == DatabaseType.SQLSERVER
+                scoped_disk = mysql_disk or postgres_disk or oracle_disk or sqlserver_disk
+                disk_settings = {MYSQL_DISK_BINLOG_BYTES, MYSQL_DISK_TRANSACTION_SECONDS, PG_DISK_TRANSACTION_SECONDS,
+                                 ORACLE_DISK_TRANSACTION_SECONDS, DISK_USAGE_WARNING_PERCENT,
+                                 "transactions.sqlserver_long_transaction_seconds"}
+                if scoped_disk:
+                    disk_settings.update({"diagnostic_sql_timeout_seconds", "max_sql_text_chars"})
+                    configuration_evidence = {key: value for key, value in configuration_evidence.items()
+                                              if key in disk_settings}
+                else:
+                    disk_settings.discard("transactions.sqlserver_long_transaction_seconds")
+                    configuration_evidence = {key: value for key, value in configuration_evidence.items()
+                                              if key not in disk_settings}
                 args.top = resolved_settings.slow_top_n
                 oracle_plan_args = (args.sql_id, args.child_number, args.inst_id,
                                     args.con_id, args.plan_hash)
@@ -1227,11 +1295,15 @@ def main(
                         triage_completed_at = datetime.now(timezone.utc).isoformat()
                         first_summary_monotonic: float | None = None
                         if args.format == "console" and not args.json and not args.quiet:
-                            print(render_emergency_triage(report, capture_started_at=capture_started_at), flush=True)
+                            if scoped_disk:
+                                core_state = "完整" if report.details["emergency_evidence_complete"] else "不完整"
+                                print(f"核心采集{core_state}", flush=True)
+                            else:
+                                print(render_emergency_triage(report, capture_started_at=capture_started_at), flush=True)
                             first_summary_monotonic = perf_counter()
                         disk_results = cast(tuple[CollectorResult, ...],
                                             getattr(report, "_collector_results", ()))
-                        if report.details.get("emergency_evidence_complete"):
+                        if report.details.get("emergency_evidence_complete") or oracle_disk or sqlserver_disk:
                             report = collect_disk_growth_phase(cast(Any, adapter), emergency=False,
                                                                existing=disk_results)
                         else:
@@ -1243,7 +1315,7 @@ def main(
                                                "capture_finished_at": datetime.now(timezone.utc).isoformat(),
                                                "snapshot_consistency": "BEST_EFFORT",
                                                "supplemental_pending": False})
-                        if args.format == "console" and not args.json and not args.quiet:
+                        if args.format == "console" and not args.json and not args.quiet and not scoped_disk:
                             completion = ("补充证据：已完成" if report.details.get(
                                 "full_profile_evidence_status") == "COMPLETE" else
                                 "补充证据采集结束，仍有缺失或不完整项；详见报告") if supplemental_expected \
@@ -1596,7 +1668,8 @@ def main(
                 timing_placeholders = {}
                 if diagnostic_timing is not None:
                     cast(Any, report).details["diagnostic_timings_ms"] = diagnostic_timing
-                    timing_placeholders = {key: uuid4().hex for key in ("report_write_duration_ms", "total_report_ms")}
+                    if not scoped_disk:
+                        timing_placeholders = {key: uuid4().hex for key in ("report_write_duration_ms", "total_report_ms")}
                 render_failure_path = report_path
                 model = build_report_model(report, incident_summary,
                                            plan_artifact=(plan_artifact_path.name
@@ -1651,7 +1724,8 @@ def main(
                 _write_diagnostic_json(json_path, json_output, overwrite=args.json_report is not None)
                 if args.format == "console" and not args.json:
                     for parameter, evidence in configuration_evidence.items():
-                        print(f"{parameter} = {evidence['value']} ({evidence['source']})")
+                        if not scoped_disk:
+                            print(f"{parameter} = {evidence['value']} ({evidence['source']})")
                     if args.scenario == "active-sql":
                         print(render_active_sql_human(output["active_sql"], str(report_path)))
                     elif args.scenario == "memory-grant":
@@ -1666,11 +1740,17 @@ def main(
                     elif args.scenario == "plan" and instance.db_type == DatabaseType.ORACLE:
                         print(render_oracle_plan_human(report, str(report_path)))
                     elif args.scenario in {"slow", "disk-growth"}:
+                        if scoped_disk and not args.quiet:
+                            from dba.reporting.disk_sections import render_disk_console
+
+                            print(render_disk_console(model, verbose=args.verbose))
                         if args.quiet:
                             status = "READY" if output.get("success") else "PARTIAL"
                             print(f"{display_value(status)}  {report_path}", flush=True)
                         else:
                             print(f"\n详细中文报告已写入：{report_path}", flush=True)
+                            if scoped_disk:
+                                print(f"JSON 证据：{json_path}", flush=True)
                     else:
                         print(render_incident_summary(incident_summary, verbose=args.verbose))
                 else:
@@ -1716,6 +1796,13 @@ def main(
                     else type(exc).__name__,
                     "error_message": detail,
                 }
+        if isinstance(exc, _InputFileError):
+            failure.update(_input_file_payload(exc))
+        elif isinstance(exc, ValidationError):
+            failure["guidance"] = "检查参数和值；用 --help 查看示例。"
+            if detail == "Database ID not found":
+                failure["input_path"] = str(args.inventory)
+                failure["guidance"] = "运行 dba list，确认所选 Inventory 中的数据库 ID。"
         if isinstance(exc, ToolkitError) and exc.error_category is not None:
             failure["error_category"] = exc.error_category
         if version_profile_for_hint is not None:

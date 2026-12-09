@@ -1,0 +1,13 @@
+name: disk_temp_sessions
+database_type: oracle
+risk: READ_ONLY
+timeout_seconds: 10
+max_rows: 100
+reviewed: true
+description: Visible matched Oracle sessions ranked by allocated temporary segments
+feature: disk-growth
+profile_role: optional
+version_families:
+- 11gr2
+runtime_variants:
+- 'default'

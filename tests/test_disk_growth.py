@@ -17,17 +17,21 @@ from dba.core import DatabaseInstance, DatabaseType
 from dba.credentials import Credential, CredentialProvider
 from dba.disk_growth import (
     HISTORY_NOTE,
-    _sqlserver_file_growth,
     build_disk_report,
     diagnose_disk_growth,
 )
-from dba.disk_growth_profiles import sql_profile_for_disk, validate_disk_profiles
+from dba.disk_growth_profiles import (
+    disk_supplemental_scripts,
+    sql_profile_for_disk,
+    validate_disk_profiles,
+)
 from dba.disk_growth_reporter import render_console, render_markdown
 from dba.incident import build_incident_summary
 from dba.inventory import ValidationError
 from dba.oracle import OracleAdapter
 from dba.registry import SqlScriptRegistry
 from dba.security import check_sql
+from dba.sqlserver_disk_growth import sqlserver_file_growth
 from dba.versioning import PROFILE_BINDINGS, PROFILE_RESOLVER, DetectedDatabaseVersion
 
 FAMILY = {
@@ -99,14 +103,14 @@ def test_postgresql_wal_status_semantics(status: str | None, alert: bool, slot_t
 
 
 def test_postgresql_wal_report_projects_the_same_slot_fields() -> None:
-    from dba.reporting.presenters import _disk_growth_sections
+    from dba.postgresql_disk_growth_reporter import postgresql_disk_sections
 
     report = report_with_default_profile(DatabaseType.POSTGRESQL, (
         result("disk_slots", {"slot_name": "fixture", "slot_type": "physical", "active": True,
                               "restart_lsn": "0/123", "wal_status": "reserved", "safe_wal_size": 42}),
         result("disk_wal_settings", {"in_recovery": False, "current_lsn": "0/456"}),
     ), "16")
-    sections = _disk_growth_sections(report.details)
+    sections = postgresql_disk_sections(report)
     wal = next(section for section in sections if section.section_id == "wal-retention")
     assert wal.tables
     assert "fixture" in str(wal.tables[0])
@@ -116,7 +120,8 @@ def test_postgresql_wal_report_projects_the_same_slot_fields() -> None:
 @pytest.mark.parametrize("status", ["reserved", "extended", "unreserved", "lost"])
 @pytest.mark.parametrize("slot_type", ["physical", "logical"])
 def test_wal_nonempty_report_contract(status: str, slot_type: str) -> None:
-    from dba.reporting.presenters import _disk_growth_sections, _finding_section
+    from dba.postgresql_disk_growth_reporter import postgresql_disk_sections
+    from dba.reporting.presenters import _finding_section
 
     slot = {"slot_name": "slot_fixture", "slot_type": slot_type, "active": True,
             "active_pid": 77, "restart_lsn": None, "confirmed_flush_lsn": None,
@@ -127,40 +132,40 @@ def test_wal_nonempty_report_contract(status: str, slot_type: str) -> None:
     ), "16")
     encoded = json.loads(json.dumps(report.details, default=str))
     assert encoded["other"]["wal_retention"]["slots"][0] == slot
-    section = next(x for x in _disk_growth_sections(report.details) if x.section_id == "wal-retention")
+    section = next(x for x in postgresql_disk_sections(report) if x.section_id == "wal-retention")
     table = section.tables[0]
     row = dict(zip(table.headers, table.rows[0], strict=True))
-    assert row["Slot"] == slot["slot_name"] and row["Type"] == slot_type
-    assert row["PID"] == "77" and row["WAL status"] == status
-    assert all(row[key] == "—" for key in ("Restart LSN", "Confirmed LSN", "Safe WAL bytes"))
-    assert "-1 means unlimited" in section.summary
+    assert row["槽名"] == slot["slot_name"] and row["类型"] == slot_type
+    assert row["PID"] == "77" and row["WAL 状态"] == status
+    assert all(row[key] == "—" for key in ("restart_lsn", "confirmed_flush_lsn"))
+    assert "-1 表示无限制" in section.summary
     risk = status in {"lost", "unreserved"}
     assert ("PG_SLOT_WAL_UNAVAILABLE" in {x.title for x in report.findings}) is risk
     assert (_finding_section(report) is not None) is risk
 
 
 def test_wal_truncated_report_does_not_claim_total_slot_count() -> None:
-    from dba.reporting.presenters import _disk_growth_sections
+    from dba.postgresql_disk_growth_reporter import postgresql_disk_sections
 
     report = report_with_default_profile(DatabaseType.POSTGRESQL, (
         result("disk_slots", {"slot_name": "observed"}, truncated=True),
     ), "16")
-    section = next(x for x in _disk_growth_sections(report.details) if x.section_id == "wal-retention")
-    assert "total slot count is unknown" in section.summary
-    assert dict(section.fields)["Slot collection"] == "TRUNCATED"
-    assert dict(section.fields)["Observed slot count"] == "1"
+    section = next(x for x in postgresql_disk_sections(report) if x.section_id == "wal-retention")
+    assert "槽总数未知" in section.summary
+    assert dict(section.fields)["槽采集状态"] == "采集截断"
+    assert dict(section.fields)["已观察槽数"] == "1"
 
 
 @pytest.mark.parametrize("collected", [(), ("failed",)])
 def test_wal_unavailable_report_does_not_claim_empty(collected: tuple[str, ...]) -> None:
-    from dba.reporting.presenters import _disk_growth_sections
+    from dba.postgresql_disk_growth_reporter import postgresql_disk_sections
 
     samples = (result("disk_slots", success=False),) if collected else ()
     report = report_with_default_profile(DatabaseType.POSTGRESQL, samples, "16")
-    section = next(x for x in _disk_growth_sections(report.details) if x.section_id == "wal-retention")
-    assert "Slot count unknown" in section.summary
+    section = next(x for x in postgresql_disk_sections(report) if x.section_id == "wal-retention")
+    assert dict(section.fields)["槽采集状态"] in {"未采集", "权限不足"}
     assert "共0条" not in section.summary
-    assert dict(section.fields)["Observed slot count"] == "—"
+    assert dict(section.fields)["已观察槽数"] == "—"
 
 
 @pytest.mark.parametrize("family,slot_name", [("14", "disk_slots"), ("15", "disk_slots"),
@@ -243,10 +248,21 @@ def test_registry_dispatch_uses_reviewed_scripts(db_type: DatabaseType) -> None:
         def execute_readonly(self, script: Any) -> CollectorResult:
             registry.authorize(script, db_type)
             seen.append(script.metadata.name)
-            return result(script.metadata.name)
+            name = script.metadata.name
+            data = {
+                "disk_database": {"size_bytes": 1}, "disk_files": {"size_bytes": 1},
+                "disk_log": {"log_size_bytes": 1, "log_used_bytes": 0, "log_used_percent": 0,
+                             "log_reuse_wait_desc": "NOTHING"},
+            }
+            return result(name, data[name]) if name in data else result(name)
 
     report = diagnose_disk_growth(Adapter())  # type: ignore[arg-type]
-    assert seen == list(sql_profile_for_disk(resolved_disk_profile(db_type).sql_profile_id or "").ordered_scripts)
+    profile = resolved_disk_profile(db_type)
+    supplemental = disk_supplemental_scripts(profile.sql_profile_id, profile.runtime_variant)
+    if db_type == DatabaseType.SQLSERVER:
+        assert set(supplemental) <= set(report.details["not_applicable"])
+        supplemental = ()
+    assert seen == list(sql_profile_for_disk(profile.sql_profile_id).ordered_scripts + supplemental)
     assert report.scenario == "disk-growth"
     assert not report.details["incomplete"]
     assert report.details["history_note"] == HISTORY_NOTE
@@ -292,7 +308,7 @@ def test_disk_growth_mismatch_and_unknown_fail_closed() -> None:
     detected_only = PROFILE_RESOLVER.resolve(
         DatabaseType.POSTGRESQL, None, DetectedDatabaseVersion("16.3", "16"), "disk-growth")
     assert detected_only.version_status.value == "AUTO_DETECTED"
-    assert detected_only.sql_profile_id == "postgresql_disk_13_16"
+    assert detected_only.sql_profile_id == "postgresql_disk_14_16"
 
 
 def test_sqlserver_log_reuse_and_transaction() -> None:
@@ -310,11 +326,11 @@ def test_sqlserver_log_reuse_and_transaction() -> None:
 
 
 def test_sqlserver_growth_limits_distinguish_percent_fixed_and_unlimited() -> None:
-    percent = _sqlserver_file_growth({"growth": 10, "is_percent_growth": True, "max_size": -1})
+    percent = sqlserver_file_growth({"growth": 10, "is_percent_growth": True, "max_size": -1})
     assert percent == {"growth_mode": "PERCENT", "growth_increment": 10.0,
                        "growth_increment_unit": "percent", "max_size_state": "UNLIMITED",
                        "max_size_bytes": None}
-    fixed = _sqlserver_file_growth({"growth": 128, "is_percent_growth": False, "max_size": 1024})
+    fixed = sqlserver_file_growth({"growth": 128, "is_percent_growth": False, "max_size": 1024})
     assert fixed["growth_mode"] == "FIXED_PAGES"
     assert fixed["growth_increment"] == 128 * 8192
     assert fixed["max_size_bytes"] == 1024 * 8192
@@ -371,7 +387,8 @@ def test_oracle_archive_volume_and_sqlserver_tempdb_findings() -> None:
     oracle = report_with_default_profile(DatabaseType.ORACLE,
         (result("disk_archive_volume", {"archived_bytes_24h": 11 * 1024**3,
                                           "redo_switches_24h": 60}),), "23")
-    assert "ORACLE_ARCHIVE_ACCUMULATION" in {item.title for item in oracle.findings}
+    assert not oracle.findings
+    assert oracle.details["other"]["archive_24h"]["archived_bytes_24h"] == 11 * 1024**3
     sqlserver = report_with_default_profile(DatabaseType.SQLSERVER,
         (result("disk_temp_usage", {"file_id": 1, "total_pages": 100,
                                       "free_pages": 10}),), "16")
@@ -411,7 +428,9 @@ def test_optional_collector_failure_keeps_core_diagnosis_complete() -> None:
 
 def test_mysql_binary_logging_disabled_is_not_applicable() -> None:
     contract = sql_profile_for_disk(resolved_disk_profile(DatabaseType.MYSQL).sql_profile_id or "")
-    observed = tuple(result(name, {"binary_log_enabled": False} if name == "disk_binlog_config" else {})
+    rows = {"disk_binlog_config": {"binary_log_enabled": False},
+            "disk_schemas": {"schema_name": "app", "data_bytes": 100, "index_bytes": 0}}
+    observed = tuple(result(name, rows.get(name, {}))
                      for name in contract.required + tuple(n for n in contract.optional if n != "disk_binlogs"))
     report = report_with_default_profile(DatabaseType.MYSQL, observed, "8.4")
     assert not report.details["incomplete"]
@@ -420,7 +439,7 @@ def test_mysql_binary_logging_disabled_is_not_applicable() -> None:
 
 def test_mysql57_binary_logging_disabled_is_not_applicable() -> None:
     contract = sql_profile_for_disk("mysql_disk_57")
-    observed = (result("disk_schemas", {"schema_name": "app", "data_bytes": 100}),
+    observed = (result("disk_schemas", {"schema_name": "app", "data_bytes": 100, "index_bytes": 0}),
                 result("disk_binlog_config_legacy", {"binary_log_enabled": False}))
     report = build_disk_report(instance(DatabaseType.MYSQL), observed, "5.7.44",
                                required_collectors=contract.required,
@@ -429,12 +448,12 @@ def test_mysql57_binary_logging_disabled_is_not_applicable() -> None:
     assert not report.details["incomplete"]
     assert report.details["not_applicable"] == ["disk_binlogs"]
     assert report.details["data_visibility"] == "PARTIAL"
-    assert report.details["log"]["binlog_status"] == "Not configured"
+    assert report.details["log"]["binlog_status"] == "NOT_CONFIGURED"
 
 
 def test_mysql_binlog_configuration_failure_does_not_invalidate_schema_totals() -> None:
     contract = sql_profile_for_disk("mysql_disk_84")
-    observed = (result("disk_schemas", {"schema_name": "app", "data_bytes": 100}),
+    observed = (result("disk_schemas", {"schema_name": "app", "data_bytes": 100, "index_bytes": 0}),
                 result("disk_binlog_config", {}, success=False))
     report = build_disk_report(instance(DatabaseType.MYSQL), observed, "8.4.11",
                                required_collectors=contract.required,
@@ -460,18 +479,19 @@ def _oracle_core_and_optional(*, optional_transactions: CollectorResult | None =
     contract = sql_profile_for_disk("oracle_disk_modern")
     required: list[CollectorResult] = [
         result("disk_tablespaces", {"tablespace_name": "APP", "contents": "PERMANENT",
-                                     "used_percent": 91 if high_usage else 50}),
+                                     "used_percent": 91 if high_usage else 50, "used_bytes": 50,
+                                     "allocated_bytes": 100, "effective_limit_bytes": 100}),
         result("disk_files", {"file_name": "app01.dbf", "size_bytes": 1000}),
-        result("disk_temp", {"tablespace_name": "TEMP", "size_bytes": 100, "free_bytes": 80}),
+        result("disk_temp_instance", {"tablespace_name": "TEMP", "size_bytes": 100, "free_bytes": 80}),
     ]
     optional = [result(name, success=False) for name in contract.optional]
     if optional_transactions is not None:
-        optional = [item for item in optional if item.collector_name != "disk_transactions"]
+        optional = [item for item in optional if item.collector_name != "disk_transactions_container"]
         optional.append(optional_transactions)
     return tuple(required + optional)
 
 
-def test_oracle_optional_denials_preserve_healthy_core_health() -> None:
+def test_oracle_optional_denials_leave_overall_health_unknown() -> None:
     report = report_with_default_profile(DatabaseType.ORACLE,
                                          _oracle_core_and_optional(), "23.26.3.0.0")
     summary = build_incident_summary(report)
@@ -481,10 +501,10 @@ def test_oracle_optional_denials_preserve_healthy_core_health() -> None:
     assert summary.data_completeness == "PARTIAL"
     assert summary.required_evidence_status == "COMPLETE"
     assert summary.optional_evidence_status == "PARTIAL"
-    assert summary.status == "HEALTHY"
+    assert summary.status == "UNKNOWN"
     assert summary.severity == "INFO"
     assert summary.primary_problem == "NONE"
-    assert summary.observed_now.startswith("No core storage risk")
+    assert summary.observed_now == "UNKNOWN"
     assert not summary.missing_evidence
     assert "disk_fra" in summary.unavailable_optional_evidence
     assert "未生成自动或破坏性处置操作。" in render_console_summary(summary)
@@ -500,14 +520,14 @@ def render_console_summary(summary: Any) -> str:
 
 def test_oracle_zero_transaction_rows_are_valid_evidence() -> None:
     report = report_with_default_profile(DatabaseType.ORACLE,
-        _oracle_core_and_optional(optional_transactions=result("disk_transactions")), "23.26.3.0.0")
+        _oracle_core_and_optional(optional_transactions=result("disk_transactions_container")), "23.26.3.0.0")
     summary = build_incident_summary(report)
     assert report.details["other"]["transactions"] == []
     assert report.details["other"]["active_transaction_count"] == 0
-    assert "disk_transactions" not in report.details["optional_unavailable"]
-    assert "disk_transactions" not in summary.missing_evidence
+    assert "disk_transactions_container" not in report.details["optional_unavailable"]
+    assert "disk_transactions_container" not in summary.missing_evidence
     assert "Active transaction count: 0" in render_console(report)
-    assert summary.status == "HEALTHY" and summary.data_completeness == "PARTIAL"
+    assert summary.status == "UNKNOWN" and summary.data_completeness == "PARTIAL"
 
 
 def test_oracle_optional_failure_reconnects_for_later_transaction_evidence() -> None:
@@ -541,7 +561,7 @@ def test_oracle_optional_failure_reconnects_for_later_transaction_evidence() -> 
                                      "used_percent": 50})
             if name == "disk_files":
                 return result(name, {"file_name": "app01.dbf", "size_bytes": 1000})
-            if name == "disk_temp":
+            if name == "disk_temp_instance":
                 return result(name, {"tablespace_name": "TEMP", "size_bytes": 100,
                                      "free_bytes": 80})
             if name == "disk_fra":
@@ -553,32 +573,32 @@ def test_oracle_optional_failure_reconnects_for_later_transaction_evidence() -> 
     summary = build_incident_summary(report)
 
     assert adapter.reconnects == 1
-    assert adapter.seen[-1] == "disk_transactions"
+    assert adapter.seen.index("disk_transactions_container") > adapter.seen.index("disk_fra")
     assert report.details["other"]["active_transaction_count"] == 0
-    assert "disk_transactions" not in report.details["optional_unavailable"]
-    assert "disk_transactions" not in summary.missing_evidence
-    assert summary.status == "HEALTHY"
+    assert "disk_transactions_container" not in report.details["optional_unavailable"]
+    assert "disk_transactions_container" not in summary.missing_evidence
+    assert summary.status == "UNKNOWN"
 
 
 def test_oracle_one_transaction_row_is_reported_as_available_evidence() -> None:
-    tx = result("disk_transactions", {"xid": "1.2.3", "transaction_age_seconds": 4000,
+    tx = result("disk_transactions_container", {"xid": "1.2.3", "transaction_age_seconds": 4000,
                                        "used_ublk": 4, "used_urec": 2})
     report = report_with_default_profile(DatabaseType.ORACLE,
                                          _oracle_core_and_optional(optional_transactions=tx), "23.26.3.0.0")
     assert report.details["other"]["active_transaction_count"] == 1
     assert report.details["other"]["transactions"][0]["xid"] == "1.2.3"
-    assert "disk_transactions" not in report.details["optional_unavailable"]
+    assert "disk_transactions_container" not in report.details["optional_unavailable"]
 
 
 def test_oracle_transaction_query_failure_is_optional_unavailability() -> None:
-    tx = result("disk_transactions", success=False)
+    tx = result("disk_transactions_container", success=False)
     report = report_with_default_profile(DatabaseType.ORACLE,
                                          _oracle_core_and_optional(optional_transactions=tx), "23.26.3.0.0")
     assert report.details["other"]["active_transaction_count"] is None
-    assert "disk_transactions" in report.details["optional_unavailable"]
+    assert "disk_transactions_container" in report.details["optional_unavailable"]
     summary = build_incident_summary(report)
-    assert "disk_transactions" not in summary.missing_evidence
-    assert "disk_transactions" in summary.unavailable_optional_evidence
+    assert "disk_transactions_container" not in summary.missing_evidence
+    assert "disk_transactions_container" in summary.unavailable_optional_evidence
 
 
 def test_oracle_real_storage_risk_still_degrades_with_optional_evidence_missing() -> None:
@@ -589,26 +609,28 @@ def test_oracle_real_storage_risk_still_degrades_with_optional_evidence_missing(
     assert summary.data_completeness == "PARTIAL"
     assert summary.status == "DEGRADED"
     assert summary.severity == "WARNING"
-    assert summary.primary_problem == "SPACE_PRESSURE"
+    assert summary.primary_problem == "ORACLE_TABLESPACE_HIGH_USAGE"
 
 
 def test_oracle_required_failure_is_unknown_not_healthy() -> None:
     report = report_with_default_profile(DatabaseType.ORACLE, (
         result("disk_tablespaces", {"tablespace_name": "APP", "used_percent": 50}),
-        result("disk_files", success=True), result("disk_temp", success=False),
+        result("disk_files", success=True), result("disk_temp_instance", success=False),
     ), "23.26.3.0.0")
     summary = build_incident_summary(report)
     assert report.details["required_evidence_complete"] is False
     assert summary.data_completeness == "INCOMPLETE"
     assert summary.required_evidence_status == "INCOMPLETE"
     assert summary.status == "UNKNOWN"
-    assert "disk_temp" in summary.missing_evidence
+    assert "disk_temp_instance" in summary.missing_evidence
 
 
 def test_oracle_fra_empty_result_is_not_configured_not_missing() -> None:
     rows = list(_oracle_core_and_optional())
     rows = [item for item in rows if item.collector_name != "disk_fra"]
     rows.append(result("disk_fra"))
+    rows = [item for item in rows if item.collector_name != "disk_scope"]
+    rows.append(result("disk_scope", {"cdb": "YES", "con_id": 1}))
     report = report_with_default_profile(DatabaseType.ORACLE, tuple(rows), "23.26.3.0.0")
     assert report.details["other"]["fra_status"] == "NOT_CONFIGURED"
     assert "disk_fra" in report.details["not_applicable"]
@@ -635,8 +657,9 @@ def test_cli_oracle_disk_growth(tmp_path: Path, capsys: pytest.CaptureFixture[st
     )
     registry = SqlScriptRegistry(ROOT / "sql")
     profile = resolved_disk_profile(DatabaseType.ORACLE, "19c", "19.0.0.0.0")
-    driver.connection.sql_names.update({registry.get(name, DatabaseType.ORACLE).text: name
-                                        for name in sql_profile_for_disk(profile.sql_profile_id or "").ordered_scripts})
+    names = sql_profile_for_disk(profile.sql_profile_id or "").ordered_scripts
+    names += disk_supplemental_scripts(profile.sql_profile_id, profile.runtime_variant)
+    driver.connection.sql_names.update({registry.get(name, DatabaseType.ORACLE).text: name for name in names})
 
     class Provider(CredentialProvider):
         def get_credential(self, alias: str) -> Credential:
@@ -653,5 +676,5 @@ def test_cli_oracle_disk_growth(tmp_path: Path, capsys: pytest.CaptureFixture[st
     output = json.loads(capsys.readouterr().out)
     assert json.loads(report_path.with_suffix(".json").read_bytes().decode("utf-8")) == output
     assert output["report"]["scenario"] == "disk-growth"
-    assert 'id="diagnostic-context"' in report_path.read_text(encoding="utf-8")
+    assert 'id="oracle-disk-overview"' in report_path.read_text(encoding="utf-8")
     assert "TOPSECRET" not in report_path.read_text(encoding="utf-8")

@@ -2,9 +2,9 @@ name: disk_relations
 database_type: postgresql
 risk: READ_ONLY
 timeout_seconds: 10
-max_rows: 201
+max_rows: 200
 reviewed: true
-description: Largest user relation and total relation sizes (bounded top 201).
+description: Top 200 visible user relations with table, index and total byte counts.
 feature: disk-growth
 version_families:
 - '13'

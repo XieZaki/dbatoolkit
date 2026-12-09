@@ -200,7 +200,7 @@ def _quality(details: dict[str, Any], scenario: str) -> tuple[str, tuple[str, ..
         required_missing = tuple(str(item) for item in details.get("required_unavailable", []) if item)
         if details.get("incomplete") or not details.get("required_evidence_complete", True):
             return "INCOMPLETE", required_missing or ("Required disk-growth evidence",)
-        if details.get("optional_unavailable"):
+        if details.get("optional_unavailable") or details.get("optional_evidence_status") == "PARTIAL":
             return "PARTIAL", ()
         return "COMPLETE", ()
     samples = details.get("samples", [])
@@ -285,19 +285,15 @@ def build_incident_summary(report: DiagnosticReport, report_path: str | None = N
                           and (not isinstance(shared, dict) or title_map[f.title] != "BLOCKING"
                                or (details.get("concurrency", {}).get("blocked_requests", 0) if sqlserver_slow
                                    else any(edge["status"] in {"OBSERVED", "CYCLE"} for edge in shared["edges"])))]
-    if report.scenario == "disk-growth":
-        for finding in findings:
-            title = finding.title.upper()
-            if any(token in title for token in ("LOG", "WAL", "BINLOG", "REDO", "ARCHIVE", "FRA",
-                                                "TRANSACTION")):
-                problem_candidates.append("LOG_PRESSURE")
-            elif any(token in title for token in ("SPACE", "DATAFILE", "TABLESPACE", "TEMP", "UNDO")):
-                problem_candidates.append("SPACE_PRESSURE")
-            elif "REPLICA" in title or "REPLICATION" in title:
-                problem_candidates.append("REPLICATION_LAG")
+    scoped_disk = report.scenario == "disk-growth"
+    if scoped_disk:
+        problem_candidates.extend(finding.title for finding in findings if finding.severity.value != "INFO")
     primary = next((name for name in ("BLOCKING", "LONG_RUNNING_SQL", "HIGH_CONCURRENCY",
                                       "IDLE_TRANSACTION", "LOG_PRESSURE", "SPACE_PRESSURE",
-                                      "REPLICATION_LAG") if name in problem_candidates), "UNKNOWN")
+                                      "REPLICATION_LAG")
+                    if name in problem_candidates), "UNKNOWN")
+    if scoped_disk:
+        primary = next(iter(problem_candidates), "UNKNOWN")
     mysql_slow = report.scenario == "slow" and report.instance.db_type == DatabaseType.MYSQL
     postgresql_slow = report.scenario == "slow" and report.instance.db_type == DatabaseType.POSTGRESQL
     pg_blocking_incomplete = postgresql_slow and blocking_completeness in {"FAILED", "PARTIAL", "UNKNOWN"}
@@ -331,6 +327,7 @@ def build_incident_summary(report: DiagnosticReport, report_path: str | None = N
                 "INFO" if report.scenario == "disk-growth" else
                 "WARNING" if primary != "UNKNOWN" or incomplete or has_warning_finding else "INFO")
     status = ("UNKNOWN" if completeness == "INCOMPLETE"
+              or scoped_disk and not active_now and details.get("optional_evidence_status") != "COMPLETE"
               or sqlserver_slow and completeness != "COMPLETE" and not active_now else
               "CRITICAL" if severity == "CRITICAL" else
               "DEGRADED" if active_now or has_warning_finding or severity in {"WARNING", "HIGH"}
@@ -553,7 +550,8 @@ def build_incident_summary(report: DiagnosticReport, report_path: str | None = N
                                 if primary == "LOCK_WAIT" else
                                 "Review the detailed report and validate the observed database impact."),
                      "approval_required": True}
-    elif completeness == "COMPLETE" and not not_assessed_only and not (sqlserver_slow and has_warning_finding):
+    elif completeness == "COMPLETE" and not not_assessed_only and not (sqlserver_slow and has_warning_finding) \
+            and not (scoped_disk and status == "UNKNOWN"):
         immediate = {"priority": "INFO",
                      "action": "No obvious active database-side issue detected in this snapshot.",
                      "approval_required": False}
@@ -592,7 +590,7 @@ def build_incident_summary(report: DiagnosticReport, report_path: str | None = N
         primary_problem=primary,
         observed_now=("NOT_ASSESSED" if not_assessed_only else
                       "ACTIVE" if active_now else
-                      "UNKNOWN" if completeness == "INCOMPLETE" else
+                      "UNKNOWN" if status == "UNKNOWN" else
                       "No core storage risk observed in available required evidence."
                       if report.scenario == "disk-growth" else
                       "NOT_DETECTED" if completeness == "COMPLETE" else "UNKNOWN"),

@@ -6,6 +6,16 @@ from typing import Any
 
 SQL_TEXT_LIMIT = "max_sql_text_chars"
 MAX_SQL_TEXT_CHARS = 16384
+MYSQL_DISK_BINLOG_BYTES = "disk_growth.mysql.binlog_warning_bytes"
+MYSQL_DISK_TRANSACTION_SECONDS = "disk_growth.mysql.long_transaction_seconds"
+MYSQL_DISK_DEFAULT_BINLOG_BYTES = 10 * 1024**3
+MYSQL_DISK_DEFAULT_TRANSACTION_SECONDS = 3600
+PG_DISK_TRANSACTION_SECONDS = "disk_growth.postgresql.long_transaction_seconds"
+PG_DISK_DEFAULT_TRANSACTION_SECONDS = 3600
+ORACLE_DISK_TRANSACTION_SECONDS = "disk_growth.oracle.long_transaction_seconds"
+ORACLE_DISK_DEFAULT_TRANSACTION_SECONDS = 3600
+DISK_USAGE_WARNING_PERCENT = "disk_growth.usage_warning_percent"
+DISK_DEFAULT_USAGE_WARNING_PERCENT = 85
 
 # path -> engine field, default, minimum, maximum
 PARAMETERS: dict[str, tuple[str, int | bool | None, int, int]] = {
@@ -16,6 +26,14 @@ PARAMETERS: dict[str, tuple[str, int | bool | None, int, int]] = {
     "concurrency.active_requests_threshold": ("high_concurrency_threshold", 50, 1, 86400),
     "transactions.idle_threshold_seconds": ("idle_transaction_seconds", 60, 1, 86400),
     "transactions.sqlserver_long_transaction_seconds": ("sqlserver_long_transaction_seconds", 3600, 1, 86400),
+    MYSQL_DISK_BINLOG_BYTES: ("disk_binlog_warning_bytes", MYSQL_DISK_DEFAULT_BINLOG_BYTES, 1, 2**63 - 1),
+    MYSQL_DISK_TRANSACTION_SECONDS: ("disk_long_transaction_seconds",
+                                    MYSQL_DISK_DEFAULT_TRANSACTION_SECONDS, 1, 86400),
+    PG_DISK_TRANSACTION_SECONDS: ("postgresql_disk_long_transaction_seconds",
+                                 PG_DISK_DEFAULT_TRANSACTION_SECONDS, 1, 86400),
+    ORACLE_DISK_TRANSACTION_SECONDS: ("oracle_disk_long_transaction_seconds",
+                                     ORACLE_DISK_DEFAULT_TRANSACTION_SECONDS, 1, 86400),
+    DISK_USAGE_WARNING_PERCENT: ("disk_usage_warning_percent", DISK_DEFAULT_USAGE_WARNING_PERCENT, 1, 100),
     "plans.sqlserver.max_xml_bytes": ("plan_max_xml_size", 1048576, 4096, 4194304),
     "plans.sqlserver.top_operators": ("plan_top_operators", 10, 1, 100),
     "plans.sqlserver.large_scan_rows": ("plan_large_scan_rows", 100000, 1, 1000000000),

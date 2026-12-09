@@ -12,6 +12,10 @@
 
 # 1. 当前优先事项
 
+- V0.9.1 已正式发布，稳定基线为 `rc6-ab1cf3017128`。生产使用开始收集反馈，历史验收状态沿用原证据。后续优先完善磁盘、空间与日志增长诊断，先完成 MySQL 当前状态。历史快照及跨时间窗口分析另行安排。版本号保持 0.9.1。
+- 执行计划后续仅展示当前 TOP 5 SQL 的原生计划查询语句，支持实际运行统计时优先提供对应查询语句，交由 DBA 在原生客户端判断与执行。保持现有功能边界，无新增分析器、计划树、自动获取或解析计划。
+- 本轮工作见 `V091-DISK-GROWTH-MYSQL-001` 与 [四库 disk-growth 审核](audits/disk-growth-baseline-20261206.md)。
+
 Phase 5 已于 2026-11-24 经用户正式关闭。认可范围见 Acceptance §157。
 
 RC6-P0-06-FIX2 的 P2-1、P2-2 已按 Backlog 登记为 VERIFIED，证据见 Acceptance §179，移出当前待办。Stage 2 保持 PARTIAL，P0-06 保持 CODE_COMPLETE，P0-07 保持 NOT_STARTED，等待单独指示。

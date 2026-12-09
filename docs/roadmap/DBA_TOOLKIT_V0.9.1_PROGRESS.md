@@ -5,20 +5,60 @@
 ## Current position
 
 ```text
-CURRENT_PHASE: RC6 blocking diagnostics (P5 closed)
-CURRENT_TASK: RC6-BLOCKING-DIAGNOSTICS-001 / RC6-P0-06
+CURRENT_PHASE: Post-release disk and log diagnosis
+CURRENT_TASK: V091-DISK-RECLAIM-P1-001
 CURRENT_TASK_STATUS_SOURCE: docs/roadmap/DBA_TOOLKIT_V0.9.1_BACKLOG.md
 LAST_VERIFIED_BUG: RC6-P0-06-FIX2 / P2-1 and P2-2 — scoped acceptance recorded in §179.
 CURRENT_VERSION: 0.9.1
-BASE_HEAD_FOR_CURRENT_CHECKPOINT: a66b194ba6db2690af3f0f91f451f27491c05978 (tag v0.9.1-final, Acceptance §186).
-CURRENT_TASK_DELIVERY: Workbench static review and scope freeze recorded in Acceptance §180. Current status and remaining gates are in Backlog.
+BASE_HEAD_FOR_CURRENT_CHECKPOINT: 8ad94b7fd616edbd5b4e587ed3a249c7336165c4 (V0.9.1 frozen product `rc6-ab1cf3017128` plus release documents)
+CURRENT_TASK_DELIVERY: Acceptance §§206–207 record the clean offline release gate, sealed inputs, Windows x64 artifacts and package acceptance for dg-reclaim-final-66fb38198527.
 LAST_COMPLETED_TASK: V091-P5-WORKBENCH-001 — scoped closure approved in §157.
-CURRENT_SUBTASK_DELIVERY: §179 records the completed acceptance of P2-1 (SQL integrity gate) and P2-2 (active-wait evidence and CLI).
-NEXT_READY_TASK: Await authorization for the remaining P0-06 Stage 2 acceptance items. P0-07 requires separate instruction.
-WAITING_FOR_USER_REVIEW: No outstanding Phase 5 closure review.
-WAITING_FOR_USER_ACTION: Independent Windows offline and browser acceptance. See Acceptance §186 and Backlog for the remaining Stage 2 scope.
+CURRENT_SUBTASK_DELIVERY: The P1 section follows Disk-Growth overview and emits native evidence for all four engines.
+NEXT_READY_TASK: Formal release approval of the verified candidate assets and documented coverage limits.
+WAITING_FOR_USER_REVIEW: Review candidate assets, checksums and package acceptance evidence in Acceptance §207.
+WAITING_FOR_USER_ACTION: Approve formal publication separately. See Acceptance §§205–207 for remaining evidence limits.
 FOLLOWING_ORDER: Keep Backlog as the status authority. SQL-TIMEOUT-CANCEL-VERIFY-009 remains E2E_PENDING and does not block Phase 5. Oracle Net recovery remains optional research. OFFLINE-RUNTIME-001 and PORTABLE-UPDATE-001 retain their separate acceptance gaps.
 ```
+
+### V091-P0-ORACLE-VERSION-001 — Oracle 12c P0 与候选固化 — 2026-12-08
+
+Oracle Registry 语句终止符与版本路由异常已修复。最终候选 `dg-p0-0c47d9911882` 的完整离线回归及此前 15 项失败归因见 §199。四库实机、Oracle 12c 原环境独立复验及浏览器检查等待获准宿主和明确测试资产。既有 Disk-Growth 功能冻结。
+
+### V091-DISK-GROWTH-COMMON-001 — 最终收尾与功能冻结 — 2026-12-08
+
+MySQL 列名归一化、四库报告精简和默认 CLI 容量摘要已完成。四库归档重放和定向验证记录见 §197。集中验收以冻结清单为基准，顺序为完整离线回归、获准 Windows 主机的四库实机与浏览器核对。
+
+### V091-DISK-GROWTH-COMMON-001 — 四库最终集中整改 — 2026-12-07
+
+在原独立检出完成 SQL Server 旧版 TempDB、日志与事务身份修复、Oracle TEMP 细分和四库公共呈现。补齐 CLI 输入错误、可操作提示和关键指标缺失降级。四库保持 CODE_COMPLETE。全量回归、实机及浏览器继续等待集中审核，未改变历史基线。
+
+### V091-DISK-GROWTH-SQLSERVER-001 — SQL Server 当前空间与日志 — 2026-12-07
+
+在原独立检出完成 SQL Server 定向开发及合成验证。目标库日志、VLF、TempDB 文件和会话、目标库事务及 Always On 按原生范围报告。完成 Oracle 收尾并保留其验收状态。公共展示、CLI 错误和完整回归留给四库集中轮次。
+
+### V091-DISK-GROWTH-ORACLE-001 — Oracle 当前空间与日志 — 2026-12-07
+
+完成 Oracle 专项实现及定向验证。覆盖容量口径、12.2+ TEMP 实例身份、归档去重、FRA、UNDO、大段、事务与 Data Guard。沿用现有权限；Oracle 实机及浏览器未执行。用户已确认 PostgreSQL 源码及三端报告，剩余非阻断展示和 CLI 状态筛选已登记到公共任务。
+
+### V091-DISK-GROWTH-POSTGRESQL-001 — 集中审核整改 — 2026-12-07
+
+§192 登记同一次采集的最终样本、源码差异和定向回归。Inventory 人类可读错误登记为 `V091-INVENTORY-CLI-ERROR-001`，四库完成后处理。
+
+### V091-DISK-GROWTH-POSTGRESQL-001 — PostgreSQL 当前空间与 WAL — 2026-12-07
+
+PostgreSQL 在同一独立检出完成定向开发。§191 对照版本、来源及同次 HTML、JSON 和 CLI。合成证据已归档，实机与浏览器验收仍待授权安排。
+
+### V091-DISK-GROWTH-MYSQL-001 — MySQL 独立复审收尾 — 2026-12-07
+
+用户确认第二轮源码和报告主体通过。部分复制证据状态和公共复制模板定向回归见 §190。实机及浏览器验收缺口保留。
+
+### V091-DISK-GROWTH-MYSQL-001 — 第二轮定向整改 — 2026-12-06
+
+复制线程停止优先显示。阈值进配置管理，截断保留观测下界与后续独立证据。新样本、25 项定向通过及首次合成采集失败记录见 Acceptance §189。
+
+### V091-DISK-GROWTH-MYSQL-001 — MySQL 当前空间与日志 — 2026-12-06
+
+以独立检出保留原工作区和历史交付。四库基线审核及 MySQL 定向实现已完成，证据见 Acceptance §188。用户确认后可优先复核 MySQL 有通道、无通道及权限降级的实机口径。
 
 ### RC6-P0-06 — V0.9.1 最终公开交付补齐 — 2026-12-06
 
@@ -650,3 +690,19 @@ peer port 39400. The new probe path is verified. The section 135 port pair and
 historical verification result are preserved. Artifacts are under
 `D:\DBA\DBAToolKit\reports\slow-summary-20261121-7a4f09e2`.
 Await human review before further P5 work.
+
+## V091-DISK-RECLAIM-P1-001 第二轮交接 — 2026-12-09
+
+四库回收展示、SQL Server 文件引用、MySQL 和 PostgreSQL 排行证据已更新。Windows Docker 采样后发现的 MySQL 目录列兼容问题已修复，保留原始失败实机报告及修正后的单条复验。审核候选、定向 JUnit、实机限制与受控压缩包见 Acceptance §204。等待网页版独立审核。
+
+## V091-DISK-RECLAIM-P1-001 最终交接 — 2026-12-09
+
+Oracle 文件覆盖与部分汇总、SQL Server 空闲合计及四库展示收口完成。MySQL 最终候选实机前十与候选样本、PostgreSQL `pagila` 未知统计、Chrome 交互及未覆盖正例见 Acceptance §205。源码和证据已形成集中审核包，等待网页版独立审核。
+
+## V091-DISK-RECLAIM-P1-001 发布门禁交接 — 2026-12-09
+
+独立源码与报告复审通过。冻结候选完成一次完整 Windows 离线门禁，源码与本地锁定构建输入已封存，构建及制品验收方案随证据提交审批。原正式发布基线、旧候选和历史记录保留。实机覆盖限制见 Acceptance §205–206。
+
+## V091-DISK-RECLAIM-P1-001 Windows x64 制品交接 — 2026-12-09
+
+从封存输入构建 Full／Update，中文手册及版本变更说明已补齐。两条历史版本升级回滚、合成凭据解密及用户文件与 ACL 保全全部通过。制品与证据见 Acceptance §207，等待正式发布审批。

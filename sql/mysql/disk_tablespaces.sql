@@ -3,5 +3,5 @@ SELECT file_id, file_name, file_type, tablespace_name, engine,
  data_free AS engine_reported_data_free_bytes, status
 FROM information_schema.files
 WHERE engine = 'InnoDB'
-ORDER BY initial_size DESC, file_name
+ORDER BY total_extents * extent_size DESC, file_name, file_id
 LIMIT 200

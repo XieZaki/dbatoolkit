@@ -441,4 +441,6 @@ def test_cli_has_no_password_argument(capsys: pytest.CaptureFixture[str]) -> Non
     with pytest.raises(SystemExit) as exc:
         main(["test-connection", "anything", "--password", "secret"])
     assert exc.value.code == 2
-    assert "--password" in capsys.readouterr().err
+    output = capsys.readouterr().err
+    assert "存在无法识别的参数" in output
+    assert "secret" not in output

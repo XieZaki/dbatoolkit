@@ -44,5 +44,5 @@ def test_cli_does_not_expose_a_runtime_permissions_command(capsys: pytest.Captur
         main(["permissions", "test-db", "--feature", "slow"])
     assert error.value.code == 2
     output = capsys.readouterr().err
-    assert "invalid choice" in output
+    assert "参数值无效" in output
     assert "GRANT" not in output

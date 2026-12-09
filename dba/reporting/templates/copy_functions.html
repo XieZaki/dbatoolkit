@@ -1,0 +1,42 @@
+      function fallbackCopy(value) {
+        var area = document.createElement('textarea');
+        area.value = value; area.setAttribute('readonly', '');
+        area.style.position = 'fixed'; area.style.opacity = '0'; document.body.appendChild(area);
+        area.select();
+        var copied = false;
+        try { copied = document.execCommand('copy'); } catch (_error) { copied = false; }
+        document.body.removeChild(area);
+        return copied;
+      }
+      function sampleCopyValue(button) {
+        var key = button.getAttribute('data-copy-key');
+        var entry = key && document.querySelector('#copyTextPool [data-copy-key="' + key + '"]');
+        return entry ? entry.getAttribute('data-copy-value') : button.getAttribute('data-copy');
+      }
+
+      function copyText(value, button) {
+        var originalLabel = button.textContent;
+        button.disabled = true;
+        button.setAttribute('aria-busy', 'true');
+        button.textContent = '复制中…';
+        function finish(message, success) {
+          button.disabled = false;
+          button.removeAttribute('aria-busy');
+          button.textContent = originalLabel;
+          toast(message, success ? 'success' : 'error');
+        }
+        if (navigator.clipboard && window.isSecureContext) {
+          navigator.clipboard.writeText(value).then(function () {
+            finish('文本已复制，仅供人工查看；未执行。', true);
+          }).catch(function () {
+            var copied = false;
+            try { copied = fallbackCopy(value); } catch (_error) { copied = false; }
+            finish(copied ? '文本已复制，未执行。' : '复制失败，请手动选中复制。', copied);
+          });
+        } else {
+          var copied = false;
+          try { copied = fallbackCopy(value); } catch (_error) { copied = false; }
+          finish(copied ? '文本已复制，未执行。' : '复制失败，请手动选中复制。', copied);
+        }
+      }
+

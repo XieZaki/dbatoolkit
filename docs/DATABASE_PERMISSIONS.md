@@ -1,5 +1,12 @@
 # Database Permissions
 
+## Disk-Growth 空间回收分析 P1
+
+- Oracle：逐文件区段来自当前容器的 `DBA_DATA_FILES`、`DBA_TABLESPACES`、`DBA_EXTENTS` 和 `DBA_FREE_SPACE`。现有直接只读授权不足时，保留原生错误及既有容量报告。若需新授对 `DBA_EXTENTS` 或 `DBA_FREE_SPACE` 的访问，先按目标容器和现有 Grant 核对，在变更审批中使用对象级权限，例如 `GRANT SELECT ON SYS.DBA_EXTENTS TO <monitor>`。用 `SELECT 1 FROM SYS.DBA_EXTENTS WHERE ROWNUM = 1` 验证，按经批准的清单使用 `REVOKE SELECT ON SYS.DBA_EXTENTS FROM <monitor>` 撤销。对 `SYS.DBA_FREE_SPACE` 使用同一对象级流程。本次未发放权限。
+- MySQL：使用 `INFORMATION_SCHEMA.PARTITIONS`、`FILES` 和对应版本的 InnoDB 目录。只能使用已核准权限。元数据不可见或编码标识无法核对时展示限制。Toolkit 不自动申请或授予 `PROCESS`。
+- PostgreSQL：估算读取 `pg_class`、`pg_attribute`、`pg_stats` 与 `pg_stat_all_tables`。沿用已有视图可见性，不访问受限的 `pg_statistic`，不安装扩展。统计不可见或失效时展示未知。
+- SQL Server：`sys.database_files`、`sys.filegroups` 与 `FILEPROPERTY` 限于 Inventory 选择的目标库，兼容 2008 R2。日志使用量沿用数据库级证据，不添加单文件 VLF 或其他权限。
+
 Before first use, ask a database administrator to apply the block for the target engine and version to the dedicated monitoring account. The examples use `dba_monitor`; replace that account name with the actual monitoring principal. Review target scope and local policy before execution. DBA Toolkit does not inspect feature grants, generate grant scripts, or execute `GRANT`/`REVOKE`; a denied read remains a database query error. Review this document when that happens.
 
 These grants are based on the current reviewed read-only SQL Registry and implemented diagnostics. They do not make every optional source available, and they are not proof that a server has enabled a feature or retained data. Do not grant `sysadmin`, `CONTROL SERVER`, `SUPER`, `SUPERUSER`, `SYSDBA`, `DBA`, `SELECT ANY DICTIONARY`, `ALL PRIVILEGES`, or a write role to the monitoring account.
@@ -415,6 +422,12 @@ database grant/revoke examples and lab evidence remain intact.
 
 References: [QUOTENAME identifier escaping](https://learn.microsoft.com/en-us/sql/t-sql/functions/quotename-transact-sql), [effective permission checks](https://learn.microsoft.com/en-us/sql/t-sql/functions/has-perms-by-name-transact-sql), and [scoped EXECUTE AS LOGIN](https://learn.microsoft.com/en-us/sql/t-sql/language-elements/execute-transact-sql?view=sql-server-ver16). These are DBA-run SQL Server examples, not new Toolkit Registry scripts or Azure SQL Database support.
 
+SQL Server Disk-Growth reads TempDB session and active-task allocation counters, target-database
+transaction log counters, target-database Always On rows, and VLF counts where exposed by
+`sys.dm_db_log_stats`. The latter requires 2016 SP2 or later and returns fewer fields on a secondary
+replica. These queries use the existing version-specific server-state permissions. An inaccessible
+source is reported as unavailable. This delivery does not alter any grant.
+
 Optional disk-growth backup-history evidence can be enabled by granting read access to `msdb.dbo.backupset`. The principal must already be mapped to a database user in `msdb`:
 
 ```sql
@@ -533,6 +546,11 @@ GRANT SELECT ON SYS.V_$ARCHIVED_LOG TO dba_monitor;
 GRANT SELECT ON SYS.V_$LOG_HISTORY TO dba_monitor;
 ```
 
+Oracle Disk-Growth may also read `DBA_SEGMENTS`, `V$UNDOSTAT` and `V$TEMPSEG_USAGE` if the dedicated account
+already has access. These views are optional. Any denied or unavailable query is reflected in the
+collector diagnostics, with other evidence retained. This delivery does not change the grant set.
+Disk-Growth reuses `V_$DATAGUARD_STATS` on standby databases where the existing replication grant is available.
+
 For Data Guard replication evidence, grant the following shared statistics view once, plus the version-appropriate process view. The optional `V_$ARCHIVE_DEST_STATUS` and common `V_$DATABASE` grants above are reused where the selected diagnostic requires them.
 
 ```sql
@@ -563,7 +581,9 @@ GRANT SELECT ON performance_schema.* TO 'dba_monitor'@'<toolkit_client_host>';
 GRANT REPLICATION CLIENT ON *.* TO 'dba_monitor'@'<toolkit_client_host>';
 ```
 
-`PROCESS` supports cross-account process/slow/blocking visibility; `SELECT` on Performance Schema supports statement, wait, digest, lock, and related read paths; `REPLICATION CLIENT` supports replication status and binary-log inventory. If only a subset of features is used, the DBA may omit grants for the unused feature after reviewing its Registry SQL. `REPLICATION CLIENT` is not needed for non-replication diagnostics. No grant enables Performance Schema instruments or consumers; server configuration and runtime state are separate.
+`PROCESS` supports cross-account process/slow/blocking visibility; `SELECT` on Performance Schema supports statement, wait, digest, lock, and related read paths; `REPLICATION CLIENT` supports replication status and binary-log inventory. If only a subset of features is used, the DBA may omit grants for the unused feature after reviewing its Registry SQL. `REPLICATION CLIENT` is optional when both replication status and binary-log inventory are out of scope. No grant enables Performance Schema instruments or consumers; server configuration and runtime state are separate.
+
+MySQL disk-growth reuses `REPLICATION CLIENT` for `SHOW BINARY LOGS` and the version-routed replica status query. It reads retention variables through the existing SELECT on Performance Schema and InnoDB FILES/INNODB_TRX evidence where visible to the monitor. FILES and INNODB_TRX may require PROCESS. No new grant is introduced. Inventory scope and table privileges still limit which schema and table statistics can appear.
 
 For MySQL 5.7 and 8.x, these privilege names are shared. The Registry routes the replica status statement by version (legacy `SHOW SLAVE STATUS` versus `SHOW REPLICA STATUS` from MySQL 8.0.22). Do not grant `SUPER`, `SYSTEM_USER`, `FILE`, `RELOAD`, `BINLOG_ADMIN`, or `ALL PRIVILEGES` for monitoring.
 
@@ -611,6 +631,8 @@ REVOKE SUPER ON *.* FROM 'dba_monitor'@'<toolkit_client_host>';
 ```
 
 ## PostgreSQL
+
+The optional PostgreSQL disk-growth sizes from `pg_catalog.pg_ls_waldir()` and `pg_catalog.pg_ls_tmpdir()` use the existing `pg_monitor` role. A denied call leaves the corresponding size unknown and does not request or grant additional privileges.
 
 For current slow, disk-growth/WAL, and replication diagnostics, grant connection access in each target database and the built-in monitoring role:
 

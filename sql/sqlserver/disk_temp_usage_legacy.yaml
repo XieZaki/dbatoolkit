@@ -1,0 +1,13 @@
+name: disk_temp_usage_legacy
+database_type: sqlserver
+risk: READ_ONLY
+timeout_seconds: 10
+max_rows: 100
+reviewed: true
+description: SQL Server 2008 R2 TempDB file space with page capacity from the file catalog
+feature: disk-growth
+profile_role: optional
+version_families:
+- 2008r2
+runtime_variants:
+- default

@@ -236,7 +236,7 @@ def test_archive_replay_does_not_write_reports_or_access_credentials(
     before = {p.name: p.read_bytes() for p in tmp_path.iterdir()}
     host = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
     base = [str(host), "-NoLogo", "-NoProfile", "-NonInteractive", "-File", str(SCRIPT),
-            "-Scenario", "Baseline", "-ReplayDirectory", str(tmp_path)]
+            "-Scenario", "Baseline", "-ReplayDirectory", str(tmp_path), "-ReplayPython", sys.executable]
     result = subprocess.run(base, capture_output=True, timeout=30, check=False)
     assert result.returncode == 0, result.stderr.decode(errors="replace")
     assert b"ISOLATED_OFFLINE_TEST" in result.stdout and b"PASSED" in result.stdout

@@ -16,6 +16,16 @@ class ValidationError(ValueError):
     pass
 
 
+def file_read_reason(error: OSError) -> str:
+    if isinstance(error, FileNotFoundError):
+        return "文件不存在"
+    if isinstance(error, PermissionError):
+        return "读取权限不足"
+    if isinstance(error, IsADirectoryError):
+        return "路径指向目录"
+    return f"文件读取失败（errno={error.errno}）" if error.errno is not None else "文件读取失败"
+
+
 class UniqueKeyLoader(yaml.SafeLoader):
     """Reject duplicate YAML keys instead of silently overwriting them."""
 
@@ -37,7 +47,14 @@ UniqueKeyLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, 
 def load_yaml(path: Path) -> Any:
     try:
         return yaml.load(path.read_text(encoding="utf-8"), Loader=UniqueKeyLoader)
-    except (yaml.YAMLError, TypeError, UnicodeError) as exc:
+    except UnicodeError as exc:
+        raise ValidationError("文件不是有效的 UTF-8") from exc
+    except yaml.MarkedYAMLError as exc:
+        if exc.problem_mark is not None:
+            mark = exc.problem_mark
+            raise ValidationError(f"YAML 格式错误（第 {mark.line + 1} 行，第 {mark.column + 1} 列）") from exc
+        raise ValidationError("Invalid YAML document") from exc
+    except (yaml.YAMLError, TypeError) as exc:
         raise ValidationError("Invalid YAML document") from exc
 
 
@@ -170,7 +187,7 @@ class Inventory:
             try:
                 data = load_yaml(source)
             except (OSError, ValidationError) as exc:
-                reason = str(exc) if isinstance(exc, ValidationError) else "Could not read inventory file"
+                reason = str(exc) if isinstance(exc, ValidationError) else file_read_reason(exc)
                 raise ValidationError(f"{source}: {reason}") from None
             if not isinstance(data, dict) or not set(data) <= {"defaults", "databases"} \
                     or "databases" not in data:

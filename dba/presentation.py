@@ -674,6 +674,7 @@ def render_emergency_triage(report: DiagnosticReport, candidates: tuple[dict[str
         "PG_LONG_TRANSACTION": "PostgreSQL 存在长期事务",
         "BINLOG_TOTAL_SIZE_HIGH": "MySQL Binlog 总量较大",
         "REPLICA_RELAY_LOG_RISK": "MySQL 复制中继日志风险",
+        "MYSQL_RELAY_LOG_PURGE_DISABLED": "MySQL Relay Log 自动清理关闭",
         "LONG_TRANSACTION": "MySQL 存在长期事务",
         "ORACLE_UNDO_HIGH_USAGE": "Oracle Undo 使用率较高",
         "ORACLE_TEMP_HIGH_USAGE": "Oracle 临时空间使用率较高",
@@ -1251,9 +1252,9 @@ def _render_error(data: dict[str, Any]) -> str:
                        ("target", "Target"),
                        ("driver", "Driver"), ("backend", "Backend"),
                        ("tls", "TLS"), ("alias", "Alias"), ("feature", "Feature"),
-                       ("error_message", "Reason"), ("guidance", "Toolkit Guidance")):
+                       ("input_path", "输入文件"), ("error_message", "Reason"), ("guidance", "Toolkit Guidance")):
         if data.get(key) is not None:
-            detail = (display_error_message(kind, str(data[key])) if key == "error_message"
+            detail = (display_error_message(kind, str(data[key])) if key == "error_message" and kind != "ValidationError"
                       else data[key])
             lines.extend(["", label, f"  {detail}"])
     if data.get("error_category"):

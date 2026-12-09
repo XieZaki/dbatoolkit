@@ -3,7 +3,12 @@ from pathlib import Path
 from typing import Any, cast
 
 from dba.diagnostic_config import (
+    DISK_DEFAULT_USAGE_WARNING_PERCENT,
     MAX_SQL_TEXT_CHARS,
+    MYSQL_DISK_DEFAULT_BINLOG_BYTES,
+    MYSQL_DISK_DEFAULT_TRANSACTION_SECONDS,
+    ORACLE_DISK_DEFAULT_TRANSACTION_SECONDS,
+    PG_DISK_DEFAULT_TRANSACTION_SECONDS,
     SQL_TEXT_LIMIT,
     validate_sql_text_limit_placement,
 )
@@ -94,6 +99,7 @@ class SQLServerSettings:
     slow_top_n: int = 10
     high_concurrency_threshold: int = 50
     sqlserver_long_transaction_seconds: int = 3600
+    disk_usage_warning_percent: int = DISK_DEFAULT_USAGE_WARNING_PERCENT
     plan_cardinality_ratio_warning: int = 10
     plan_cardinality_ratio_critical: int = 100
     plan_top_operators: int = 10
@@ -102,6 +108,8 @@ class SQLServerSettings:
     max_sql_text_chars: int | None = None
 
     def __post_init__(self) -> None:
+        if type(self.disk_usage_warning_percent) is not int or not 1 <= self.disk_usage_warning_percent <= 100:
+            raise ValidationError("disk_usage_warning_percent must be an integer in 1..100")
         _validate_sql_text_limit(self.max_sql_text_chars)
         _validate_sql_timeouts(self, "query_timeout", "SQL Server")
         for key in (
@@ -143,6 +151,7 @@ class PostgreSQLSettings:
     query_timeout: int | None = None
     diagnostic_sql_timeout_seconds: int = DEFAULT_DIAGNOSTIC_SQL_TIMEOUT_SECONDS
     sslmode: str = "verify-full"
+    postgresql_disk_long_transaction_seconds: int = PG_DISK_DEFAULT_TRANSACTION_SECONDS
     long_running_seconds: int = 10
     slow_top_n: int = 10
     high_concurrency_threshold: int = 50
@@ -157,6 +166,9 @@ class PostgreSQLSettings:
             value = getattr(self, key)
             if type(value) is not int or not 1 <= value <= 86400:
                 raise ValidationError("PostgreSQL limits must be integers in 1..86400")
+        if (type(self.postgresql_disk_long_transaction_seconds) is not int
+                or not 1 <= self.postgresql_disk_long_transaction_seconds <= 86400):
+            raise ValidationError("PostgreSQL disk transaction threshold must be an integer in 1..86400 seconds")
         if type(self.sslmode) is not str or self.sslmode not in {
             "disable", "allow", "prefer", "require", "verify-ca", "verify-full"
         }:
@@ -182,6 +194,8 @@ class MySQLSettings:
     ssl_ca: str | None = None
     ssl_verify_cert: bool = True
     ssl_verify_identity: bool = True
+    disk_binlog_warning_bytes: int = MYSQL_DISK_DEFAULT_BINLOG_BYTES
+    disk_long_transaction_seconds: int = MYSQL_DISK_DEFAULT_TRANSACTION_SECONDS
     long_running_seconds: int = 10
     slow_top_n: int = 10
     high_concurrency_threshold: int = 50
@@ -196,6 +210,10 @@ class MySQLSettings:
             value = getattr(self, key)
             if type(value) is not int or not 1 <= value <= 86400:
                 raise ValidationError("MySQL limits must be integers in 1..86400")
+        if type(self.disk_binlog_warning_bytes) is not int or not 1 <= self.disk_binlog_warning_bytes < 2**63:
+            raise ValidationError("MySQL disk Binlog threshold must be a positive signed 64-bit byte count")
+        if type(self.disk_long_transaction_seconds) is not int or not 1 <= self.disk_long_transaction_seconds <= 86400:
+            raise ValidationError("MySQL disk transaction threshold must be an integer in 1..86400 seconds")
         if self.charset != "utf8mb4":
             raise ValidationError("MySQL charset must be utf8mb4")
         if any(type(getattr(self, key)) is not bool for key in (
@@ -217,6 +235,8 @@ class MySQLSettings:
 
 @dataclass(frozen=True)
 class OracleSettings:
+    oracle_disk_long_transaction_seconds: int = ORACLE_DISK_DEFAULT_TRANSACTION_SECONDS
+    disk_usage_warning_percent: int = DISK_DEFAULT_USAGE_WARNING_PERCENT
     connect_timeout: int = 5
     call_timeout: int | None = None
     diagnostic_sql_timeout_seconds: int = DEFAULT_DIAGNOSTIC_SQL_TIMEOUT_SECONDS
@@ -227,6 +247,8 @@ class OracleSettings:
     max_sql_text_chars: int | None = None
 
     def __post_init__(self) -> None:
+        if type(self.disk_usage_warning_percent) is not int or not 1 <= self.disk_usage_warning_percent <= 100:
+            raise ValidationError("disk_usage_warning_percent must be an integer in 1..100")
         _validate_sql_text_limit(self.max_sql_text_chars)
         _validate_sql_timeouts(self, "call_timeout", "Oracle")
         for item in fields(self):

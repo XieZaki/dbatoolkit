@@ -8,7 +8,6 @@ description: Binary log and database log settings
 feature: disk-growth
 profile_role: optional
 version_families:
-- '5.7'
 - '8.0'
 - '8.4'
 runtime_variants:

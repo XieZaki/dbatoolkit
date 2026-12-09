@@ -6,7 +6,7 @@ import re
 from collections import deque
 from collections.abc import Iterable, Mapping
 from dataclasses import replace
-from datetime import datetime
+from datetime import datetime, timezone
 from math import isfinite
 from typing import Any, Callable
 
@@ -23,8 +23,15 @@ from dba.incident import IncidentSummary
 from dba.inventory import ValidationError
 from dba.logging import redact
 from dba.memory_grant_report import memory_grant_sections
+from dba.mysql_disk_growth_reporter import mysql_disk_sections
 from dba.mysql_slow import mysql_innodb_waits
+from dba.oracle_disk_growth_reporter import oracle_disk_sections
 from dba.postgresql_blocking import IdentityStatus, backend_identity, verified_lock_wait
+from dba.postgresql_disk_growth_reporter import postgresql_disk_sections
+from dba.reporting.disk_quality import disk_collection_section
+from dba.reporting.disk_reclaim import disk_reclaim_sections
+from dba.reporting.disk_sections import disk_configuration_section, disk_report_sections
+from dba.reporting.formatting import format_time as _local_time
 from dba.reporting.model import (
     DEFAULT_HUMAN_REPORT_POLICY,
     HumanReportPolicy,
@@ -67,26 +74,9 @@ from dba.sql_text_evidence import (
     plan_reference_skip_reason,
     sql_text_evidence_label,
 )
+from dba.sqlserver_disk_growth_reporter import sqlserver_disk_sections
 from dba.sqlserver_locks import describe_object, describe_raw, root_lock_fields
 from dba.top_sql_report import top_sql_error_fields
-
-
-def _local_time(value: Any) -> str:
-    if isinstance(value, datetime):
-        if value.utcoffset() is None:
-            return value.isoformat(sep=" ", timespec="seconds") + " (时区未知)"
-        moment = value.astimezone()
-    elif isinstance(value, str):
-        try:
-            parsed = datetime.fromisoformat(value)
-            if parsed.utcoffset() is None:
-                return parsed.isoformat(sep=" ", timespec="seconds") + " (时区未知)"
-            moment = parsed.astimezone()
-        except ValueError:
-            return value
-    else:
-        return "UNKNOWN"
-    return moment.isoformat(sep=" ", timespec="seconds")
 
 
 def _request_title(session_id: str | None, request_id: Any, role: str) -> str:
@@ -286,6 +276,37 @@ def _sql_block(row: dict[str, Any], policy: HumanReportPolicy, label: str = "SQL
         clipped += "\n[SQL 文本因人工报告长度上限而省略。]" if len(sql) > policy.max_sql_chars else ""
     return ReportCodeBlock(title, str(redact(clipped)), "sql", True,
                            copy_content=str(redact(sql)) if copy_sample else None)
+
+
+def disk_transaction_sql_blocks(report: DiagnosticReport, policy: HumanReportPolicy = DEFAULT_HUMAN_REPORT_POLICY
+                                ) -> tuple[ReportCodeBlock, ...]:
+    rows = getattr(report, "details")["other"]["transactions"]
+    blocks = []
+    for row in rows[:policy.max_transactions]:
+        if report.instance.db_type == DatabaseType.SQLSERVER:
+            context = row.get("current_request") or {}
+            for label, sql, clipped in (
+                ("当前采样语句", context.get("statement_sql_text"), context.get("statement_sql_text_truncated")),
+                ("最近连接批处理", (row.get("recent_batch") or {}).get("last_sql"),
+                 (row.get("recent_batch") or {}).get("last_sql_truncated")),
+            ):
+                if block := _sql_block({"session_id": row.get("session_id"), "sql_text": sql,
+                                        "sql_text_truncated": clipped}, policy, label, copy_sample=True):
+                    blocks.append(block)
+        elif report.instance.db_type == DatabaseType.POSTGRESQL:
+            label = "当前采样 SQL" if row.get("state") == "active" else "最近采样 SQL"
+            if block := _sql_block(row, policy, label, copy_sample=True):
+                blocks.append(block)
+        elif report.instance.db_type == DatabaseType.ORACLE and row.get("sql_text"):
+            label = f"采样 SQL · SERIAL# {row['serial_number']}"
+            if block := _sql_block(row, policy, label, copy_sample=True):
+                blocks.append(block)
+        elif block := _sql_block({
+            "sql_text": row.get("trx_query"), "query_truncated": row.get("query_truncated"),
+            "processlist_id": row.get("trx_mysql_thread_id"),
+        }, policy, f"事务 {row.get('trx_id', '未知')} SQL", copy_sample=True):
+            blocks.append(block)
+    return tuple(blocks)
 
 
 _SQLSERVER_STATEMENT_TEXT_UNAVAILABLE_LABELS = {
@@ -3683,50 +3704,6 @@ def _disk_growth_sections(details: dict[str, Any]) -> list[ReportSection]:
         table = _table(rows, (("Area", ("area",)), ("Value", ("value",))))
         if table:
             sections.append(ReportSection(key, title, tables=(table,)))
-    other = details.get("other")
-    wal = other.get("wal_retention") if isinstance(other, dict) else None
-    if isinstance(wal, dict):
-        fields = tuple((label, _human(wal.get(key))) for key, label in (
-            ("version", "Version"), ("in_recovery", "In recovery"),
-            ("current_lsn", "Current LSN"), ("lsn_source", "LSN source"),
-            ("slot_count_observed", "Observed slot count"),
-            ("wal_keep_size", "WAL keep size"), ("max_slot_wal_keep_size", "Max slot WAL keep size"),
-            ("max_wal_size", "Max WAL size")))
-        for key, label in (("slots_evidence", "Slot collection"),
-                           ("settings_evidence", "Settings collection"),
-                           ("archive_evidence", "Archive collection")):
-            evidence = wal.get(key)
-            fields += ((label, _human(evidence.get("status")) if isinstance(evidence, dict) else "—"),)
-            if isinstance(evidence, dict):
-                fields += ((label + " started", _human(evidence.get("started_at"))),
-                           (label + " finished", _human(evidence.get("finished_at"))))
-        archive = wal.get("archive")
-        if isinstance(archive, dict):
-            fields += tuple((label, _human(archive.get(key))) for key, label in (
-                ("archive_mode", "Archive mode"), ("archived_count", "Archived count"),
-                ("failed_count", "Failed count"), ("last_archived_time", "Last archive"),
-                ("last_failed_time", "Last failure"), ("stats_reset", "Archive stats reset")))
-        slots = _dict_rows(wal.get("slots"))
-        slot_evidence = wal.get("slots_evidence")
-        incomplete_slots = (isinstance(slot_evidence, dict)
-                            and slot_evidence.get("status") == "TRUNCATED")
-        slots_collected = (isinstance(slot_evidence, dict)
-                           and slot_evidence.get("status") in {"AVAILABLE", "EMPTY", "TRUNCATED"})
-        slot_columns = (("Slot", "slot_name"), ("Type", "slot_type"), ("Active", "active"),
-                        ("PID", "active_pid"), ("Restart LSN", "restart_lsn"),
-                        ("Confirmed LSN", "confirmed_flush_lsn"), ("WAL status", "wal_status"),
-                        ("Safe WAL bytes", "safe_wal_size"),
-                        ("LSN distance bytes", "retained_wal_estimate_bytes"))
-        slot_table = (ReportTable(tuple(label for label, _ in slot_columns),
-                                  tuple(tuple(_human(row.get(key)) for _, key in slot_columns)
-                                        for row in slots[:50])) if slots else None)
-        sections.append(ReportSection("wal-retention", "WAL Retention and Replication Slots",
-            summary=(str(wal.get("limitations", "")) + " " + str(wal.get("settings_units_note", ""))
-                     + " " + str(wal.get("safe_wal_size_note", "")) + " "
-                     + ("Slot result truncated; total slot count is unknown. " if incomplete_slots else "")
-                     + (_omitted(len(slots), min(len(slots), 50), "slots") if slots_collected
-                        else "Slot count unknown; collection unavailable.")),
-            fields=fields, tables=(slot_table,) if slot_table else ()))
     context_keys = ("dominant_space_category", "history_note", "next_diagnostic_step",
                     "required_evidence_complete", "optional_evidence_status", "data_visibility",
                     "required_unavailable", "optional_unavailable", "not_applicable",
@@ -3971,6 +3948,11 @@ def build_report_model(report: DiagnosticReport, incident: IncidentSummary,
     raw_version = details.get("version", "UNKNOWN")
     version = (postgresql_version_label(raw_version)
                if instance.db_type.value == "postgresql" else _human(raw_version))
+    mysql_disk = report.scenario == "disk-growth" and instance.db_type == DatabaseType.MYSQL
+    postgres_disk = report.scenario == "disk-growth" and instance.db_type == DatabaseType.POSTGRESQL
+    oracle_disk = report.scenario == "disk-growth" and instance.db_type == DatabaseType.ORACLE
+    sqlserver_disk = report.scenario == "disk-growth" and instance.db_type == DatabaseType.SQLSERVER
+    scoped_disk = mysql_disk or postgres_disk or oracle_disk or sqlserver_disk
     format_capture = _local_time if report.scenario == "slow" else str
     metadata_items: list[tuple[str, str]] = [("Database ID", instance.id), ("Instance", instance.name),
                 ("Database Type", instance.db_type.value), ("Version", version),
@@ -3991,8 +3973,13 @@ def build_report_model(report: DiagnosticReport, incident: IncidentSummary,
             raw_version_num = postgresql_server_version_num(raw_version)
         if raw_version_num is not None:
             metadata_items.append(("server_version_num (raw)", _human(raw_version_num)))
-    for parameter, evidence in details.get("diagnostic_configuration", {}).items():
-        metadata_items.append((parameter, f"{evidence['value']} ({evidence['source']})"))
+    if scoped_disk:
+        metadata_items = [("Database ID", instance.id), ("Database Type", instance.db_type.value),
+                          ("Version", version)]
+        metadata_items.append(("报告时间（UTC）", _local_time(report.diagnosed_at, target=timezone.utc)))
+    else:
+        for parameter, evidence in details.get("diagnostic_configuration", {}).items():
+            metadata_items.append((parameter, f"{evidence['value']} ({evidence['source']})"))
     metadata: tuple[tuple[str, str], ...] = tuple(metadata_items)
     if report.scenario == "slow":
         # Keep the native counting unit when the shared incident contract aliases a metric.
@@ -4030,12 +4017,26 @@ def build_report_model(report: DiagnosticReport, incident: IncidentSummary,
                         *_plan_sections(details, plan_artifact, policy)]
     elif report.scenario == "replication":
         sections = _replication_sections(report, policy)
+    elif mysql_disk:
+        sections = mysql_disk_sections(report, transaction_sql=disk_transaction_sql_blocks(report, policy))
+    elif postgres_disk:
+        sections = postgresql_disk_sections(report, transaction_sql=disk_transaction_sql_blocks(report, policy))
+    elif oracle_disk:
+        sections = oracle_disk_sections(report, transaction_sql=disk_transaction_sql_blocks(report, policy))
+    elif sqlserver_disk:
+        sections = sqlserver_disk_sections(report, transaction_sql=disk_transaction_sql_blocks(report, policy))
     else:
         sections = _disk_growth_sections(details)
         sections.insert(0, _recovery_section(incident, details, report.scenario,
                                              instance.db_type.value, report))
-    findings = _finding_section(report)
-    if findings:
+    if scoped_disk and "space_reclaim" in details:
+        sections = [section for section in sections if section.section_id != "sqlserver-disk-files"]
+        sections[:1] = disk_reclaim_sections(details, instance.db_type, sections[0])
+        if sqlserver_disk:
+            sections = [replace(section, fields=tuple((key, value) for key, value in section.fields
+                                                    if key not in {"日志已分配", "日志已使用", "日志使用率"}))
+                        if section.section_id == "sqlserver-disk-log" else section for section in sections]
+    if not scoped_disk and (findings := _finding_section(report)):
         sections.append(findings)
     if report.scenario == "slow" and details.get("diagnostic_configuration"):
         sections.append(ReportSection(
@@ -4081,11 +4082,19 @@ def build_report_model(report: DiagnosticReport, incident: IncidentSummary,
                 (parameter, f"{evidence['value']} ({evidence['source']})")
                 for parameter, evidence in details["diagnostic_configuration"].items()),
         ))
-    sections.append(_quality_section(report, incident, details))
+    if scoped_disk:
+        sections.append(disk_configuration_section(details))
+        sections.append(disk_collection_section(report, incident.data_completeness))
+        sections = disk_report_sections(sections)
+    else:
+        sections.append(_quality_section(report, incident, details))
     timings = details.get("diagnostic_timings_ms")
-    if isinstance(timings, Mapping):
+    if not scoped_disk and isinstance(timings, Mapping):
         sections.append(_diagnostic_timing_section(timings, timing_placeholders or {}))
-    return ReportModel("数据库应急诊断报告", metadata, incident, tuple(sections), report.scenario)
+    title = ("MySQL 空间与日志诊断" if mysql_disk else "PostgreSQL 空间与 WAL 诊断"
+             if postgres_disk else "Oracle 空间与日志诊断" if oracle_disk
+             else "SQL Server 空间与日志诊断" if sqlserver_disk else "数据库应急诊断报告")
+    return ReportModel(title, metadata, incident, tuple(sections), report.scenario)
 
 
 def _map_section(section: ReportSection, *, max_chars: int, drop_sql: bool = False) -> ReportSection:
@@ -4145,6 +4154,29 @@ def render_bounded(model: ReportModel, render: Callable[[ReportModel], str],
     page = render(model)
     if len(page.encode("utf-8")) <= policy.soft_report_bytes:
         return page
+    if model.scenario == "disk-growth":
+        if len(page.encode("utf-8")) <= policy.hard_report_bytes:
+            return page
+        for row_limit in (200, 50, 20, 5):
+            disk_compact_sections = []
+            omitted = 0
+            for section in model.sections:
+                tables = []
+                for table in section.tables:
+                    limit = len(table.rows) if section.section_id in {"oracle-archive", "collection-quality"} else row_limit
+                    omitted += max(0, len(table.rows) - limit)
+                    tables.append(replace(table, rows=table.rows[:limit],
+                                          cell_links=tuple(link for link in table.cell_links if link[0] < limit),
+                                          row_ids=table.row_ids[:limit], row_states=table.row_states[:limit]))
+                block_limit = 10 if row_limit > 20 else 2
+                omitted += max(0, len(section.code_blocks) - block_limit)
+                disk_compact_sections.append(replace(section, tables=tuple(tables),
+                                                     code_blocks=section.code_blocks[:block_limit]))
+            notice = ReportSection("report-budget", "报告显示范围",
+                                   summary=f"已限制 {omitted} 项表格行或 SQL 块。完整采集证据见同名 JSON。")
+            bounded_page = render(replace(model, sections=(disk_compact_sections[0], notice, *disk_compact_sections[1:])))
+            if len(bounded_page.encode("utf-8")) <= policy.hard_report_bytes:
+                return bounded_page
     soft_drop = {"appendix", "nonblocked-long-running", "wait-analysis"}
     sections = tuple(_map_section(section, max_chars=max(256, policy.max_sql_chars // 2),
                                   drop_sql=not (model.scenario == "slow" and
@@ -4163,6 +4195,8 @@ def render_bounded(model: ReportModel, render: Callable[[ReportModel], str],
     critical_ids = {"immediate-recovery", "root-cause", "blocking",
                     "collection-quality", "diagnostic-timing", "missing-evidence", "report-budget",
                     "replication-summary", "replication-issues"}
+    if model.scenario == "disk-growth":
+        critical_ids.update({model.sections[0].section_id, "oracle-archive"})
     hard_sections = tuple(_map_section(section, max_chars=1024, drop_sql=True)
                           for section in compact.sections if section.section_id in critical_ids)
     hard_dropped = {section.section_id for section in compact.sections

@@ -1,0 +1,13 @@
+name: disk_reclaim_tables_legacy
+database_type: mysql
+risk: READ_ONLY
+timeout_seconds: 10
+max_rows: 22
+reviewed: true
+description: Bounded current storage reclamation evidence
+feature: disk-growth
+profile_role: optional
+version_families:
+- '5.7'
+runtime_variants:
+- default

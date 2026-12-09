@@ -61,6 +61,14 @@ class ReportCodeBlock:
 
 
 @dataclass(frozen=True)
+class ReportMetric:
+    label: str
+    value: str
+    note: str = ""
+    ratio: float | None = None
+
+
+@dataclass(frozen=True)
 class ReportSection:
     section_id: str
     title: str
@@ -72,6 +80,7 @@ class ReportSection:
     collapsed: bool = False
     detail_fields: tuple[tuple[str, str], ...] = ()
     summary_link: str | None = None
+    metrics: tuple[ReportMetric, ...] = ()
 
 
 @dataclass(frozen=True)

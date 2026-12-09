@@ -33,6 +33,45 @@ dba diagnose <database_id> slow --json
 
 `diagnose` defaults to a compact incident-response summary: current impact, duration, wait, root-cause candidate, source and safe next action. It writes a bounded, self-contained offline HTML DBA report; `--json` returns the machine-readable report data and `incident_summary`. Runtime logs remain JSONL. HTML prioritizes Immediate Recovery, root blockers and related evidence; tables use reviewed fixed fields and report any omitted rows. `--verbose` adds secondary signal counts and collector quality without dumping SQL or every session. Reference Kill/Cancel/Terminate text is shown only when a complete, untruncated snapshot confirms a root blocker affecting other sessions. Every such command is text only, includes rollback risk, and requires DBA approval; Toolkit never executes it.
 
+MySQL `disk-growth` reports visible data and index allocation estimates, current Binlog inventory, configuration, replication channel and relay file evidence, and long InnoDB transactions. The CLI, HTML and JSON use the same sample. Missing, denied, timed-out, empty and truncated sources retain separate states. Use the same-name JSON for exact bytes and complete collected rows.
+
+For MySQL disk-growth, configure `diagnostics.disk_growth.mysql.binlog_warning_bytes` (default 10737418240)
+and `diagnostics.disk_growth.mysql.long_transaction_seconds` (default 3600). Both use the normal diagnostic
+settings and Inventory precedence. The report shows the chosen value and source. These are review
+thresholds for a single snapshot. At the row or byte cap, Binlog counts and bytes are observed lower
+bounds, and the complete total stays unknown. The tables and InnoDB files views each cover at most
+200 visible rows. The collector conservatively marks equality with the cap as truncated. Report times
+are UTC, while time-zone-free transaction start times retain the MySQL server value with unknown offset.
+
+PostgreSQL disk-growth separates current sizes of ordinary files reported by `pg_ls_waldir()` and `pg_ls_tmpdir()`
+from WAL generation counters (`pg_stat_wal`, 14+) and current-database temporary-write counters. The current temporary
+file sample covers `pg_default` only. Both file queries return at most 1,000 size entries. Truncated results keep an
+observed lower bound and leave the complete size unknown. These catalog functions use the existing `pg_monitor`
+deployment permissions and remain optional. Each slot LSN distance is independent and can overlap other slots.
+No rate is inferred from a snapshot. Read-only relation ranking covers at most 200 visible objects in the selected database.
+The PostgreSQL long transaction threshold is `diagnostics.disk_growth.postgresql.long_transaction_seconds` (default 3600).
+
+Oracle Disk-Growth reports current-container dictionary space, separately labeling allocated bytes, used
+bytes, file configuration limits and the Oracle effective limit. The current service and connected
+instance define coverage. 12.2 and later report the native TEMP instance and sharing type. FRA quota,
+usage and reclaimable estimates are distinct from filesystem measures. Archive volume is a
+deduplicated control-file observation, and standby lag is reported with its source arrival time.
+The shared `diagnostics.disk_growth.usage_warning_percent` setting defaults to 85 and accepts
+integers from 1 to 100. It applies to the reported Oracle and SQL Server capacity comparisons.
+The Oracle long-transaction threshold is `diagnostics.disk_growth.oracle.long_transaction_seconds`
+(default 3600). Use `--verbose` for the CLI tables, or the HTML report and its paired JSON.
+Optional UNDO interval and segment evidence depends on view access already granted to the monitor.
+
+SQL Server Disk-Growth reports target database file allocation, log utilization and native log reuse wait.
+VLF counts use `sys.dm_db_log_stats` on 2016 SP2 and supported newer versions. The TempDB session report
+keeps completed-task and current-task allocation-minus-deallocation counters separate; these counters
+do not represent full file occupancy. Target database transaction log consumption and visible Always On
+replicas are scoped separately. Queue sizes do not establish lag duration. SQL Server 2008 R2 obtains the TempDB file page count from its file catalog. Long-transaction
+rows show the matching session's status, current statement and recent connection batch where identity
+is verified. The batch is session context, and transaction-start SQL is unknown. Log byte figures
+are presented once per target-database transaction. Access limitations are recorded per collector.
+Use `--verbose` for CLI details.
+
 Slow and Disk-Growth now print a Simplified Chinese emergency summary after their core evidence stage, then continue with supplemental evidence and write the Chinese HTML report. Already collected results are reused. Missing supplemental evidence is shown as deferred/partial, not failed. Use `--json` to suppress human output and receive one JSON object after the full run. Every capture is serial `BEST_EFFORT`, not an atomic snapshot; Disk-Growth does not infer growth rates or session causality from one sample. See [P0 emergency diagnosis](EMERGENCY_DIAGNOSIS.md) for the identity recheck and manual-action warnings.
 
 Each `diagnose` scenario saves HTML and BOM-free UTF-8 JSON from the same diagnostic run. The files share the stem `<database_id>_<scenario>_<YYYYMMDD_HHMMSS>` in `reports/`, with `_02`, `_03`, and so on for collisions. Report names use the machine's local timezone. Pass `--report path/to/report.html` to choose the HTML path and the adjacent default JSON path. A non-HTML suffix is replaced with `.html`. Reports contain no external assets and do not open a browser automatically. SQL Server plan diagnosis writes an additional `.sqlplan` only when ShowPlan XML is available. Treat all diagnostic files as sensitive. Human report budgets default to 2 MiB soft / 8 MiB hard. At limits the report reduces low-priority evidence, names displayed/omitted counts, and preserves Summary, Recovery, Root Cause, critical blocking evidence and Collection Quality.
