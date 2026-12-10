@@ -80,8 +80,8 @@ All task details use these fields: goal; database/module scope; input evidence; 
 
 - 授权。2026-12-09 批准开发。Oracle 原生区段按文件核验 HWM、内部空闲及连续尾部。SQL Server 仅核对目标数据库文件。MySQL 独立计算 DATA_FREE 前十，区分共享表空间及分区。PostgreSQL 使用目录统计估算表堆膨胀。
 - 边界。沿用 V2 原型的信息层级及现有 HTML 框架。采集只读、有界，依赖原生错误及证据分级。验收要求定向测试、四库同次样本和独立网页版复审。
-- 证据。用户确认独立源码及报告复审通过。候选 `dg-reclaim-final-66fb38198527` 冻结。Windows Docker、浏览器、一次完整离线门禁及本机制品验收见 Acceptance §203–207。Oracle Free `SYS.DBA_EXTENTS` 与回收正例、Oracle 12c 内网、PostgreSQL 实机有效估算正例和 MySQL 未核验表空间身份继续登记。
-- 状态。 `CODE_COMPLETE`，本地构建及制品验收通过，等待正式发布审批。
+- 证据。用户确认独立源码及报告复审通过。候选 `dg-reclaim-final-66fb38198527` 冻结。Windows Docker、浏览器、一次完整离线门禁、本机制品验收和正式发布见 Acceptance §203–208。Oracle Free `SYS.DBA_EXTENTS` 与回收正例、Oracle 12c 内网、PostgreSQL 实机有效估算正例和 MySQL 未核验表空间身份继续登记。
+- 状态。 `CODE_COMPLETE`，已正式发布并完成远端核验，已知实机覆盖与独立物理断网验收按原范围保留。
 - 更新。 2026-12-09。
 
 ### V091-DISK-RECLAIM-P2-001 — 尾部定位和精细膨胀检测

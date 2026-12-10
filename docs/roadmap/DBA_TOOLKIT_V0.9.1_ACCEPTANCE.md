@@ -6111,3 +6111,17 @@ Stage 2 保持 **PARTIAL**，P0-06 保持 **CODE_COMPLETE**，P0-07 为 **NOT_ST
 - 本机制品验收通过，证据类型为 `ISOLATED_OFFLINE_TEST`。中文路径启动、无系统 Python 的进程 PATH、版本与帮助、四库驱动离线加载、144 条 Registry 校验均通过。以包内真实 CLI 入口及合成驱动验证单次采集默认输出同名 HTML 和 UTF-8 JSON。验收脚本首次因 UTF-8 编码识别未能建立中文解压路径，修正脚本 BOM 后通过。
 - 已发布 0.9.1（`rc6-ab1cf3017128`）及历史 0.9.0 r4 独立副本的升级、回滚全部通过。验证配置、加密合成 SQLite 凭据、报告、日志和自定义驱动文件字节及 ACL 保全，并于更新前、更新后和回滚后成功解密。未访问生产凭据或真实 Windows Credential Manager 条目。独立 Windows 物理断网、Oracle Free 回收正例、Oracle 12c 内网及 PostgreSQL 实机有效膨胀正例仍待核验；保留 MySQL 11 条表空间身份待核验样本。
 - 审核 ZIP 130,066,170 字节，核验 47 项文件，SHA-256 `283d30e4c1112715367da5762ab53becebe74ada756f723c118fb239b6b8c28b`。受控归档 `V0.9.1/DISK-GROWTH/V091-DISK-RECLAIM-P1-001/20261209-dg-reclaim-final-66fb38198527-build/manifest.json`，清单 SHA-256 `f81ad037d1b05cdc96726babb4734a67f47a518bb48cf12f058cc28d10687283`。原件见 `reports/disk-reclaim-build-20261209/`。未重跑 2,860 项离线回归及历史实机专项，旧候选和制品保留。等待最终发布审批。
+
+## 208. V091-DISK-RECLAIM-P1-001 — GitHub 正式发布
+
+- [GitHub Latest Release](https://github.com/XieZaki/dbatoolkit/releases/tag/dbatoolkit-0.9.1-dg-reclaim-final-66fb38198527)，Tag `dbatoolkit-0.9.1-dg-reclaim-final-66fb38198527`，源码提交 `da9ed000ea3465847bb19c84b618cfa482d94f1c`，Build ID `dg-reclaim-final-66fb38198527`。沿用 §206–207 的封存输入及制品。本轮重新核对 613 项源码、12 项随包文档、额外取回的便携入口、5 份锁及 20 项运行时输入，完成提交树字节查验及敏感信息扫描。发布用中文变更说明与提交中的说明逐字节一致。产品、HTML 和原构建制品保持冻结。
+- 七项远端资产重新下载，大小和 SHA-256 逐项匹配。
+- `DBAToolkit-0.9.1-Release-Notes-zh.md`，2,675 字节，SHA-256 `505977faecc888d806908665eb9b4b5c1145c7b38b3582db1a5743cb94d079bf`。
+- `DBAToolkit-0.9.1-SHA256SUMS.txt`，310 字节，SHA-256 `8c92fa13ddd4edf74965f0d49a14c58777bc0635d55e3fd24e67b52f08d067ab`。
+- `DBAToolkit-0.9.1-User-Guide.md`，6,727 字节，SHA-256 `d8c57e1eb01703d78e838c25b28a802e9bfa471e25ae5919b4eb49a8b399b07f`。
+- `DBAToolkit-0.9.1-Windows-x64-Full.zip`，89,546,182 字节，SHA-256 `012e1162915f22c48ecf8065f372728164c3335feed61a106499c56942aba8fc`。
+- `DBAToolkit-0.9.1-Windows-x64-Full.zip.sha256`，105 字节，SHA-256 `349b40ac24a3c2edcc5ddb791eeb33fa142f071a42e19b64ed7d55b37206ee1c`。
+- `DBAToolkit-0.9.1-Windows-x64-Update.zip`，40,368,561 字节，SHA-256 `af634e25d507ae7937ff80a5737a189de9ba667c3a48bfd1bd7950732d207c83`。
+- `DBAToolkit-0.9.1-Windows-x64-Update.zip.sha256`，107 字节，SHA-256 `03823c9dec2c66149212908a2c68070feaffa33a3346506befb4bd5fce794505`。
+- Oracle Free SYS.DBA_EXTENTS 可见性及回收正例仍受限。Oracle 12c 内网、PostgreSQL 有效膨胀估算实机正例及独立 Windows 物理断网验收保留实际状态。MySQL 保留 11 条表空间身份待核验样本。历史验收不重跑。
+- 两次 main 推送均附跳过 CI 的提交标记，以保留已审核制品。发布证据保存于受控归档 `V0.9.1/DISK-GROWTH/V091-DISK-RECLAIM-P1-001/20261209-dg-reclaim-final-66fb38198527-release/manifest.json`。

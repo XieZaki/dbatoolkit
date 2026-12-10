@@ -10,13 +10,13 @@ CURRENT_TASK: V091-DISK-RECLAIM-P1-001
 CURRENT_TASK_STATUS_SOURCE: docs/roadmap/DBA_TOOLKIT_V0.9.1_BACKLOG.md
 LAST_VERIFIED_BUG: RC6-P0-06-FIX2 / P2-1 and P2-2 — scoped acceptance recorded in §179.
 CURRENT_VERSION: 0.9.1
-BASE_HEAD_FOR_CURRENT_CHECKPOINT: 8ad94b7fd616edbd5b4e587ed3a249c7336165c4 (V0.9.1 frozen product `rc6-ab1cf3017128` plus release documents)
-CURRENT_TASK_DELIVERY: Acceptance §§206–207 record the clean offline release gate, sealed inputs, Windows x64 artifacts and package acceptance for dg-reclaim-final-66fb38198527.
+BASE_HEAD_FOR_CURRENT_CHECKPOINT: da9ed000ea3465847bb19c84b618cfa482d94f1c (V0.9.1 frozen product `dg-reclaim-final-66fb38198527`)
+CURRENT_TASK_DELIVERY: Acceptance §§206–208 record the offline gate, package acceptance and formal GitHub release of dg-reclaim-final-66fb38198527.
 LAST_COMPLETED_TASK: V091-P5-WORKBENCH-001 — scoped closure approved in §157.
 CURRENT_SUBTASK_DELIVERY: The P1 section follows Disk-Growth overview and emits native evidence for all four engines.
-NEXT_READY_TASK: Formal release approval of the verified candidate assets and documented coverage limits.
-WAITING_FOR_USER_REVIEW: Review candidate assets, checksums and package acceptance evidence in Acceptance §207.
-WAITING_FOR_USER_ACTION: Approve formal publication separately. See Acceptance §§205–207 for remaining evidence limits.
+NEXT_READY_TASK: Track production feedback and separately scoped acceptance evidence.
+WAITING_FOR_USER_REVIEW: None for the published candidate.
+WAITING_FOR_USER_ACTION: Independent physically disconnected Windows acceptance and documented live coverage follow-up remain separate.
 FOLLOWING_ORDER: Keep Backlog as the status authority. SQL-TIMEOUT-CANCEL-VERIFY-009 remains E2E_PENDING and does not block Phase 5. Oracle Net recovery remains optional research. OFFLINE-RUNTIME-001 and PORTABLE-UPDATE-001 retain their separate acceptance gaps.
 ```
 
@@ -706,3 +706,7 @@ Oracle 文件覆盖与部分汇总、SQL Server 空闲合计及四库展示收�
 ## V091-DISK-RECLAIM-P1-001 Windows x64 制品交接 — 2026-12-09
 
 从封存输入构建 Full／Update，中文手册及版本变更说明已补齐。两条历史版本升级回滚、合成凭据解密及用户文件与 ACL 保全全部通过。制品与证据见 Acceptance §207，等待正式发布审批。
+
+## 四库 Disk-Growth 正式发布交接
+
+V0.9.1 已发布为 [`dbatoolkit-0.9.1-dg-reclaim-final-66fb38198527`](https://github.com/XieZaki/dbatoolkit/releases/tag/dbatoolkit-0.9.1-dg-reclaim-final-66fb38198527)。冻结源码提交 `da9ed000ea3465847bb19c84b618cfa482d94f1c`；本记录仅补充发布文档，不变更产品。远端七项资产大小和 SHA-256 核对通过。未执行的覆盖验证见 Acceptance §208。

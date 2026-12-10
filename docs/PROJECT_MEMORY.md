@@ -1,6 +1,8 @@
 # DBA Toolkit 项目记忆与会话恢复指南
 
-最新正式发布交接：`v0.9.1-delivery` 为 GitHub Latest，使用冻结候选 `rc6-ab1cf3017128`，标签源码 `a66b194ba6db2690af3f0f91f451f27491c05978`，发布记录 main 提交 `8ad94b7fd616edbd5b4e587ed3a249c7336165c4`。六项资产的远端 SHA-256 已核对。独立 Windows 断网验收和浏览器交互仍待执行，P0-07 未启动。正式证据见 Acceptance §187。[GitHub Release](https://github.com/XieZaki/dbatoolkit/releases/tag/v0.9.1-delivery)
+最新正式发布为 [`dbatoolkit-0.9.1-dg-reclaim-final-66fb38198527`](https://github.com/XieZaki/dbatoolkit/releases/tag/dbatoolkit-0.9.1-dg-reclaim-final-66fb38198527)，候选 `dg-reclaim-final-66fb38198527`，标签源码 `da9ed000ea3465847bb19c84b618cfa482d94f1c`。七项资产远端下载大小及 SHA-256 已核对，详见 Acceptance §208。
+
+前一正式发布历史：`v0.9.1-delivery`，使用冻结候选 `rc6-ab1cf3017128`，标签源码 `a66b194ba6db2690af3f0f91f451f27491c05978`，发布记录 main 提交 `8ad94b7fd616edbd5b4e587ed3a249c7336165c4`。六项资产的远端 SHA-256 已核对。独立 Windows 断网验收和浏览器交互仍待执行，P0-07 未启动。正式证据见 Acceptance §187。[GitHub Release](https://github.com/XieZaki/dbatoolkit/releases/tag/v0.9.1-delivery)
 ## Project Memory & Session Handover
 
 > 本文用于帮助新的 ChatGPT/Codex 会话恢复项目背景、架构、安全边界和关键历史决策。它是摘要，不是任务状态台账，也不能替代源代码、正式规划和验收证据。
@@ -11,11 +13,11 @@
 
 ## 最新开发交接
 
-2026-12-09 四库 Disk-Growth P1 独立源码及报告复审通过，冻结候选 `dg-reclaim-final-66fb38198527`。功能、HTML、CLI 和 JSON 契约冻结，P2 及执行计划扩展维持原范围。一次完整离线发布门禁及构建输入封存见 Acceptance §206。已完成 Windows x64 Full／Update 构建、载荷核对及本机制品验收，见 Acceptance §207。当前等待正式发布审批，GitHub 正式发布仍绑定 `rc6-ab1cf3017128`。旧候选 `dg-closeout-918f5bd64158` 和 §202 的制品保留。
+2026-12-09 四库 Disk-Growth P1 独立源码及报告复审通过，冻结候选 `dg-reclaim-final-66fb38198527`。功能、HTML、CLI 和 JSON 契约冻结，P2 及执行计划扩展维持原范围。一次完整离线发布门禁及构建输入封存见 Acceptance §206。已完成 Windows x64 Full／Update 构建、载荷核对及本机制品验收，见 Acceptance §207。正式发布与远端核验见 Acceptance §208。原发布 `rc6-ab1cf3017128` 保留。旧候选 `dg-closeout-918f5bd64158` 和 §202 的制品保留。
 
 实机、浏览器和制品验收按证据分别记录。Oracle Free 的 `SYS.DBA_EXTENTS` 可见性与回收正例、Oracle 12c 内网复验、PostgreSQL 目录膨胀估算正例及 MySQL 表空间身份未核验样本仍应随构建和发布审批披露。详见 Acceptance §205–206，任务状态以 Backlog 为准。
 
-V0.9.1 已正式发布，稳定基线为 `rc6-ab1cf3017128`。生产使用开始收集反馈，历史验收状态沿用原证据。后续优先完善磁盘、空间与日志增长诊断，先完成 MySQL 当前状态。历史快照及跨时间窗口分析另行安排。版本号保持 0.9.1。
+V0.9.1 当前正式下载基线为 `dg-reclaim-final-66fb38198527`。生产使用反馈和历史验收依据原证据登记。后续优先完善磁盘、空间与日志增长诊断，先完成 MySQL 当前状态。历史快照及跨时间窗口分析另行安排。版本号保持 0.9.1。
 
 执行计划后续仅展示当前 TOP 5 SQL 的原生计划查询语句，支持实际运行统计时优先提供对应查询语句，交由 DBA 在原生客户端判断与执行。保持现有功能边界，无新增分析器、计划树、自动获取或解析计划。
 

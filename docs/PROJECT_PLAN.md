@@ -21,11 +21,11 @@
 
 2026-12-09 用户批准四库空间回收分析 P1。暂停 Disk-Growth 发布，保留 `dg-closeout-918f5bd64158` 及配套 Full／Update。P1 在 Disk-Growth 总览后展示各库可证实的空间回收指标。Oracle 按容器和文件核验 HWM 与尾部连续空闲，SQL Server 按目标库保留逐文件证据，MySQL 独立统计并区分独立与共享表空间，PostgreSQL 展示目录统计估算及其适用边界。原始证据进入 JSON。采集有界、只读，权限及处置由人工管理。
 
-2026-12-09 四库空间回收 P1 独立源码及报告复审通过，冻结 `dg-reclaim-final-66fb38198527`。四库 Disk-Growth 功能、HTML 布局、CLI 和 JSON 契约进入发布门禁。实机覆盖限制独立登记于 Acceptance。该候选已完成本地 Windows x64 构建及制品验收，正式发布单独审批。
+2026-12-09 四库空间回收 P1 独立源码及报告复审通过，冻结 `dg-reclaim-final-66fb38198527`。四库 Disk-Growth 功能、HTML 布局、CLI 和 JSON 契约进入发布门禁。实机覆盖限制独立登记于 Acceptance。该候选通过本地 Windows x64 制品验收并以 [`dbatoolkit-0.9.1-dg-reclaim-final-66fb38198527`](https://github.com/XieZaki/dbatoolkit/releases/tag/dbatoolkit-0.9.1-dg-reclaim-final-66fb38198527) 正式发布。
 
 日志尾部 VLF、Oracle 尾部段定位、PostgreSQL 精细膨胀检测列为后续 P2，另行审批。
 
-V0.9.1 已正式发布，稳定基线为 `rc6-ab1cf3017128`。生产使用开始收集反馈，历史验收状态沿用原证据。后续优先完善磁盘、空间与日志增长诊断，先完成 MySQL 当前状态。历史快照及跨时间窗口分析另行安排。版本号保持 0.9.1。
+V0.9.1 当前正式下载基线为 `dg-reclaim-final-66fb38198527`。前一正式发布基线 `rc6-ab1cf3017128` 保留，历史验收状态沿用原证据。后续优先完善磁盘、空间与日志增长诊断，先完成 MySQL 当前状态。历史快照及跨时间窗口分析另行安排。版本号保持 0.9.1。
 
 执行计划后续仅展示当前 TOP 5 SQL 的原生计划查询语句，支持实际运行统计时优先提供对应查询语句，交由 DBA 在原生客户端判断与执行。保持现有功能边界，无新增分析器、计划树、自动获取或解析计划。
 
