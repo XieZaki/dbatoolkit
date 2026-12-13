@@ -86,8 +86,18 @@ All task details use these fields: goal; database/module scope; input evidence; 
 
 ### V091-DISK-RECLAIM-P2-001 — 尾部定位和精细膨胀检测
 
-- 待审批范围。SQL Server 日志尾部 VLF、Oracle 尾部段定位、PostgreSQL 精细膨胀检测。
-- 状态。 `NOT_STARTED`。
+- 第一阶段。SQL Server 逐日志文件 VLF 尾部分析独立复审通过，冻结 `sqlserver-vlf-p2-9d00fa52639c`。原始实机及整改证据见 Acceptance §§209–210。
+- 第二阶段。Oracle 尾部段独立复审通过，冻结 `oracle-tail-p2-641341d104d8`。原始实机及定向重放见 Acceptance §§211–212，实机正例、Oracle 12c 内网与浏览器验收保留原状态。
+- 第三阶段。PostgreSQL 独立复审通过，冻结 `pg-heap-p2-c80d97ce601f`。精细检测默认关闭，实机只完成扩展前置核查，正例待验证。证据见 Acceptance §213。
+- 状态。 `CODE_COMPLETE`，三个阶段均已独立复审。统一候选 `p2-final-217d11b186f7` 完整离线门禁和独立审核通过，Full／Update 已获准构建并校验，见 Acceptance §§215–216。停在独立 Windows 物理断网验收前。推送、Tag 和 Release 待另行审批。
+
+### V091-SLOW-WORKBENCH-PRODUCTION-FEEDBACK-001 — Slow Workbench 生产反馈
+
+- 状态 `VERIFIED`，updated_at 2026-12-13。旧 ID V091-SLOW-PROD-FEEDBACK-001。§§217–225。生产反馈专项通过独立复审及离线制品验收。§223 文档退回后仅修订快速入门，§224 重建包审核通过。统一候选 slow-wb-int-b3079ec24faf 已冻结，项目待正式发布。真实数据库和独立物理断网未执行。
+
+### 后续工程事项 · 构建可重现性
+
+- `TODO`，updated_at 2026-12-13。后续评估 pip 启动器嵌入时间与驱动包摘要的可重现性，参见 §224 父子差异矩阵。本次不改工具链或已审制品。
 
 ### V091-DISK-GROWTH-COMMON-001 — 四库公共报告展示与 CLI 状态过滤
 

@@ -6125,3 +6125,143 @@ Stage 2 保持 **PARTIAL**，P0-06 保持 **CODE_COMPLETE**，P0-07 为 **NOT_ST
 - `DBAToolkit-0.9.1-Windows-x64-Update.zip.sha256`，107 字节，SHA-256 `03823c9dec2c66149212908a2c68070feaffa33a3346506befb4bd5fce794505`。
 - Oracle Free SYS.DBA_EXTENTS 可见性及回收正例仍受限。Oracle 12c 内网、PostgreSQL 有效膨胀估算实机正例及独立 Windows 物理断网验收保留实际状态。MySQL 保留 11 条表空间身份待核验样本。历史验收不重跑。
 - 两次 main 推送均附跳过 CI 的提交标记，以保留已审核制品。发布证据保存于受控归档 `V0.9.1/DISK-GROWTH/V091-DISK-RECLAIM-P1-001/20261209-dg-reclaim-final-66fb38198527-release/manifest.json`。
+
+## 209. V091-DISK-RECLAIM-P2-001 — SQL Server 日志尾部第一阶段 — 2026-12-10
+
+- 开发基线 GitHub main `5becb20147c13893028cee5839a4676caead266c`，正式发行候选 `dg-reclaim-final-66fb38198527` 保持冻结。提审候选 `sqlserver-vlf-p2-37131497e65f`，531 项证据清单 SHA-256 `01a3d8a73739a0cd7184b0f8106b3bc15a818276255aee71df8b3390d86d81e9`。
+- 复用已注册的 VLF 槽位、目标库文件和日志基线。用一次有界 `sys.dm_db_log_info` 替换重复数据库级 VLF 汇总。按文件键及整数偏移分组，采集截断、布局冲突、容量差异及无活动锚点均有不同证据状态。采集上限 4,096 行，SQL 多取一行用于识别截断。保留原生 VLF 行。
+- `ISOLATED_OFFLINE_TEST`，39 项定向通过，Ruff、6 个源文件严格 MyPy、144 条 Registry 和 Git 差异检查通过。同次合成 HTML、JSON、CLI 保存于审核包。
+- `WINDOWS_LOCAL_REAL_E2E`，仅在 Windows Docker `sqlserver2022/master` 执行一次只读采样，SQL Server 16.0.4305.5。VLF 执行约 16 毫秒，8 行，无截断，已核对 7 项采集文件和 9 项 Registry SQL 摘要。初采候选 `sqlserver-vlf-p2-e29c7c19394f` 的报告保留空 GUID 降级。
+- 提审候选在原始证据上重放，SQL 与采集路径完全相同，无第二次连接。系统文件两端 GUID 均为空，按数据库 ID、文件 ID、逻辑名、类型、状态及容量核对。观察到 2 个活动、6 个非活动 VLF，最后活动位置 1,310,720 字节，连续尾部 2 个 VLF，尾部估算 524,288 字节。实际可归还量未验证，多日志文件与旧版本路由由离线证据覆盖。
+- 受控采集与审核材料位于 `V0.9.1/DISK-GROWTH/V091-DISK-RECLAIM-P2-001/20261210-183908774-sqlserver-vlf-p2-e29c7c19394f/`。未执行浏览器人工验收、历史或全量回归、授权、数据库处置、构建与发布。
+- 受控归档清单 SHA-256 `9150edfd700952555df31eb916fe65b8af609839982f9916ac3fc62ad3ce1f74`。集中审核 ZIP SHA-256 `d0eac9d015a4cac020c1b16d4d3396030d7a653e3e21e7d6bac316a9268ce0dd`。
+
+## 210. V091-DISK-RECLAIM-P2-001 — VLF 复审定向整改 — 2026-12-10
+
+- 上轮独立审核通过核心计算、原始实机证据、文件身份、版本路由和定向回归。按用户授权处理三端容量一致性、原生状态、物理分布和权限说明。提审候选 `sqlserver-vlf-p2-9d00fa52639c`，531 项清单 SHA-256 `2c9d11e1bec4f36ba735d8d063b3c3ab3c580bc983ea779575532322ff655e49`。
+- 正常夹具使用 40% 数据库级日志已用量。原 90% 已用量保留为异常，已观测 1 GiB 尾部超过数据库级剩余约 204.8 MiB，保留两侧原值并标记容量证据冲突。原生状态冲突或未知仅限制相应文件。按相邻状态合并物理分布，HTML 上限 4 个文件、每条 128 个区段。
+- `ISOLATED_OFFLINE_TEST`。43 项定向通过，Ruff、严格 MyPy（5 个源码文件）、144 条 Registry 校验通过。使用 §209 真实归档重放 `master`，8 条 VLF、2 条活动、6 条非活动、2 条连续尾部、512 KiB 估算均一致。本轮未重新连接数据库。
+- 正常样本、冲突样本及真实归档重放各自提供 HTML、JSON、CLI。未运行全量回归、执行空间处置、增加授权、构建、推送或发布。Oracle P2-2 保持原状态。等待网页版复审。
+- 受控归档 `V0.9.1/DISK-GROWTH/V091-DISK-RECLAIM-P2-001/20261210-followup-review-sqlserver-vlf-p2-9d00fa52639c/manifest.json`，清单 SHA-256 `5b12acd9f0bc98c8215f4427763ef15a9aa5b65a8d5fd6e44fdec9a9a8d82159`。
+
+## 211. V091-DISK-RECLAIM-P2-001 — Oracle 数据文件尾部段 — 2026-12-10
+
+- SQL Server 第一阶段独立复审通过，冻结 `sqlserver-vlf-p2-9d00fa52639c`。Oracle 提审候选 `oracle-tail-p2-5d5c3789f20e` 在独立检出中开发，536 项源码清单 SHA-256 `fe8fcf8ef9ad19776c6d79f6868b4365ddda7853199009577663a5e949300c66`。
+- `ISOLATED_OFFLINE_TEST`。18 项定向通过，17 项取消选择。Ruff、5 个源码文件严格 MyPy、146 项 Registry 校验通过。合成三端样本覆盖 Oracle 分区段和 P1 高水位一致性。另含 11gR2 路由的离线查询语义、范围冲突、截断、权限错误、超时和执行失败的定向证据。
+- `WINDOWS_LOCAL_REAL_E2E`。在获准 Windows Docker `oraclefree/freepdb1` 仅执行一次只读 Disk-Growth，退出码 0，14 项采集，整体 PARTIAL。同次 HTML、JSON、CLI 保留 4 个普通文件记录。P1 的 `SYS.DBA_EXTENTS` 返回 ORA-00942，尾部段采集因依赖失败未发起，结果保持未知。
+- `NOT_EXECUTED`。已有授权无法覆盖尾部段实机正例。Oracle 12c 内网及浏览器人工验收继续独立登记。全程无权限变更、空间处置、构建或发布。
+- 受控原件与审核包位于 `V0.9.1/DISK-GROWTH/V091-DISK-RECLAIM-P2-001/20261210-212114205-oracle-tail-p2-5d5c3789f20e/`。首次启动器清单哈希核验失败发生在连接前，另外保留 `20261210-212022768-oracle-tail-p2-5d5c3789f20e/` 的未执行记录。
+
+## 212. V091-DISK-RECLAIM-P2-001 — Oracle 冻结前定向整改 — 2026-12-10
+
+- `oracle-tail-p2-5d5c3789f20e` 核心实现及报告已通过网页版独立审核。整改提审候选 `oracle-tail-p2-641341d104d8`，536 项清单 SHA-256 `3b1dea18d2fa8788b53574f111d158bf46eb23b92903bda7bdd676e52fcfa97f`。候选较上一轮有 6 项源码及测试摘要变更，SQL 和 Registry 未变。
+- `ISOLATED_OFFLINE_TEST`。5 项定向通过，8 项取消选择。Ruff 和 3 个源码文件严格 MyPy 通过。归档重放包含合成正例、4 GiB 对 4.25 GiB 高水位冲突、1/4 覆盖和 Oracle Free 历史降级四组 HTML／JSON／CLI。
+- 冲突文件当前连续尾部和可收缩量未知，P1 原采样估算保留。覆盖统计按普通文件目录：已核验 1/4、未核验 3，目录总数无法确认时显示未知。Oracle Free 归档重放保留 P1 的 `ORA-00942`，P2 显示因依赖未执行。
+- `NOT_EXECUTED`。本轮未连接 Oracle。尾部段实机正例、Oracle 12c 内网、浏览器验收继续独立登记。完整回归、构建、发布及 PostgreSQL P2-3 未执行。
+- 受控审核目录为 `V0.9.1/DISK-GROWTH/V091-DISK-RECLAIM-P2-001/20261210-oracle-tail-p2-followup/`。交付清单和 ZIP 旁车记录本轮文件摘要，§211 原件继续保留。
+
+## 213. V091-DISK-RECLAIM-P2-001 — PostgreSQL 表堆精细检测 — 2026-12-10
+
+- Oracle `oracle-tail-p2-641341d104d8` 已通过独立复审并冻结。第三阶段提审候选 `pg-heap-p2-c80d97ce601f`，544 项源码清单 SHA-256 `38e17be722a295e431a5597ed9dbbe8c58737eea2aa147fc68a381849df8ed02`。GitHub main 基线及两库历史证据保持原样。
+- `ISOLATED_OFFLINE_TEST`。15 项定向通过，Ruff、6 个源码文件严格 MyPy、149 条 Registry 检查和 Git 差异检查通过。合成三端证据覆盖默认未启用、原生指标、扩展或权限缺失、对象身份与容量冲突、超时及预算。
+- `WINDOWS_LOCAL_REAL_E2E`，仅前置检查。获准的 Windows Docker `pg16/postgres` 经原监控账号及候选入口执行扩展能力探针，成功、0 行、无截断。该库未查到 `pgstattuple`。未执行精细检测实机正例，未安装扩展、未授权、未运行空间处置或重试采集。
+- `NOT_EXECUTED`。浏览器人工验收待执行。Oracle 实机正例、Oracle 12c 内网验收及已登记覆盖限制不变。未运行历史专项或全量回归，未构建、推送或发布。
+- 交付目录为 `V0.9.1/DISK-GROWTH/V091-DISK-RECLAIM-P2-001/20261210-pg-heap-p2-c80d97ce601f/`。ZIP 含实际变更源码、三端合成报告、JUnit、前置检查原件和 SHA256SUMS。
+
+## 214. V091-DISK-RECLAIM-P2-001 — 统一候选和发布门禁 — 2026-12-11
+
+- 三阶段独立复审通过。冻结 SQL Server `sqlserver-vlf-p2-9d00fa52639c`、Oracle `oracle-tail-p2-641341d104d8`、PostgreSQL `pg-heap-p2-c80d97ce601f`。正式发布基线 `dg-reclaim-final-66fb38198527` 保留。统一候选 `p2-final-345ea10c7a3a`，690 项源文件清单 SHA-256 `9331fe1547f276fca1e4911c2a8b4e2bd2c0fcd57cc86e0f43887e76155f8fbd`，门禁前后文件一致。源码 ZIP SHA-256 `6e70926d47eda4e46a2a34e5ef6e1135ed02a3bf48c2a62e166f612328b82f2e`。
+- `ISOLATED_OFFLINE_TEST`。普通 Windows 宿主执行一次完整离线回归，2,902 通过、8 失败、2 跳过、36 取消选择，退出码 1。Portable Update 31 项全部通过。Windows 跳过 POSIX 权限位和当前令牌无法创建符号链接；取消选择 35 项已验收 pg_sleep 和 1 项实机系统用例，独立 SQL 截断文件在收集前排除。
+- Oracle 两组失败。1 项 dispatch 夹具未提供 P1 回收文件行，但旧断言要求执行依赖该行的 P2 SQL；7 项旧断言按固定列下标读取文件名与估算，未同步新增的文件 ID。已审核的产品契约和测试源码均保持原样，本次门禁结论为阻断。
+- Ruff、严格 MyPy（102 个源码文件）、149 项 Registry 及版本路由、690 项源码敏感信息扫描和 Git 差异检查全部通过。同一次 JUnit 中 Workbench 37、Top SQL 266、HTML/JSON 契约 36 项通过，均为完整回归子集。
+- 四库历史实机 JSON 离线重放通过。MySQL 十项排行、11 个未核验对象、一个共享记录；PostgreSQL 无有效目录估算正例且精细检测默认关闭；Oracle 四个文件、ORA-00942 及 P2 依赖未执行；SQL Server 8 条 VLF，其中 2 条活动、6 条非活动、2 条连续尾部，估算 512 KiB。
+- 本机 Chrome 158 用本地文件打开四份归档重放及 PostgreSQL 合成正例，1440／414 像素导航与折叠通过，无页面横向溢出。四份实机归档缺少可复制 SQL。合成正例复制及粘贴读回一致。真实浏览器自动化证据仅覆盖这五份报告。
+- 构建输入已核对 5 份锁、嵌入式 Python、19 个 wheel、便携入口及 12 份随包文档。Oracle 尾部段实机正例、Oracle 12c 内网、PostgreSQL 原生精细检测实机正例和独立 Windows 物理断网验收仍待执行。本轮无实机专项、构建、推送、Tag 或 Release。
+- 受控审核目录为 `V0.9.1/DISK-GROWTH/V091-DISK-RECLAIM-P2-001/20261211-p2-final-345ea10c7a3a/`。源码快照内保存执行门禁时的治理文档，收口后的治理文档另列于审核 ZIP。
+
+## 215. V091-DISK-RECLAIM-P2-001 — Oracle 测试整改及完整离线复验 — 2026-12-11
+
+- 用户确认上一封存候选 `p2-final-345ea10c7a3a` 的 690 项 SHA-256 独立核验通过。新候选 `p2-final-217d11b186f7`，690 项源清单 SHA-256 `12bb73702a3f3f2166a778c124d1a6579b8c0b3a255a63ea129faf751fdbaa35`，源码 ZIP SHA-256 `97c722e949c9b3ed661e20ad2b744a28c5a4f35bae64853ba0cb4e60ab96fa5d`。变更仅含两份测试源码及治理文档，门禁前后封存输入一致。
+- `ISOLATED_OFFLINE_TEST`。原 8 项和新增的 P1 空结果及采集失败依赖场景定向通过，共 10 项。保留 Oracle 已核验文件身份、覆盖完整性、估算数量及容量断言，P2 依赖逻辑原样保留。
+- 新候选在普通 Windows 宿主进行一次完整离线回归，2,912 通过、0 失败、0 错误、2 跳过、36 取消选择，退出码 0。JUnit 起始时间为 2026-12-11T22:37:25.268699+08:00。Portable Update 31 项、Workbench 37 项、Top SQL 266 项、HTML/JSON 契约 36 项均为同一次执行的子集。
+- 两项跳过为 POSIX 权限位和 Windows 当前令牌不支持创建符号链接。取消选择含 35 项已验收 pg_sleep 及 1 项实机系统用例，独立 SQL 截断文件于收集前排除。Ruff、严格 MyPy（102 个源码文件）、149 项 Registry 路由校验、690 项敏感信息扫描及 Git 差异检查通过。
+- 四库历史重放和浏览器结果沿用 §214。Oracle 尾部段正例、Oracle 12c 内网、PostgreSQL 原生精细检测正例、独立 Windows 物理断网验收继续待执行。本轮未连接数据库，无授权、空间处置、构建、推送或发布。
+- 新受控审核目录为 `V0.9.1/DISK-GROWTH/V091-DISK-RECLAIM-P2-001/20261211-p2-final-217d11b186f7/`。保留上一候选的失败证据和各阶段冻结候选。新候选等待统一审核及 Full／Update 构建审批。
+
+## 216. V091-DISK-RECLAIM-P2-001 — Windows x64 离线构建及制品校验 — 2026-12-12
+
+- 独立审核通过，用户批准构建。Build ID `p2-final-217d11b186f7`，产品版本 0.9.1。核验 §215 的 690 项封存源码、12 份随附文档、便携入口、5 份依赖锁及运行时归档内的嵌入式 CPython 3.13.17 x64 和 19 个 wheel，逐项 SHA-256 匹配。
+- `ISOLATED_OFFLINE_TEST`。Windows 11 x64、PowerShell 7.7.0 执行冻结的 `deployment/build_release.ps1`，2026-12-12T11:47:44+08:00 开始，退出码 0。pip 仅从已校验的本地 wheelhouse 安装。构建自检四库驱动及 149 项 Registry 就绪。发布脚本内置 Full、Update 和 SHA256SUMS 校验通过。
+- Full 89,564,628 字节，SHA-256 `bc5f91853869f6d410abf925b1128ade117d8709eff079af9917d88b729754ce`。Update 40,387,605 字节，SHA-256 `8cdf3ed6fbe871e23a51e8ba5533acef294bbb0e65c0c4312986d03fca7e23d1`。额外核对 Full 449 项源码相关载荷及 33 项原始嵌入式运行时文件，Update 的 1,453 项程序文件与同批 Full 逐字节一致。Update 载荷不含用户目录。
+- 受控归档 `V0.9.1/DISK-GROWTH/V091-DISK-RECLAIM-P2-001/20261212-p2-final-217d11b186f7-build/manifest.json`，SHA-256 `636566f877cda0544ce9aa24e745ea4cf20ed1f96331c8ff65442b43338259f4`。独立 Windows 物理断网验收为 `NOT_EXECUTED`，其他已登记实机限制保留。本轮未推送、创建 Tag 或发布 Release。
+
+## 217. V091-SLOW-WORKBENCH-PRODUCTION-FEEDBACK-001 — Slow Workbench 生产反馈整改 — 2026-12-12
+
+- `ISOLATED_OFFLINE_TEST`。用户选择 `622cc199468f957fec8da9f12c3aaf251fbe101c` 加改前未提交内容作为专项基线。本轮源码补丁由改前文件逐一对照生成，源文件清单记录改前与改后 SHA-256。Disk-Growth P2 候选、RC6 冻结版本及历史证据沿用既有记录。
+- 生产 HTML 显示采集开始为 `2026-12-11T09:12:51+08:00`，报告时间为 `2026-12-11T09:12:53+08:00`。原件 SHA-256 为 `465e9ecb17f18eed5a4225dfd23985216e5a0cd8a72ebb4a3d1489639332a14b`。离线投影复算得到 56 个活动 SQL 会话、100 条已展示会话、51 个受阻会话、51 条唯一边、50 条 TX 锁记录、1 个根及 5 条未结束事务。根 `1:75:32490` 直阻 31、间阻 20、总影响 51。中间节点 `1:1032:40642` 直阻 20。
+- 代码整改涵盖会话容量及作用域、Oracle 原生等待状态、精确会话身份、事务关联、四库阻塞树与事务排序、当前 SQL 时长排序及合并后的活跃会话列表和抽屉。采用四库合成样本检查新增字段与显示逻辑。
+- 本地 Edge 159 直接打开合成离线 HTML。9 项检查通过，验证桌面 1440 px、窄屏 390 px、折叠、排序、搜索、过滤、分页、详情、键盘焦点回归和剪贴板实际读回，截图 6 张。
+- 专项与 Oracle 回归 172 项通过。Profile、超时及错误映射 54 项通过。扩大回归 520 通过、27 失败，27 个失败用例均在改前工作区复现。第一次 Oracle 超时模拟受默认临时目录路径影响，换用可写的较短临时目录后通过。Ruff、严格 MyPy 和 Registry 124 项校验通过。
+- 证据目录 `reports/slow-workbench-production-20261211/`。清单 `evidence-manifest.json` 的 SHA-256 为 `94acae7f2b55e2e52d8ff99f7da4fd528fe32354bca49d0f74e032cf992b2905`。审核 ZIP 收录差异、字段对照、脱敏聚合、合成四库样本、截图、JUnit 与 SHA-256 文件。受限生产投影及原件留本机，未纳入 ZIP。
+- `NOT_EXECUTED`。未连接生产或真实测试库。配对生产 JSON 未找到，原报告的实际 NULL、事务地址、会话资源与容量未得到新证据。生产 Oracle TM、实例／PDB 限额可见性及新可选视图在现用账号下的访问仍待验证。该轮提交时独立复审待进行。
+
+- 历史说明。旧工作区 §188 与短 ID `V091-SLOW-PROD-FEEDBACK-001` 仅用于定位旧包。当前 §188 仍为 MySQL 验收。原审核包 SHA-256 为 `d7ee73ad18f4053303d80f485497f9e775c911429fd779977400ec60eee89c2a`。用户反馈该轮独立复审未通过，整改复提见 §218。
+
+## 218. V091-SLOW-WORKBENCH-PRODUCTION-FEEDBACK-001 — Slow Workbench 生产反馈复审整改 — 2026-12-12
+
+- `ISOLATED_OFFLINE_TEST`。沿用 §217 的 Git 基线及未提交改动。候选 `slow-wb-r2-9413697289a5` 的 465 项源码和测试输入清单 `source/SHA256SUMS` 摘要为 `9413697289a5de65ecbca9fdf022ce8ee9fe28aa822bcc061b40d2f06db03c58`。已回放两次差异，42 个路径各阶段与清单一致，补齐 9 个缺失的版本链。生产原件不随包分发。
+- 定向测试始于 2026-12-12T18:40:14.846453+08:00，61 项通过。Profile、超时与错误映射另有 54 项通过。扩大回归两侧均执行 482 项，改前 457 通过、25 失败，改后 458 通过、24 失败，两次退出码均为 1，各取消选择 65 项，无跳过、无新增失败。24 个节点仍失败，详见 `verification/compare.json`。Ruff、严格 MyPy、125 项 Registry 校验通过。
+- 四库合成采样始于 2026-12-12T18:40:33.235698+08:00。实际 CLI 入口与默认双报告配对核验通过。离线 Chrome 158 共 44 项通过，含 SQL 实际复制读回和 390 px 交互。Oracle、SQL Server 的 PDF 各覆盖 HTML 预算内 100 条会话，标识和顺序一致。500 节点树片段 Python 分配峰值从 133,110,026 降至 1,804,543 字节。
+- 归档批次 `V0.9.1/SLOW-WORKBENCH/V091-SLOW-WORKBENCH-PRODUCTION-FEEDBACK-001/20261212-slow-wb-r2-9413697289a5/`。清单 `manifest.json`，证据 `files/reports/slow-wb-r2-9413697289a5-review.zip`。外层文件的校验回执独立登记。
+- `NOT_EXECUTED`。真实数据库复验和授权均未执行。§217 记录的生产 JSON、NULL、地址、容量和资源可见性缺口仍保留。等待独立复审。P2 沿用 §§209–216。
+- 归档核验回执。批次清单 `manifest.json` 的 SHA-256 为 `5a3e8889764722b99766feb94e24728f03f35d2132afedc59ce516793ef4bc9e`。审核 ZIP 共 8,089,100 字节，SHA-256 为 `6ac6bd4f3a90cdc24ace11fb279aa0bf992b42411693a7c0df11660a6ee0353b`。内层逐件清单 `SHA256SUMS.txt` 的 SHA-256 为 `9ff6cedbb0260bf48f306129fa0eceeba6f53df88cbcca4670691a870fa29daa`。解压后复核 664 个文件通过。仓库外受控副本 4 项大小、摘要及权限一致，仍为同卷留存。
+
+## 219. V091-SLOW-WORKBENCH-PRODUCTION-FEEDBACK-001 — 24 节点集成复验 — 2026-12-12
+
+- 用户确认 §218 定向复审通过。隔离副本以 p2-final-217d11b186f7 的 690 项封存源码为对照，集成候选 slow-wb-int-4b9a0a2f74aa，701 项摘要见 integration/review/source/SHA256SUMS。
+- ISOLATED_OFFLINE_TEST。R2 原 ID 有 5 个参数差异，原样执行退出 4。映射后两侧 24 项通过。扩大回归基线 476 通过，集成 482 通过，均取消选择 65 项，无失败、无跳过，退出 0。最终扩大回归开始于 2026-12-12T19:32:58.093302+08:00。Ruff、严格 MyPy 和 152 项 Registry 通过。
+- 本次仅在专项隔离目录留存。integration/slow-wb-int-4b9a0a2f74aa-review.zip 的 SHA-256 为 b982122a437a875db48d3512d7d50e9452856e38f10b086142b2f6bc47f5d01b。integration/review/SHA256SUMS.txt 的 SHA-256 为 bc61cefeb6af7d81fb4c56cc4e1d5c8949808dff9cd871031d2573c13be168ed。选择映射和裁决见 selection.json 与 decisions.md。
+- NOT_EXECUTED。未验证真实数据库，不推断生产缺失字段。等待独立复审，不改变 P2。
+
+## 220. V091-SLOW-WORKBENCH-PRODUCTION-FEEDBACK-001 — 完整离线门禁 — 2026-12-12
+
+- ISOLATED_OFFLINE_TEST。slow-wb-int-4b9a0a2f74aa 在 Windows 上于 2026-12-12T22:17:22.082566+08:00 开始一次完整离线门禁。跑前跑后均与 701 项冻结清单一致，清单 SHA-256 为 4b9a0a2f74aa9d3f686657e6623c0d961909027ba14680e8b3649d756870e167。
+- 门禁未通过，退出 1。2953 通过、17 失败、2 跳过，Portable Update 31 项均通过。取消选择 system 1 项和 pg_sleep 35 项。tests/test_sql_text_limit.py 在收集前忽略。未修复、未复跑，真实库 NOT_EXECUTED。
+- 归档 V0.9.1/SLOW-WORKBENCH/V091-SLOW-WORKBENCH-PRODUCTION-FEEDBACK-001/20261212-slow-wb-int-4b9a0a2f74aa-gate/manifest.json，SHA-256 为 54e1e347c1acac809ac88fdf979006069aa58651f448baa7949b445dacaaaa7d。批次内 files/integration/slow-wb-int-4b9a0a2f74aa-gate.zip 含原始 JUnit、日志、命令及节点记录，SHA-256 为 238aa00f09cfe315ae38f166c19e9354e2f508c46787bc7469ed64911ae842a7。等待审核。
+
+## 221. V091-SLOW-WORKBENCH-PRODUCTION-FEEDBACK-001 — 17 节点整改与完整门禁 — 2026-12-13
+
+- §220 原候选门禁 BLOCKED，原包与清单不变。专项隔离副本 integration/r3 新候选 slow-wb-int-4c75fabe480b，701 项跑前跑后哈希一致，清单 SHA-256 为 4c75fabe480b3011d1c45df216cd12fb70da379a6507d6758e285b80b49e4e56。未找到外部补丁原件，按交接重建锁表投影，更新 9 个测试文件。
+- ISOLATED_OFFLINE_TEST。定向首次 16 通过、1 失败，补齐多父交叉引用断言后 17 通过。完整门禁于 2026-12-13T12:10:34.144980+08:00 开始，仅一次。2961 通过、9 失败、2 跳过、36 取消选择，收集前忽略 tests/test_sql_text_limit.py，退出 1。原 17 项全部通过。Portable Update 22 通过，首次安装模板改名 WinError 5 后另 8 项触发路径存在检查，具体拒绝原因未确认。真实库 NOT_EXECUTED。
+- 受控批次 V0.9.1/SLOW-WORKBENCH/V091-SLOW-WORKBENCH-PRODUCTION-FEEDBACK-001/20261213-slow-wb-int-4c75fabe480b-gate/manifest.json 摘要 e2483218ecc5652a4c1d724476de8bfa9b6c3c052672831505062570b9474ffd，files/slow-wb-int-4c75fabe480b-gate.zip 摘要 af96ac86383acad37800178b99ea663b7929650bcfb3e4f386bd3fdc0dc3350f。未复跑完整门禁，等待独立审核。
+
+## 222. V091-SLOW-WORKBENCH-PRODUCTION-FEEDBACK-001 — Portable Update 排查与冻结候选完整复验 — 2026-12-13
+
+- §220、§221 历史失败记录保留。slow-wb-int-4c75fabe480b，701 项清单 SHA-256 为 4c75fabe480b3011d1c45df216cd12fb70da379a6507d6758e285b80b49e4e56。四次跑前跑后均匹配。未修改候选、权限、原始模板、发布包或 P2。
+- 原首例失败在测试模板目录改名，未进入实际更新，8 项因目录残留中止。现场 31 个文件仍匹配只读排查摘要。未取得事发时句柄证据。原 WinError 5 未能复现，根因 UNKNOWN。
+- ISOLATED_OFFLINE_TEST。Windows 非管理员用户，Python 3.12.14，Windows PowerShell 5.1 和 pwsh 7.7。从 2026-12-13T13:11:02.653440+08:00 起按顺序使用 4 个独立 basetemp，首例 1/1、原 9 项 9/9、便携更新 31/31。辅助脚本首次导入与标准库重名，未开始测试，启动失败日志保留。
+- 满足情况 A，2026-12-13T13:11:59.580955+08:00 起执行一次完整离线门禁。2970 通过、0 失败、0 错误、2 跳过、36 取消选择，退出 0。原 17 项、Portable Update 31 项均通过。排除与跳过范围未变。严格 MyPy 102 文件、Registry 152 项、Ruff、701 项源码敏感信息扫描及隔离索引 Git 差异检查通过。
+- 本批保存在专项隔离目录 integration/pu13，SHA256SUMS.txt 摘要 95cac79b5aef5dfc8b46a22d5e1c2bf4ffd7447f4074ad6d530b6188f7f160a3。integration/slow-wb-int-4c75fabe480b-portable-review.zip 摘要 37fcf05303556d3b51de5e43833441639942f9fc6fa0d5fe6a37683acfd8e2fe。因禁止改 ACL 且外部父目录继承范围过宽，未建立仓库外副本。真实库 NOT_EXECUTED。等待独立审核。
+
+## 223. V091-SLOW-WORKBENCH-PRODUCTION-FEEDBACK-001 — Windows x64 统一候选构建 — 2026-12-13
+
+- §222 已通过网页版独立审核，用户解除离线门禁阻断并批准候选构建。旧 §220–222、P2 及历史制品保留。Build ID slow-wb-int-4c75fabe480b。2026-12-13T14:15:25+08:00 开始，Windows 11 x64、pwsh 7.7.0、项目 .venv，deployment/build_release.ps1 离线执行，退出 0。
+- 原件与独立目录跑前跑后 701 项一致，清单 4c75fabe480b3011d1c45df216cd12fb70da379a6507d6758e285b80b49e4e56。12 份随包文档、便携入口、5 份锁、19 个 wheel、CPython 3.13.17 x64 已核验。
+- Full 89,577,071 字节 SHA-256 2ce98c2dd8e2f8376192fda7770f47e452203a1b74a93a0b3986bc8d3f2b3c11。Update 40,400,425 字节 SHA-256 c092397f3934c6094ed3460e5bb09c6bc69e5adeb3d6320c2f537532e5556353。1,459 项 payload 逐字节相同。
+- ISOLATED_OFFLINE_TEST。发布校验器、中文路径 CLI、帮助、空 Inventory、152 项 Registry 和四库驱动通过。SQL Server 使用宿主 ODBC 17。外层冒烟参数绑定及附加探针编码问题与后续结果见审核包 README。未在正式安装升级回滚，真实库和独立物理断网验收 NOT_EXECUTED。
+- 受控根相对路径 V0.9.1/SLOW-WORKBENCH/V091-SLOW-WORKBENCH-PRODUCTION-FEEDBACK-001/ 下 20261213-slow-wb-int-4c75fabe480b-offline-01/manifest.json，98 项，SHA-256 3f021f51ae235f377ad7caed569a556ae14ee7263def3925b449350bd42d3f96，files/pu13 为 §222 原始副本。20261213-slow-wb-int-4c75fabe480b-build-01/manifest.json，55 项，SHA-256 ac9ef8b3307dd91f9ad61bbdb54c4d799bf5842dba88998bb74998e7cfd1eee5，files/build13/artifacts 为制品。两个批次仅对新目录设置 ACL，逐文件复核大小与摘要通过，同卷留存。
+- files/slow-wb-int-4c75fabe480b-build-review.zip，SHA-256 7d34c24ef23b94b44de4e0f612787f79d0eabe6d859a8791c8383e9e38c7614b。等待网页版独立制品审核。未正式发布。
+
+
+## 224. V091-SLOW-WORKBENCH-PRODUCTION-FEEDBACK-001 — 发行文档修订和同版本升级 — 2026-12-13
+
+- §223 的程序载荷通过独立审核，发行文档未通过。2026-12-13T14:44:15.6950687+08:00 开始新构建。父 slow-wb-int-4c75fabe480b 的 701 项仅使用说明.md 改变，子 slow-wb-int-b3079ec24faf 构建前后清单 SHA-256 b3079ec24fafc139db3ca38e6eca83b6b56536178da271c326529c1ef8bf303c。
+- ISOLATED_OFFLINE_TEST。Full 89,576,730 字节 c2e1db59eec037c4df67995c02efbecd20fd65c159071329ba15861d37764a37，Update 40,400,050 字节 1dc62861decec37df172bbc21ee5b05067ab55a7f07c247ed695ecc5c5d8134f。三份手册相同，4 段命令解析、发布校验器、中文路径、四库驱动、1,459 项共同载荷通过。父子差异及 Oracle 文档 GUID 初筛误报见 parent-child.csv、checked.log 和 README。
+- 历史正式下载 Full dg-reclaim-final-66fb38198527 的 GitHub 资产摘要 012e1162915f22c48ecf8065f372728164c3335feed61a106499c56942aba8fc 核验一致。隔离副本 0.9.1 升级到本批 0.9.1、手工回滚退出码均为 0。Registry 144 → 152 → 144，1,058 项合成用户文件及驱动文件不变，1,556 项原程序恢复。真实数据库、独立物理断网 NOT_EXECUTED。未正式发布。
+- 受控根 V0.9.1/SLOW-WORKBENCH/V091-SLOW-WORKBENCH-PRODUCTION-FEEDBACK-001/20261213-slow-wb-int-b3079ec24faf-doc-build-01/manifest.json，107 项，SHA-256 c2af583e99acf4ba17b75c86ce145621ac652661be7e6b16a1898d363da5eeec。files/doc13/artifacts 为制品，files/doc13/upgrade 为升级证据，files/doc13/build-archive-receipts.json 补交 §223 回执。逐文件大小和哈希核验通过，同卷副本。files/slow-wb-int-b3079ec24faf-doc-build-review.zip SHA-256 e167e9aa21df84d27b24168345eb04a937dc89dabcc51a741cf2131408850b2a。
+
+## 225. V091-SLOW-WORKBENCH-PRODUCTION-FEEDBACK-001 — 统一候选独立技术审核与发布准备 — 2026-12-13
+
+- 用户确认网页版独立技术审核通过。冻结 slow-wb-int-b3079ec24faf，清单 b3079ec24fafc139db3ca38e6eca83b6b56536178da271c326529c1ef8bf303c。正式发布仓库以 5becb20147c13893028cee5839a4676caead266c 为归并起点，治理收尾前 701 项逐字节匹配。之后仅同步 PROJECT_MEMORY、PROJECT_PLAN、TODO、Roadmap、Backlog、Progress 和本台账。另补历史四库审核链接目标与本批独立发行说明。原冻结清单不变。
+- ISOLATED_OFFLINE_TEST。沿用 §222 的 2970 通过、2 跳过、36 取消选择及 Portable Update 31/31。§223 程序审核通过，§224 仅快速入门变动，发行文档和新 Full、Update、同版本升级、手工回滚及用户数据与自选驱动保护均通过独立复审。不重跑、不重建。本轮复核 §224 外层 manifest.json，摘要 c2af583e99acf4ba17b75c86ce145621ac652661be7e6b16a1898d363da5eeec，107 项原件与副本大小、SHA-256 一致。
+- 真实数据库和独立 Windows 物理断网 NOT_EXECUTED。Oracle 生产同次 JSON 缺失，12c 内网及尾部段正例、PostgreSQL 部分膨胀估算与原生检测正例仍缺实机证据。历史 Portable Update WinError 5 根因 UNKNOWN。保留 §220、§221 及此前实机限制。未批准远端写入或正式发布。

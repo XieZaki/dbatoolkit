@@ -1,5 +1,11 @@
 # DBA Toolkit 项目记忆与会话恢复指南
 
+## 2026-12-13 发布交接
+
+0.9.1 待正式发布。独立技术审核已通过，唯一冻结候选 `slow-wb-int-b3079ec24faf`。上一正式版仍为 `dg-reclaim-final-66fb38198527`。本地提交与远端发布分开审批，直接使用 §224 的现有制品。工作入口见 [Progress](roadmap/DBA_TOOLKIT_V0.9.1_PROGRESS.md)，审核范围与缺口见 [Acceptance §225](roadmap/DBA_TOOLKIT_V0.9.1_ACCEPTANCE.md)。
+
+继续按监控账号最小权限只读诊断，禁止自动 KILL 或空间处置。四库沿用统一 HTML 交互、Apple Design 信息层级、中文专业短标签与系统字体。主报告仅提供当前 TOP 5 SQL 的原生计划查询参考。保留全局 SQL 截断、默认同次 HTML 与 UTF-8 JSON、`--json` 终端输出和 `--json-report` 独立路径语义。便携更新保留自选驱动、配置、凭据、报告与用户数据。证据按 [归档指南](EVIDENCE_ARCHIVE.md) 长期留存。
+
 最新正式发布为 [`dbatoolkit-0.9.1-dg-reclaim-final-66fb38198527`](https://github.com/XieZaki/dbatoolkit/releases/tag/dbatoolkit-0.9.1-dg-reclaim-final-66fb38198527)，候选 `dg-reclaim-final-66fb38198527`，标签源码 `da9ed000ea3465847bb19c84b618cfa482d94f1c`。七项资产远端下载大小及 SHA-256 已核对，详见 Acceptance §208。
 
 前一正式发布历史：`v0.9.1-delivery`，使用冻结候选 `rc6-ab1cf3017128`，标签源码 `a66b194ba6db2690af3f0f91f451f27491c05978`，发布记录 main 提交 `8ad94b7fd616edbd5b4e587ed3a249c7336165c4`。六项资产的远端 SHA-256 已核对。独立 Windows 断网验收和浏览器交互仍待执行，P0-07 未启动。正式证据见 Acceptance §187。[GitHub Release](https://github.com/XieZaki/dbatoolkit/releases/tag/v0.9.1-delivery)
@@ -13,7 +19,17 @@
 
 ## 最新开发交接
 
-2026-12-09 四库 Disk-Growth P1 独立源码及报告复审通过，冻结候选 `dg-reclaim-final-66fb38198527`。功能、HTML、CLI 和 JSON 契约冻结，P2 及执行计划扩展维持原范围。一次完整离线发布门禁及构建输入封存见 Acceptance §206。已完成 Windows x64 Full／Update 构建、载荷核对及本机制品验收，见 Acceptance §207。正式发布与远端核验见 Acceptance §208。原发布 `rc6-ab1cf3017128` 保留。旧候选 `dg-closeout-918f5bd64158` 和 §202 的制品保留。
+P2 开发检出以 GitHub main `5becb20147c13893028cee5839a4676caead266c` 为基线。SQL Server 以一次 `sys.dm_db_log_info` 采集取得目标库 VLF 物理证据，复用既有文件清单核验身份和容量。无活动锚点、布局或覆盖范围不完整时保留未知。估算仅代表采样时文件尾部范围，验收证据见 §209。
+
+2026-12-09 四库 Disk-Growth P1 独立源码及报告复审通过，冻结候选 `dg-reclaim-final-66fb38198527`。正式版本的功能、HTML、CLI 和 JSON 契约冻结。一次完整离线发布门禁及构建输入封存见 Acceptance §206。已完成 Windows x64 Full／Update 构建、载荷核对及本机制品验收，见 Acceptance §207。正式发布与远端核验见 Acceptance §208。原发布 `rc6-ab1cf3017128` 保留。旧候选 `dg-closeout-918f5bd64158` 和 §202 的制品保留。
+
+2026-12-10 SQL Server P2 VLF 独立复审通过，冻结 `sqlserver-vlf-p2-9d00fa52639c` 并保留原始证据。Oracle 尾部段定位在独立检出开发，复用 P1 当前容器、文件身份和高水位证据。各段按占用文件的最末区段末端偏移排序，身份、边界、覆盖或高水位不一致时保留原始证据并标记未核验。PostgreSQL P2-3 和执行计划范围未变更。
+
+Oracle P2 核心源码与报告独立审核通过。冻结前定向整改见 Acceptance §212。跨采样高水位不一致时，P1 原估算留存为采样证据，当前尾部与可收缩量置为未知。尾部段按普通文件目录的已核验范围统计，目录不完整时保留未知。实机正例、Oracle 12c 内网和实际浏览器仍待验证。
+
+Oracle 二阶段独立复审通过，冻结 `oracle-tail-p2-641341d104d8`。P2 第三阶段 PostgreSQL 在独立开发检出中复用 P1 前十目录排行，`--pg-heap-precision` 显式开启有界的 `pgstattuple_approx` 检测。检测前后复核堆文件身份及大小，保留 P1 估算和原生检测的不同口径。证据与覆盖限制见 Acceptance §213。
+
+2026-12-11 PostgreSQL P2-3 独立复审通过并冻结，三阶段统一候选为 `p2-final-345ea10c7a3a`。发布级门禁退出码 1。Oracle 路由旧夹具和文件表旧列索引共 8 项失败。本轮源码快照、完整 JUnit、四库重放、浏览器及构建输入清单见 §214。正式版、历史证据和未覆盖的实机正例继续保留。
 
 实机、浏览器和制品验收按证据分别记录。Oracle Free 的 `SYS.DBA_EXTENTS` 可见性与回收正例、Oracle 12c 内网复验、PostgreSQL 目录膨胀估算正例及 MySQL 表空间身份未核验样本仍应随构建和发布审批披露。详见 Acceptance §205–206，任务状态以 Backlog 为准。
 

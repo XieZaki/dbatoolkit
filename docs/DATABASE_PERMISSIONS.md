@@ -5,7 +5,9 @@
 - Oracle：逐文件区段来自当前容器的 `DBA_DATA_FILES`、`DBA_TABLESPACES`、`DBA_EXTENTS` 和 `DBA_FREE_SPACE`。现有直接只读授权不足时，保留原生错误及既有容量报告。若需新授对 `DBA_EXTENTS` 或 `DBA_FREE_SPACE` 的访问，先按目标容器和现有 Grant 核对，在变更审批中使用对象级权限，例如 `GRANT SELECT ON SYS.DBA_EXTENTS TO <monitor>`。用 `SELECT 1 FROM SYS.DBA_EXTENTS WHERE ROWNUM = 1` 验证，按经批准的清单使用 `REVOKE SELECT ON SYS.DBA_EXTENTS FROM <monitor>` 撤销。对 `SYS.DBA_FREE_SPACE` 使用同一对象级流程。本次未发放权限。
 - MySQL：使用 `INFORMATION_SCHEMA.PARTITIONS`、`FILES` 和对应版本的 InnoDB 目录。只能使用已核准权限。元数据不可见或编码标识无法核对时展示限制。Toolkit 不自动申请或授予 `PROCESS`。
 - PostgreSQL：估算读取 `pg_class`、`pg_attribute`、`pg_stats` 与 `pg_stat_all_tables`。沿用已有视图可见性，不访问受限的 `pg_statistic`，不安装扩展。统计不可见或失效时展示未知。
-- SQL Server：`sys.database_files`、`sys.filegroups` 与 `FILEPROPERTY` 限于 Inventory 选择的目标库，兼容 2008 R2。日志使用量沿用数据库级证据，不添加单文件 VLF 或其他权限。
+- SQL Server 的 `sys.database_files`、`sys.filegroups` 与 `FILEPROPERTY` 限于 Inventory 选择的目标库，兼容 2008 R2。日志已用量按数据库采集。逐文件 VLF 仅适用于 2016 SP2、2017、2019 和 2022，权限要求见下文。
+
+Oracle P2 尾部段定位沿用 P1 已有的 `DBA_EXTENTS`、`DBA_DATA_FILES` 和 `DBA_TABLESPACES` 只读权限。11gR2 使用非 CDB 路由，12c 及后续已支持版本仅查询当前连接容器。P1 因视图不可见而无法核验文件高水位时，段定位保留上游原生错误并标记未知。
 
 Before first use, ask a database administrator to apply the block for the target engine and version to the dedicated monitoring account. The examples use `dba_monitor`; replace that account name with the actual monitoring principal. Review target scope and local policy before execution. DBA Toolkit does not inspect feature grants, generate grant scripts, or execute `GRANT`/`REVOKE`; a denied read remains a database query error. Review this document when that happens.
 
@@ -422,11 +424,19 @@ database grant/revoke examples and lab evidence remain intact.
 
 References: [QUOTENAME identifier escaping](https://learn.microsoft.com/en-us/sql/t-sql/functions/quotename-transact-sql), [effective permission checks](https://learn.microsoft.com/en-us/sql/t-sql/functions/has-perms-by-name-transact-sql), and [scoped EXECUTE AS LOGIN](https://learn.microsoft.com/en-us/sql/t-sql/language-elements/execute-transact-sql?view=sql-server-ver16). These are DBA-run SQL Server examples, not new Toolkit Registry scripts or Azure SQL Database support.
 
-SQL Server Disk-Growth reads TempDB session and active-task allocation counters, target-database
-transaction log counters, target-database Always On rows, and VLF counts where exposed by
-`sys.dm_db_log_stats`. The latter requires 2016 SP2 or later and returns fewer fields on a secondary
-replica. These queries use the existing version-specific server-state permissions. An inaccessible
-source is reported as unavailable. This delivery does not alter any grant.
+SQL Server Disk-Growth 通过现有查询读取目标库日志已用量、TempDB 分配及 Always On 证据。
+VLF 尾部分析在 2016 SP2、2017、2019 和 2022 使用一次目标库 `sys.dm_db_log_info` 只读采样。
+2016 SP2 至 2019 使用既有 `VIEW SERVER STATE`，2022 需要目标库的
+`VIEW DATABASE PERFORMANCE STATE`。在目标库的既有监控身份下核验权限和视图可见性：
+
+```sql
+SELECT HAS_PERMS_BY_NAME(DB_NAME(), 'DATABASE', 'VIEW DATABASE PERFORMANCE STATE');
+SELECT TOP (1) database_id, file_id, vlf_begin_offset FROM sys.dm_db_log_info(DB_ID());
+```
+
+权限不足时，报告保留数据库原生错误和其余日志证据。此开发轮次无授权变更。
+旧版本保留日志容量诊断，暂未采用 `DBCC LOGINFO`，其逐文件身份、状态与结果形态需另行验证。
+[Microsoft Learn 的 VLF 字段和权限](https://learn.microsoft.com/en-us/sql/relational-databases/system-dynamic-management-objects/sys-dm-db-log-info-transact-sql)。
 
 Optional disk-growth backup-history evidence can be enabled by granting read access to `msdb.dbo.backupset`. The principal must already be mapped to a database user in `msdb`:
 
@@ -451,6 +461,60 @@ GRANT SELECT ON SYS.V_$SQL TO dba_monitor;
 GRANT SELECT ON SYS.V_$TRANSACTION TO dba_monitor;
 GRANT SELECT ON SYS.V_$SQL_PLAN TO dba_monitor;
 ```
+
+### Oracle Slow 会话容量与资源
+
+适用于 11gR2、12.1、12.2、18c、19c、21c、23ai 和 26ai 的可选采集。仅在 Inventory 指定的数据库或容器中，按需由 DBA 直授专用监控账号。以下为变更审查用 SQL，Toolkit 不执行。保留已有的 `SYS.V_$SESSION` 查询权限，不授予角色、系统级字典权限或转授权，不扩大跨容器可见范围。
+
+| 采集项 | 必需的补充对象 | 可核对的事实 |
+| --- | --- | --- |
+| `session_capacity` | [SYS.V_$RESOURCE_LIMIT](https://docs.oracle.com/en/database/oracle/oracle-database/19/refrn/V-RESOURCE_LIMIT.html) | 本实例 `sessions` 的当前使用量 `CURRENT_UTILIZATION` 与配置上限 `LIMIT_VALUE`。`MAX_UTILIZATION` 是启动以来峰值。 |
+| `session_metrics` | [SYS.V_$SESSTAT](https://docs.oracle.com/en/database/oracle/oracle-database/19/refrn/V-SESSTAT.html)、[SYS.V_$STATNAME](https://docs.oracle.com/en/database/oracle/oracle-database/19/refrn/V-STATNAME.html) | 按统计名称关联会话累计 CPU、物理读和逻辑读，以及采样时 PGA。仅对实例、SID、SERIAL# 和登录时间相符的会话展示。 |
+
+[11gR2](https://docs.oracle.com/cd/E11882_01/server.112/e40402.pdf#page=1046) 走 `session_capacity_11g.sql`，只查非 CDB 本实例。[12.1 起](https://docs.oracle.com/database/121/REFRN/GUID-AC182B2E-8D26-43D7-A356-BE1F15BDF152.htm) 走 `session_capacity.sql`，按当前连接容器和资源行的 `CON_ID` 分开核对。0 指整个 CDB 或非 CDB，1 指根容器，其他值指对应容器。只返回 0 时不把全库值作为 PDB 限额。仅有本实例证据，不汇总 RAC。
+
+获批后只执行缺少的[直授](https://docs.oracle.com/en/database/oracle/oracle-database/19/sqlrf/GRANT.html)。将示例账号替换为已经核验的监控账号。
+
+```sql
+GRANT SELECT ON SYS.V_$RESOURCE_LIMIT TO dba_monitor;
+GRANT SELECT ON SYS.V_$SESSTAT TO dba_monitor;
+GRANT SELECT ON SYS.V_$STATNAME TO dba_monitor;
+```
+
+由监控账号在同一连接范围验证。三项应分别可见 `SELECT` 且 `GRANTABLE=NO`。查询成功但没有行只说明未观察到记录。
+
+```sql
+SELECT owner, table_name, privilege, grantable
+FROM user_tab_privs_recd
+WHERE owner = 'SYS' AND table_name IN ('V_$RESOURCE_LIMIT', 'V_$SESSTAT', 'V_$STATNAME')
+ORDER BY table_name, privilege;
+SELECT sid, statistic#, value FROM SYS.V_$SESSTAT WHERE ROWNUM <= 1;
+SELECT statistic#, name FROM SYS.V_$STATNAME WHERE ROWNUM <= 1;
+
+-- 11gR2
+SELECT SYS_CONTEXT('USERENV', 'INSTANCE') AS inst_id, current_utilization, limit_value
+FROM SYS.V_$RESOURCE_LIMIT WHERE resource_name = 'sessions';
+
+-- 12.1 及以后
+SELECT SYS_CONTEXT('USERENV', 'INSTANCE') AS inst_id,
+       SYS_CONTEXT('USERENV', 'CON_ID') AS current_con_id,
+       con_id, current_utilization, limit_value
+FROM SYS.V_$RESOURCE_LIMIT
+WHERE resource_name = 'sessions'
+  AND con_id IN (0, TO_NUMBER(SYS_CONTEXT('USERENV', 'CON_ID')));
+```
+
+权限拒绝显示“功能受限”并保留脱敏的原生错误。遇到 ORA-00942 先核实对象及容器可见性。采集失败、无行、截断或身份冲突时不计算完整容量，不用用户会话样本行数代替总量。可选采集失败不抹去其他已取得的证据。后续独立采集仍须通过连接及预检。
+
+由 DBA 在原授权范围[撤销](https://docs.oracle.com/en/database/oracle/oracle-database/19/sqlrf/REVOKE.html)本次新增且批准回退的权限，保留其他功能正在使用的既有权限。
+
+```sql
+REVOKE SELECT ON SYS.V_$RESOURCE_LIMIT FROM dba_monitor;
+REVOKE SELECT ON SYS.V_$SESSTAT FROM dba_monitor;
+REVOKE SELECT ON SYS.V_$STATNAME FROM dba_monitor;
+```
+
+### Oracle 其他采集权限
 
 Disk-growth requires these dictionary views:
 
@@ -631,6 +695,14 @@ REVOKE SUPER ON *.* FROM 'dba_monitor'@'<toolkit_client_host>';
 ```
 
 ## PostgreSQL
+
+### Disk-Growth 表堆精细检测
+
+`dba diagnose <database_id> disk-growth --pg-heap-precision` 适用于项目已支持的 PostgreSQL 14–18。仅使用当前库已安装的 `pgstattuple` 扩展。工具从目录确认扩展模式及现有 `pgstattuple_approx(regclass)` 的成员身份，检查监控账号在扩展模式的 `USAGE` 和函数的 `EXECUTE`。缺少扩展、函数或权限时保留目录估算，交由 DBA 按现有授权流程确认。
+
+一次最多检查目录排行前两项，每项主堆不超过 32 MiB。原生检测 SQL 的 Registry 上限为 2 秒，目录校验查询为 1 秒，均服从更短的现有配置。整个附加阶段为 9 秒。可见性映射覆盖较低时，近似函数仍可能在预算内读遍该小表。报告中的内部空闲和死亡元组不能用于确定可归还磁盘容量。
+
+[PostgreSQL 14 pgstattuple 文档](https://www.postgresql.org/docs/14/pgstattuple.html) · [PostgreSQL 18 pgstattuple 文档](https://www.postgresql.org/docs/18/pgstattuple.html)
 
 The optional PostgreSQL disk-growth sizes from `pg_catalog.pg_ls_waldir()` and `pg_catalog.pg_ls_tmpdir()` use the existing `pg_monitor` role. A denied call leaves the corresponding size unknown and does not request or grant additional privileges.
 

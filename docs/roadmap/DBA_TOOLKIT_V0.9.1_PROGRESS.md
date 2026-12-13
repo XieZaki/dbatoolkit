@@ -5,18 +5,18 @@
 ## Current position
 
 ```text
-CURRENT_PHASE: Post-release disk and log diagnosis
-CURRENT_TASK: V091-DISK-RECLAIM-P1-001
+CURRENT_PHASE: V0.9.1 统一候选正式发布准备
+CURRENT_TASK: V091-SLOW-WORKBENCH-PRODUCTION-FEEDBACK-001
 CURRENT_TASK_STATUS_SOURCE: docs/roadmap/DBA_TOOLKIT_V0.9.1_BACKLOG.md
 LAST_VERIFIED_BUG: RC6-P0-06-FIX2 / P2-1 and P2-2 — scoped acceptance recorded in §179.
 CURRENT_VERSION: 0.9.1
-BASE_HEAD_FOR_CURRENT_CHECKPOINT: da9ed000ea3465847bb19c84b618cfa482d94f1c (V0.9.1 frozen product `dg-reclaim-final-66fb38198527`)
-CURRENT_TASK_DELIVERY: Acceptance §§206–208 record the offline gate, package acceptance and formal GitHub release of dg-reclaim-final-66fb38198527.
+BASE_HEAD_FOR_CURRENT_CHECKPOINT: 5becb20147c13893028cee5839a4676caead266c，上次正式发布记录 main
+CURRENT_TASK_DELIVERY: slow-wb-int-b3079ec24faf，Acceptance §§224–225。
 LAST_COMPLETED_TASK: V091-P5-WORKBENCH-001 — scoped closure approved in §157.
-CURRENT_SUBTASK_DELIVERY: The P1 section follows Disk-Growth overview and emits native evidence for all four engines.
-NEXT_READY_TASK: Track production feedback and separately scoped acceptance evidence.
-WAITING_FOR_USER_REVIEW: None for the published candidate.
-WAITING_FOR_USER_ACTION: Independent physically disconnected Windows acceptance and documented live coverage follow-up remain separate.
+CURRENT_SUBTASK_DELIVERY: 独立审核和隔离升级、手工回滚已通过。七项资产按原字节准备。
+NEXT_READY_TASK: 等待网页版最终发布前审核。
+WAITING_FOR_USER_REVIEW: 仅批准本地提交。推送、Tag、Release 和上传另行审批。
+WAITING_FOR_USER_ACTION: 保留真实数据库、Oracle 生产证据、PostgreSQL 正例和独立物理断网缺口。
 FOLLOWING_ORDER: Keep Backlog as the status authority. SQL-TIMEOUT-CANCEL-VERIFY-009 remains E2E_PENDING and does not block Phase 5. Oracle Net recovery remains optional research. OFFLINE-RUNTIME-001 and PORTABLE-UPDATE-001 retain their separate acceptance gaps.
 ```
 

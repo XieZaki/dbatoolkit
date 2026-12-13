@@ -8,11 +8,13 @@ The user explicitly approved the product version change and release of `0.9.1` o
 
 ## V0.9.1 正式发布后开发顺序
 
-V0.9.1 已正式发布，稳定基线为 `rc6-ab1cf3017128`。生产使用开始收集反馈，历史验收状态沿用原证据。后续优先完善磁盘、空间与日志增长诊断，先完成 MySQL 当前状态。历史快照及跨时间窗口分析另行安排。版本号保持 0.9.1。
+V0.9.1 正式发布基线为 `dg-reclaim-final-66fb38198527`，前一发布 `rc6-ab1cf3017128` 和历史验收证据保留。四库磁盘增长与空间回收、Slow Workbench 生产反馈已合并至 slow-wb-int-b3079ec24faf。2026-12-13 进入正式发布前审核，验收范围见 §225。历史快照及跨时间窗口分析另行安排。版本号保持 0.9.1。
 
 执行计划后续仅展示当前 TOP 5 SQL 的原生计划查询语句，支持实际运行统计时优先提供对应查询语句，交由 DBA 在原生客户端判断与执行。保持现有功能边界，无新增分析器、计划树、自动获取或解析计划。
 
 MySQL、PostgreSQL、Oracle、SQL Server 按已授权范围依次推进。四库完成后统一处理公共展示、CLI 状态过滤、错误提示和报告一致性，再集中执行完整回归及经批准的实机验收。现有四库能力见 [disk-growth 基线审核](../audits/disk-growth-baseline-20261206.md)。
+
+P2 依次推进 SQL Server 日志尾部 VLF、Oracle 数据文件尾部段定位和 PostgreSQL 表堆精细检测，各阶段独立复审。PostgreSQL 依赖已有扩展和权限，默认诊断保留目录估算，索引精细分析不在本阶段。执行计划范围不变。
 
 ## 2. Product goal
 

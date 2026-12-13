@@ -1,4 +1,6 @@
 # DBA Toolkit 项目规划书
+
+2026-12-13 发布准备。§214 的阻断已在 §§215–216 完成复验。Slow Workbench 与三项空间回收分析整合后，§§220–221 的失败保留原记录，§§222–225 记录离线门禁、制品和复审结论。0.9.1 保持版本号，冻结 slow-wb-int-b3079ec24faf，下一步仅做正式发布前审核。
 ## Product & Engineering Master Plan
 
 | 项目 | 内容 |
@@ -23,7 +25,9 @@
 
 2026-12-09 四库空间回收 P1 独立源码及报告复审通过，冻结 `dg-reclaim-final-66fb38198527`。四库 Disk-Growth 功能、HTML 布局、CLI 和 JSON 契约进入发布门禁。实机覆盖限制独立登记于 Acceptance。该候选通过本地 Windows x64 制品验收并以 [`dbatoolkit-0.9.1-dg-reclaim-final-66fb38198527`](https://github.com/XieZaki/dbatoolkit/releases/tag/dbatoolkit-0.9.1-dg-reclaim-final-66fb38198527) 正式发布。
 
-日志尾部 VLF、Oracle 尾部段定位、PostgreSQL 精细膨胀检测列为后续 P2，另行审批。
+P2 第一阶段 SQL Server 日志尾部估算与第二阶段 Oracle 尾部段定位均通过独立复审，分别冻结 `sqlserver-vlf-p2-9d00fa52639c` 和 `oracle-tail-p2-641341d104d8`。第三阶段已获批，PostgreSQL 保留默认目录估算，显式开关启用基于已安装 `pgstattuple` 的表堆精细检测。索引分析和执行计划维持既有范围。
+
+2026-12-11 PostgreSQL 候选 `pg-heap-p2-c80d97ce601f` 通过独立审核并冻结。三阶段统一候选 `p2-final-345ea10c7a3a` 进入发布验收。完整离线门禁的 8 项 Oracle 测试失败阻断构建。核查和覆盖限制见 Acceptance §214。
 
 V0.9.1 当前正式下载基线为 `dg-reclaim-final-66fb38198527`。前一正式发布基线 `rc6-ab1cf3017128` 保留，历史验收状态沿用原证据。后续优先完善磁盘、空间与日志增长诊断，先完成 MySQL 当前状态。历史快照及跨时间窗口分析另行安排。版本号保持 0.9.1。
 
