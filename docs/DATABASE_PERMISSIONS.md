@@ -651,6 +651,45 @@ MySQL disk-growth reuses `REPLICATION CLIENT` for `SHOW BINARY LOGS` and the ver
 
 For MySQL 5.7 and 8.x, these privilege names are shared. The Registry routes the replica status statement by version (legacy `SHOW SLAVE STATUS` versus `SHOW REPLICA STATUS` from MySQL 8.0.22). Do not grant `SUPER`, `SYSTEM_USER`, `FILE`, `RELOAD`, `BINLOG_ADMIN`, or `ALL PRIVILEGES` for monitoring.
 
+### MySQL 8.4 SELECT 超时验收观察账号
+
+仅适用于 `scripts/acceptance/verify_mysql_timeout.py` 的独立只读观察连接。先核对 `SHOW GRANTS FOR CURRENT_USER()`。已有可见性时无需重复授权。由 DBA 按变更审批替换示例账号与来源主机，只补缺少的表级 SELECT。`threads` 可见跨账号线程，须限定授权对象。
+
+```sql
+GRANT SELECT ON performance_schema.threads TO '<monitor_user>'@'<toolkit_client_host>';
+GRANT SELECT ON performance_schema.events_statements_current TO '<monitor_user>'@'<toolkit_client_host>';
+GRANT SELECT ON performance_schema.events_statements_history TO '<monitor_user>'@'<toolkit_client_host>';
+GRANT SELECT ON performance_schema.setup_consumers TO '<monitor_user>'@'<toolkit_client_host>';
+GRANT SELECT ON performance_schema.setup_instruments TO '<monitor_user>'@'<toolkit_client_host>';
+```
+
+由观察账号验证可读性和原生采集条件。
+
+```sql
+SELECT 1 FROM performance_schema.threads LIMIT 0;
+SELECT 1 FROM performance_schema.events_statements_current LIMIT 0;
+SELECT 1 FROM performance_schema.events_statements_history LIMIT 0;
+SELECT 1 FROM performance_schema.setup_consumers LIMIT 0;
+SELECT 1 FROM performance_schema.setup_instruments LIMIT 0;
+SELECT NAME, ENABLED FROM performance_schema.setup_consumers
+WHERE NAME IN ('global_instrumentation', 'thread_instrumentation',
+               'events_statements_current', 'events_statements_history');
+SELECT NAME, ENABLED, TIMED FROM performance_schema.setup_instruments
+WHERE NAME = 'statement/sql/select';
+```
+
+目标线程需启用 INSTRUMENTED 和 HISTORY。核对消费者、SELECT 仪器及已完成探针的线程历史。目标事件须先观察到活动，再以同一 THREAD_ID 和 EVENT_ID 确认结束。事件消失或客户端超时无法证明服务端已停止。全局 events_statements_history_long 仅在可用时补证。条件不足时保留受限状态，不自动修改配置或授权。
+
+验收结束后仅撤销本次新增的授权，既有授权保留。
+
+```sql
+REVOKE SELECT ON performance_schema.threads FROM '<monitor_user>'@'<toolkit_client_host>';
+REVOKE SELECT ON performance_schema.events_statements_current FROM '<monitor_user>'@'<toolkit_client_host>';
+REVOKE SELECT ON performance_schema.events_statements_history FROM '<monitor_user>'@'<toolkit_client_host>';
+REVOKE SELECT ON performance_schema.setup_consumers FROM '<monitor_user>'@'<toolkit_client_host>';
+REVOKE SELECT ON performance_schema.setup_instruments FROM '<monitor_user>'@'<toolkit_client_host>';
+```
+
 ### MySQL diagnostic SQL timeout and `KILL QUERY` self-cancel (C-13)
 
 MYSQL-005 implements the SELECT limit. Automated SHOW cancellation is withheld because MySQL provides no atomic check of both the connection ID and the identity of the thread being cancelled. Real database verification remains `NOT_EXECUTED` under `SQL-TIMEOUT-CANCEL-VERIFY-009`.

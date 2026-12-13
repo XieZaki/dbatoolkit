@@ -6265,3 +6265,18 @@ Stage 2 保持 **PARTIAL**，P0-06 保持 **CODE_COMPLETE**，P0-07 为 **NOT_ST
 - 用户确认网页版独立技术审核通过。冻结 slow-wb-int-b3079ec24faf，清单 b3079ec24fafc139db3ca38e6eca83b6b56536178da271c326529c1ef8bf303c。正式发布仓库以 5becb20147c13893028cee5839a4676caead266c 为归并起点，治理收尾前 701 项逐字节匹配。之后仅同步 PROJECT_MEMORY、PROJECT_PLAN、TODO、Roadmap、Backlog、Progress 和本台账。另补历史四库审核链接目标与本批独立发行说明。原冻结清单不变。
 - ISOLATED_OFFLINE_TEST。沿用 §222 的 2970 通过、2 跳过、36 取消选择及 Portable Update 31/31。§223 程序审核通过，§224 仅快速入门变动，发行文档和新 Full、Update、同版本升级、手工回滚及用户数据与自选驱动保护均通过独立复审。不重跑、不重建。本轮复核 §224 外层 manifest.json，摘要 c2af583e99acf4ba17b75c86ce145621ac652661be7e6b16a1898d363da5eeec，107 项原件与副本大小、SHA-256 一致。
 - 真实数据库和独立 Windows 物理断网 NOT_EXECUTED。Oracle 生产同次 JSON 缺失，12c 内网及尾部段正例、PostgreSQL 部分膨胀估算与原生检测正例仍缺实机证据。历史 Portable Update WinError 5 根因 UNKNOWN。保留 §220、§221 及此前实机限制。未批准远端写入或正式发布。
+
+## 226. V091-SLOW-WORKBENCH-PRODUCTION-FEEDBACK-001 — 正式发布与 Git 收尾 — 2026-12-13
+
+- 用户批准发布与后续归并。[GitHub Release](https://github.com/XieZaki/dbatoolkit/releases/tag/dbatoolkit-0.9.1-slow-wb-int-b3079ec24faf)，标签 `dbatoolkit-0.9.1-slow-wb-int-b3079ec24faf`，源码 `d884a50a0fe24a4ddb5b59ab2a6af1892b97d058`，Build ID `slow-wb-int-b3079ec24faf`。main 从 `5becb20147c13893028cee5839a4676caead266c` 快进。发布后 2026-12-13T22:30:28.600778+08:00 核验 Latest、正式 Tag、四个历史发行及全部原标签。七项原始发行资产按名称、大小和 SHA-256 验证，重新下载后与已审文件一致，Full 和 Update 清单均为 0.9.1。
+- DBAToolkit-0.9.1-Release-Notes-zh.md，5039 字节，SHA-256 `159e7ce153f1963087670867c6ca5c1ae973a7095e4ff6dcd63b87997586168b`。
+- DBAToolkit-0.9.1-SHA256SUMS.txt，310 字节，SHA-256 `fd09226a57cdbb06b6c533c63512c7096f3cde42f5ff2fa5923afdeb45b36585`。
+- DBAToolkit-0.9.1-User-Guide.md，6165 字节，SHA-256 `ed3229381002c4ba0b3feafea464519baa8054743e2c0e5731995e503c9a4b4c`。
+- DBAToolkit-0.9.1-Windows-x64-Full.zip，89576730 字节，SHA-256 `c2e1db59eec037c4df67995c02efbecd20fd65c159071329ba15861d37764a37`。
+- DBAToolkit-0.9.1-Windows-x64-Full.zip.sha256，105 字节，SHA-256 `f86a7973e878fafe333e151732b2dfc20cfdd8da4e5fb7d1d5cb9be91c3c1fcc`。
+- DBAToolkit-0.9.1-Windows-x64-Update.zip，40400050 字节，SHA-256 `1dc62861decec37df172bbc21ee5b05067ab55a7f07c247ed695ecc5c5d8134f`。
+- DBAToolkit-0.9.1-Windows-x64-Update.zip.sha256，107 字节，SHA-256 `4187fd0aef5c0843c5f5b7bf47677fc1275ce465eb28ff5db218631b282e154b`。
+
+- ISOLATED_OFFLINE_TEST。外层 143 项按路径和内容核对。三份合成工具已单独提交至 `codex/offline-samples-b3079ec24faf`，提交 `db5b8c9f473e517b99bf832848269d46e2c3cb0e`，生成 14 个离线文件。旧 MySQL 验收说明的五表权限、验证和撤销口径按现行观察脚本补入权限文档，未授权、未连接数据库。未重跑历史专项。
+- 受控归档 `V0.9.1/SLOW-WORKBENCH/V091-SLOW-WORKBENCH-PRODUCTION-FEEDBACK-001/20261213-slow-wb-int-b3079ec24faf-publication-01/manifest.json`，清单 SHA-256 `e664b06a4eb021c46e89e4bf11c2ef34eb6b9c265b79618dd59a5a254569f175`，68 项逐文件核验。`files/reports/pub-b307-20261213/` 保存远端与工作区核对证据。临时目录中 14 个历史验收目录拒绝访问，未更改权限。保留 §220–225 和同卷备份限制。
+- 本批真实数据库与独立 Windows 物理断网 NOT_EXECUTED。Oracle 生产同次 JSON 缺失，12c 和尾部段、PostgreSQL 部分膨胀估算及精细检测正例仍待补证。历史 Portable Update WinError 5 根因 UNKNOWN。

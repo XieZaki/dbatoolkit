@@ -5,17 +5,17 @@
 ## Current position
 
 ```text
-CURRENT_PHASE: V0.9.1 统一候选正式发布准备
+CURRENT_PHASE: V0.9.1 正式发布后交接
 CURRENT_TASK: V091-SLOW-WORKBENCH-PRODUCTION-FEEDBACK-001
 CURRENT_TASK_STATUS_SOURCE: docs/roadmap/DBA_TOOLKIT_V0.9.1_BACKLOG.md
 LAST_VERIFIED_BUG: RC6-P0-06-FIX2 / P2-1 and P2-2 — scoped acceptance recorded in §179.
 CURRENT_VERSION: 0.9.1
-BASE_HEAD_FOR_CURRENT_CHECKPOINT: 5becb20147c13893028cee5839a4676caead266c，上次正式发布记录 main
-CURRENT_TASK_DELIVERY: slow-wb-int-b3079ec24faf，Acceptance §§224–225。
+BASE_HEAD_FOR_CURRENT_CHECKPOINT: d884a50a0fe24a4ddb5b59ab2a6af1892b97d058（正式 Tag 源码）
+CURRENT_TASK_DELIVERY: dbatoolkit-0.9.1-slow-wb-int-b3079ec24faf，Acceptance §226。
 LAST_COMPLETED_TASK: V091-P5-WORKBENCH-001 — scoped closure approved in §157.
-CURRENT_SUBTASK_DELIVERY: 独立审核和隔离升级、手工回滚已通过。七项资产按原字节准备。
-NEXT_READY_TASK: 等待网页版最终发布前审核。
-WAITING_FOR_USER_REVIEW: 仅批准本地提交。推送、Tag、Release 和上传另行审批。
+CURRENT_SUBTASK_DELIVERY: 七项资产下载验证完成，历史 Tag 和 Release 保留。
+NEXT_READY_TASK: 等待网页版发布后独立验收。
+WAITING_FOR_USER_REVIEW: 不启动新开发或额外实机验收。
 WAITING_FOR_USER_ACTION: 保留真实数据库、Oracle 生产证据、PostgreSQL 正例和独立物理断网缺口。
 FOLLOWING_ORDER: Keep Backlog as the status authority. SQL-TIMEOUT-CANCEL-VERIFY-009 remains E2E_PENDING and does not block Phase 5. Oracle Net recovery remains optional research. OFFLINE-RUNTIME-001 and PORTABLE-UPDATE-001 retain their separate acceptance gaps.
 ```
@@ -707,6 +707,6 @@ Oracle 文件覆盖与部分汇总、SQL Server 空闲合计及四库展示收�
 
 从封存输入构建 Full／Update，中文手册及版本变更说明已补齐。两条历史版本升级回滚、合成凭据解密及用户文件与 ACL 保全全部通过。制品与证据见 Acceptance §207，等待正式发布审批。
 
-## 四库 Disk-Growth 正式发布交接
+## 上一批四库 Disk-Growth 发布交接
 
 V0.9.1 已发布为 [`dbatoolkit-0.9.1-dg-reclaim-final-66fb38198527`](https://github.com/XieZaki/dbatoolkit/releases/tag/dbatoolkit-0.9.1-dg-reclaim-final-66fb38198527)。冻结源码提交 `da9ed000ea3465847bb19c84b618cfa482d94f1c`；本记录仅补充发布文档，不变更产品。远端七项资产大小和 SHA-256 核对通过。未执行的覆盖验证见 Acceptance §208。

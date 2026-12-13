@@ -1,6 +1,6 @@
 # dba-toolkit 0.9.1
 
-**V0.9.1 正式下载**　[Windows x64 Full、Update、校验文件及中文手册](https://github.com/XieZaki/dbatoolkit/releases/tag/dbatoolkit-0.9.1-dg-reclaim-final-66fb38198527)。Build ID `dg-reclaim-final-66fb38198527`。全新部署选 Full，从 0.9.0 或前一正式 0.9.1 升级选 Update。见 [版本变更与已知限制](docs/releases/DBAToolkit-0.9.1-Release-Notes-zh.md)。
+**V0.9.1 正式下载**　[Windows x64 Full、Update、校验文件及中文手册](https://github.com/XieZaki/dbatoolkit/releases/tag/dbatoolkit-0.9.1-slow-wb-int-b3079ec24faf)。Build ID `slow-wb-int-b3079ec24faf`。全新部署选 Full，从 0.9.0 或前一正式 0.9.1 升级选 Update。见 [版本变更与已知限制](docs/releases/slow-wb-int-b3079ec24faf/DBAToolkit-0.9.1-Release-Notes-zh.md)。
 
 企业内部运维机器上的跨数据库只读诊断基础框架。**工具负责查清楚，DBA 负责做决定。**
 

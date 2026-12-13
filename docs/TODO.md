@@ -12,7 +12,7 @@
 
 # 1. 当前优先事项
 
-- 待正式发布。核对 slow-wb-int-b3079ec24faf 的本地提交、七项资产和 §225，等待远端发布审批。不得重新构建或改写已审包。
+- [0.9.1 正式发行](https://github.com/XieZaki/dbatoolkit/releases/tag/dbatoolkit-0.9.1-slow-wb-int-b3079ec24faf) 已完成远端下载核验。保留真实数据库和独立物理断网验收缺口，等待发布后独立验收。构建可重现性优化仅登记。
 - 执行计划后续仅展示当前 TOP 5 SQL 的原生计划查询语句，支持实际运行统计时优先提供对应查询语句，交由 DBA 在原生客户端判断与执行。保持现有功能边界，无新增分析器、计划树、自动获取或解析计划。
 - 历史磁盘诊断基线见 `V091-DISK-GROWTH-MYSQL-001` 与 [四库 disk-growth 审核](audits/disk-growth-baseline-20261206.md)。
 

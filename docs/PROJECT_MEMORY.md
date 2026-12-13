@@ -2,11 +2,11 @@
 
 ## 2026-12-13 发布交接
 
-0.9.1 待正式发布。独立技术审核已通过，唯一冻结候选 `slow-wb-int-b3079ec24faf`。上一正式版仍为 `dg-reclaim-final-66fb38198527`。本地提交与远端发布分开审批，直接使用 §224 的现有制品。工作入口见 [Progress](roadmap/DBA_TOOLKIT_V0.9.1_PROGRESS.md)，审核范围与缺口见 [Acceptance §225](roadmap/DBA_TOOLKIT_V0.9.1_ACCEPTANCE.md)。
+0.9.1 [正式发行](https://github.com/XieZaki/dbatoolkit/releases/tag/dbatoolkit-0.9.1-slow-wb-int-b3079ec24faf)，Build ID `slow-wb-int-b3079ec24faf`，源码 `d884a50a0fe24a4ddb5b59ab2a6af1892b97d058`。2026-12-13 核验 Latest、标签及七项远端下载，见 [验收台账 §226](roadmap/DBA_TOOLKIT_V0.9.1_ACCEPTANCE.md)。标签保留发布时源码，后续文档提交不改变已发布制品。
 
 继续按监控账号最小权限只读诊断，禁止自动 KILL 或空间处置。四库沿用统一 HTML 交互、Apple Design 信息层级、中文专业短标签与系统字体。主报告仅提供当前 TOP 5 SQL 的原生计划查询参考。保留全局 SQL 截断、默认同次 HTML 与 UTF-8 JSON、`--json` 终端输出和 `--json-report` 独立路径语义。便携更新保留自选驱动、配置、凭据、报告与用户数据。证据按 [归档指南](EVIDENCE_ARCHIVE.md) 长期留存。
 
-最新正式发布为 [`dbatoolkit-0.9.1-dg-reclaim-final-66fb38198527`](https://github.com/XieZaki/dbatoolkit/releases/tag/dbatoolkit-0.9.1-dg-reclaim-final-66fb38198527)，候选 `dg-reclaim-final-66fb38198527`，标签源码 `da9ed000ea3465847bb19c84b618cfa482d94f1c`。七项资产远端下载大小及 SHA-256 已核对，详见 Acceptance §208。
+上一正式发布为 [`dbatoolkit-0.9.1-dg-reclaim-final-66fb38198527`](https://github.com/XieZaki/dbatoolkit/releases/tag/dbatoolkit-0.9.1-dg-reclaim-final-66fb38198527)，候选 `dg-reclaim-final-66fb38198527`，标签源码 `da9ed000ea3465847bb19c84b618cfa482d94f1c`。七项资产远端下载大小及 SHA-256 已核对，详见 Acceptance §208。
 
 前一正式发布历史：`v0.9.1-delivery`，使用冻结候选 `rc6-ab1cf3017128`，标签源码 `a66b194ba6db2690af3f0f91f451f27491c05978`，发布记录 main 提交 `8ad94b7fd616edbd5b4e587ed3a249c7336165c4`。六项资产的远端 SHA-256 已核对。独立 Windows 断网验收和浏览器交互仍待执行，P0-07 未启动。正式证据见 Acceptance §187。[GitHub Release](https://github.com/XieZaki/dbatoolkit/releases/tag/v0.9.1-delivery)
 ## Project Memory & Session Handover

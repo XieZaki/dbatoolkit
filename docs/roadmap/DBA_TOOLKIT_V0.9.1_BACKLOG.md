@@ -93,7 +93,7 @@ All task details use these fields: goal; database/module scope; input evidence; 
 
 ### V091-SLOW-WORKBENCH-PRODUCTION-FEEDBACK-001 — Slow Workbench 生产反馈
 
-- 状态 `VERIFIED`，updated_at 2026-12-13。旧 ID V091-SLOW-PROD-FEEDBACK-001。§§217–225。生产反馈专项通过独立复审及离线制品验收。§223 文档退回后仅修订快速入门，§224 重建包审核通过。统一候选 slow-wb-int-b3079ec24faf 已冻结，项目待正式发布。真实数据库和独立物理断网未执行。
+- 状态 `VERIFIED`，updated_at 2026-12-13。旧 ID V091-SLOW-PROD-FEEDBACK-001。§§217–225。生产反馈专项通过独立复审及离线制品验收。§223 文档退回后仅修订快速入门，§224 重建包审核通过。本次发行 `RELEASED`，2026-12-13。slow-wb-int-b3079ec24faf 已正式发布，七项资产下载核验通过，见 §226。真实数据库和独立物理断网未执行。
 
 ### 后续工程事项 · 构建可重现性
 
