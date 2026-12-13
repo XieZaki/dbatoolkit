@@ -112,7 +112,7 @@ def fixture() -> tuple[DatabaseInstance, SqlScriptRegistry, MockCredentialProvid
                                 "example.invalid", 1521, "oracle-monitor", service_name="FREEPDB1")
     registry = SqlScriptRegistry(ROOT / "sql")
     names = (*OracleAdapter.REQUIRED, "version_detect", "top_sql_11g", "top_sql_modern",
-             "top_sql_container")
+             "top_sql_container", "session_capacity", "session_metrics")
     sql_names = {registry.get(name, DatabaseType.ORACLE).text: name for name in names}
     data: dict[str, list[dict[str, Any]]] = {
         "session_identity": [{"session_user": "MONITOR"}],
@@ -488,6 +488,43 @@ def test_oracle_staged_optional_failure_keeps_final_report_after_close() -> None
         _assert_oracle_query_error(sample)
         assert report.details["incomplete"] is False
         assert report.details["data_visibility"] == "PARTIAL"
+    finally:
+        adapter.disconnect()
+
+
+@pytest.mark.parametrize(("message", "category"), [
+    ("ORA-01031: insufficient privileges", "PERMISSION_DENIED"),
+    ("ORA-01013: user requested cancel of current operation", "CANCELLED_CONFIRMED"),
+    ("DPY-4024: call timeout of 10000 ms exceeded", "TIMEOUT"),
+])
+def test_oracle_session_capacity_failure_continues_with_independent_session_metrics(
+    message: str, category: str, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    adapter, driver = _connected_oracle_slow_adapter()
+    original = driver.connection
+    independent = FakeConnection(original.sql_names, dict(original.data))
+    independent.data["session_metrics"] = [{"inst_id": 1, "sid": 20, "serial_number": 101,
+                                           "logon_time": "2026-01-01 00:00:00", "session_cpu_ms": 0}]
+    reconnected = []
+
+    def connect(**kwargs: Any) -> FakeConnection:
+        assert original.closed
+        reconnected.append(True)
+        return independent
+
+    try:
+        results = collect_slow_phase(adapter, emergency_collectors_for_adapter(adapter))
+        original.fail["session_capacity"] = RuntimeError(message)
+        monkeypatch.setattr(driver, "connect", connect)
+        results = collect_slow_phase(adapter, ("session_capacity", "session_metrics"), results)
+        capacity, metrics = results[-2:]
+        assert reconnected == [True]
+        assert not capacity.success and capacity.database_error is not None
+        assert capacity.database_error["error_category"] == category
+        assert metrics.success and metrics.rows[0]["session_cpu_ms"] == 0
+        report = build_slow_phase_report(adapter, results, emergency=False)
+        assert report.details["session_capacity"]["total"] is None
+        assert report.details["emergency_evidence_complete"] is True
     finally:
         adapter.disconnect()
 
@@ -1052,7 +1089,8 @@ def test_cli_oracle(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     assert payload["incident_summary"]["impact"]["long_running"] == 1
     assert json.loads(report_path.with_suffix(".json").read_text(encoding="utf-8")) == payload
     page = report_path.read_text(encoding="utf-8")
-    assert 'id="sql-resource-001"' in page and 'id="page-sql"' in page and "运行时长估计" in page
+    assert 'id="page-sql"' in page and "会话累计 CPU" in page and "SQL ID" in page
+    assert 'id="sql-resource-001"' not in page
     assert "TOPSECRET" not in page
     _, _, _, driver = fixture()
     assert main([*prefix, "diagnose", instance.id, "top-sql", "--json"],

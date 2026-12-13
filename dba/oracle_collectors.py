@@ -44,6 +44,17 @@ class ActiveRequestsCollector(OracleCollector):
     script_name = "active_requests"
 
 
+class SessionCapacityCollector(OracleCollector):
+    script_name = "session_capacity"
+
+    def collect(self, instance: DatabaseInstance) -> CollectorResult:
+        return replace(super().collect(instance), collector_name=self.script_name)
+
+
+class SessionMetricsCollector(OracleCollector):
+    script_name = "session_metrics"
+
+
 class TransactionsCollector(OracleCollector):
     script_name = "transactions"
 

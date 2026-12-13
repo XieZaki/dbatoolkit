@@ -199,15 +199,20 @@ def test_scenario_e_html_and_json_report_the_same_counts_and_conclusion(scenario
     titles = [finding["title"] for finding in exported["report"]["findings"]]
     severities = {finding["title"]: finding["severity"] for finding in exported["report"]["findings"]}
     diagnosis = page.split('id="root-assessment"', 1)[1].split("</section>", 1)[0]
-    primary = re.search(r"<h3>(.*?)</h3>", diagnosis)
+    assert 'aria-label="诊断结论"' in diagnosis
+    primary = re.search(r"<h2>(.*?)</h2>", diagnosis)
     assert primary and unescape(primary[1]) == display_label(incident["primary_problem"])
-    headings = [primary[1], *re.findall(r"<li>.*?<strong>(.*?)</strong>.*?</li>", diagnosis, re.S)]
-    assert ("HIGH_CONCURRENCY" in titles) is ("高并发" in headings)
-    assert ("BLOCKING" in titles) is ("锁与阻塞" in headings)
+    blocking = scenario is _scenario_b_blocking_pile_up
+    assert incident["primary_problem"] == ("BLOCKING" if blocking else "HIGH_CONCURRENCY")
+    assert ("BLOCKING" in titles) is blocking
+    assert "HIGH_CONCURRENCY" in titles
+    aggregate = page.split('id="diagnosis-sql-concurrency"', 1)[1].split("</section>", 1)[0]
+    assert "<h2>高并发 SQL 聚合分析</h2>" in aggregate
+    assert f"本次活动请求样本 {concurrency['active_requests']} 条" in aggregate
     assert severities.get("BLOCKING", "CRITICAL") == "CRITICAL" and severities.get("HIGH_CONCURRENCY",
                                                                                      "WARNING") == "WARNING"
     pill = re.search(r'class="status-pill [^"]+">.*?</i>(.*?)</span>', page, re.S)
     assert pill and unescape(pill[1]) == " · ".join(display_label(incident[key]) for key in ("status", "severity"))
     hero = re.search(r'class="hero-description">(.*?)</p>', page)
-    assert hero and unescape(hero[1]).startswith(f"主要问题：{display_label(incident['primary_problem'])} · ")
+    assert hero and incident["data_completeness"] == "COMPLETE"
     assert f"采集完整性：{'完整' if incident['data_completeness'] == 'COMPLETE' else ''}" in unescape(hero[1])

@@ -68,6 +68,19 @@
       font-variant-numeric:tabular-nums; }
     .disk-metric small { display:block; }
     .disk-metric meter { display:block; width:100%; height:.6rem; margin:.35rem 0; accent-color:var(--link); }
+    .vlf-layout { margin:.75rem 0; }
+    .vlf-legend { display:flex; flex-wrap:wrap; gap:.35rem 1rem; }
+    .vlf-legend i { display:inline-block; width:.75rem; height:.7rem; margin-right:.35rem; vertical-align:middle; }
+    .vlf-file { margin-top:.5rem; overflow-wrap:anywhere; }
+    .vlf-bar { display:flex; height:.85rem; overflow:hidden; border:1px solid var(--line); }
+    .vlf-bar span { flex-basis:0; min-width:0; }
+    .vlf-active { background:#326cbc; }
+    .vlf-internal { background:#909aa8; }
+    .vlf-tail { background:#168371; }
+    .heap-live { background:#326cbc; }
+    .heap-dead { background:#ac5f22; }
+    .heap-free { background:#168371; }
+    .heap-other { background:#909aa8; }
     .disk-focus { border-inline-start:3px solid var(--amber); padding-inline-start:.65rem; margin-top:.8rem; }
     #copy-status:not(:empty) { position:fixed; z-index:2; inset:auto 1rem 1rem auto; max-width:calc(100% - 2rem);
       padding:.35rem .65rem; border-radius:.35rem; color:var(--surface); background:var(--nav); }

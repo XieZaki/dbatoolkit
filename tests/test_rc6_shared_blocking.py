@@ -147,5 +147,5 @@ def test_four_engine_reports_use_same_json_and_html_impact(engine):
     card = next(section for section in model.sections if section.section_id == "wb-root-blocker-001")
     assert dict(card.fields)["影响会话数"] == str(expected)
     html = HtmlReportRenderer().render(model)
-    assert f"影响会话数 {expected}" in html
-    assert card.title in html
+    assert f'data-impact-total="{expected}"' in html
+    assert f"总影响 {expected}" in html

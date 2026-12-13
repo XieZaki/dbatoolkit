@@ -64,19 +64,28 @@ def write_inventory(path: Path, family: str = "2022") -> FakeDriver:
     rows: dict[str, list[dict[str, Any]]] = {
         "disk_files": [
             {"database_name": "orders", "database_id": 5, "file_id": 1, "file_name": "orders_data", "file_type": "ROWS",
+             "file_guid": "data-guid",
              "physical_path": "D:/data/orders.mdf", "filegroup_name": "PRIMARY", "file_state": "ONLINE",
              "size_bytes": 4 * GIB, "used_pages": 3 * GIB // 8192, "used_bytes": 3 * GIB, "free_bytes": GIB,
              "growth": 128, "max_size": -1, "visible_file_count": 2},
             {"database_name": "orders", "database_id": 5, "file_id": 2, "file_name": "orders_log", "file_type": "LOG",
-             "physical_path": "D:/data/orders.ldf", "visible_file_count": 2,
+             "physical_path": "D:/data/orders.ldf", "visible_file_count": 2, "file_state": "ONLINE", "file_guid": "log-guid",
              "size_bytes": 2 * GIB, "growth": 10, "max_size": 0, "is_percent_growth": True}],
         "disk_log": [{"database_name": "orders", "recovery_model_desc": "FULL", "log_size_bytes": 2 * GIB,
-                      "log_used_bytes": 1932735283, "log_used_percent": 90.0,
+                      "log_used_bytes": 858993459, "log_used_percent": 40.0,
                       "log_reuse_wait_desc": "ACTIVE_TRANSACTION", "is_cdc_enabled": False}],
         "disk_log_context": [{"recovery_model_desc": "FULL", "log_reuse_wait_desc": "ACTIVE_TRANSACTION"}],
         "disk_log_legacy": [{"Database Name": "orders", "Log Size (MB)": 2048.0, "Log Space Used (%)": 90.0}],
         "disk_log_backup": [{"last_log_backup_time": "2026-12-07T18:35:10+08:00"}],
-        "disk_vlf": [{"active_vlf_count": 8, "total_vlf_count": 32, "active_log_size_mb": 1024}],
+        "disk_vlf": [{"database_id": 5, "file_id": 2, "file_guid": "log-guid", "file_name": "orders_log",
+                      "file_type": "LOG", "file_state": "ONLINE", "file_size_bytes": 2 * GIB,
+                      "visible_vlf_count": 2, **native}
+                     for native in (
+                         {"vlf_begin_offset": 8192, "vlf_size_mb": 1023.99,
+                          "vlf_active": True, "vlf_status": 2, "vlf_sequence_number": 83},
+                         {"vlf_begin_offset": GIB, "vlf_size_mb": 1024.0,
+                          "vlf_active": False, "vlf_status": 1, "vlf_sequence_number": 0},
+                     )],
         "disk_tempdb": [{"file_id": 1, "file_name": "tempdev", "file_type": "ROWS", "size_bytes": GIB,
                          "growth": 8192, "max_size": -1}],
         "disk_temp_usage": [{"file_id": 1, "total_pages": 131072, "free_pages": 65536, "user_object_pages": 12000,
@@ -138,6 +147,14 @@ def test_sqlserver_disk_cli_html_json_share_native_evidence(tmp_path: Path, caps
     expected = "AVAILABLE" if family == "2022" else "UNSUPPORTED"
     assert other["vlf_status"] == expected
     assert driver.connection.executed.count("disk_vlf") == (1 if family == "2022" else 0)
+    if family == "2022":
+        tail = other["vlf_tail"]["files"][0]
+        assert tail["estimated_tail_bytes"] == GIB and tail["last_active_offset_bytes"] == 8192
+        assert tail["active_vlf_count"] == tail["tail_inactive_count"] == 1
+        assert tail["initialized_unused_vlf_count"] == 1
+        assert other["vlf_tail"]["rows"][0]["vlf_sequence_number"] == 83
+        assert "最大尾部估算" in cli and "潜在回收估算" in page and "50.00%" in page
+        assert 'class="vlf-bar"' in page and "其中初始化未用" in page
     assert details["log"]["source"] == ("disk_log_legacy" if family in {"2012", "2008r2"} else "disk_log")
     assert driver.connection.executed.count(details["log"]["source"]) == 1
     assert other["temp_sessions"][0]["active_internal_bytes"] == -131072
@@ -153,9 +170,28 @@ def test_sqlserver_disk_cli_html_json_share_native_evidence(tmp_path: Path, caps
     assert ("ORDERS_AG" in page) is (family != "2008r2")
 
 
+def test_sqlserver_vlf_capacity_conflict_keeps_both_snapshots(tmp_path: Path, capsys: Any) -> None:
+    inventory, html = tmp_path / "inventory.yaml", tmp_path / "sqlserver-conflict.html"
+    driver = write_inventory(inventory)
+    driver.connection.results["disk_log"][0].update(log_used_bytes=1932735283, log_used_percent=90.0)
+    assert run_example(inventory, html, driver) == 0
+    cli, page = capsys.readouterr().out, html.read_text(encoding="utf-8")
+    (tmp_path / "sqlserver-conflict-cli.txt").write_text(cli, encoding="utf-8")
+    details = json.loads(html.with_suffix(".json").read_bytes())["report"]["details"]
+    tail = details["other"]["vlf_tail"]
+    assert tail["status"] == "PARTIAL" and tail["reason"] == "LOG_CAPACITY_CONFLICT"
+    assert tail["capacity_conflict"] == {"observed_tail_bytes": GIB, "log_remaining_bytes": 214748365}
+    assert tail["files"][0]["estimated_tail_bytes"] == GIB and details["log"]["log_used_bytes"] == 1932735283
+    assert tail["rows"] == driver.connection.results["disk_vlf"]
+    assert driver.connection.executed.count("disk_vlf") == driver.connection.executed.count("disk_log") == 1
+    assert "容量证据冲突" in cli and "容量证据冲突" in page and "最大尾部估算" not in cli
+
+
 @pytest.mark.parametrize(("collector", "code", "label", "exit_code"), [
     ("disk_temp_sessions", "42000", "权限不足", 0),
     ("disk_vlf", "HYT00", "超时", 0),
+    ("disk_vlf", "42000", "权限不足", 0),
+    ("disk_vlf", "HY000", "采集失败", 0),
     ("disk_log", "42000", "权限不足", 1),
 ])
 def test_sqlserver_disk_failures_preserve_other_evidence(
@@ -163,8 +199,11 @@ def test_sqlserver_disk_failures_preserve_other_evidence(
 ) -> None:
     inventory, html = tmp_path / "inventory.yaml", tmp_path / "sqlserver.html"
     driver = write_inventory(inventory)
-    error = ("[Microsoft][SQL Server] The server principal is not able to access the database. (916)"
-             if code == "42000" else "[Microsoft][ODBC Driver 18 for SQL Server]Query timeout expired")
+    error = {
+        "42000": "[Microsoft][SQL Server] The server principal is not able to access the database. (916)",
+        "HYT00": "[Microsoft][ODBC Driver 18 for SQL Server]Query timeout expired",
+        "HY000": "[Microsoft][SQL Server] Synthetic DMV execution error (50000)",
+    }[code]
     driver.connection.failures[collector] = RuntimeError(code, error)
     assert run_example(inventory, html, driver) == exit_code
     cli, page = capsys.readouterr().out, html.read_text(encoding="utf-8")

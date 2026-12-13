@@ -1,4 +1,7 @@
 SELECT s.session_id, s.login_name, s.original_login_name, s.nt_user_name,
+    (SELECT CASE WHEN CONVERT(int, value_in_use) = 0 THEN @@MAX_CONNECTIONS
+                 ELSE CONVERT(int, value_in_use) END
+     FROM sys.configurations WHERE name = 'user connections') AS session_limit,
     s.host_name, s.program_name, s.host_process_id,
     s.client_interface_name,
     c.client_net_address, DB_NAME(s.database_id) AS database_name,

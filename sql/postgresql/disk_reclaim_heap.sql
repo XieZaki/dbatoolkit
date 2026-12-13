@@ -1,5 +1,8 @@
 WITH heaps AS (
     SELECT c.oid, n.nspname AS schema_name, c.relname AS table_name, c.relpages,
+           n.oid AS schema_oid, c.relfilenode AS filenode,
+           COALESCE(NULLIF(c.reltablespace, 0), d.dattablespace) AS tablespace_oid,
+           d.oid AS database_oid, d.datname AS database_name,
            c.reltuples, c.reltoastrelid, c.relispartition AS is_partition,
            current_setting('block_size')::integer AS block_bytes,
            COALESCE((SELECT option_value::integer FROM pg_catalog.pg_options_to_table(c.reloptions)
@@ -7,6 +10,7 @@ WITH heaps AS (
            GREATEST(s.last_analyze, s.last_autoanalyze) AS analyzed_at,
            s.n_mod_since_analyze, s.n_live_tup
     FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+    JOIN pg_catalog.pg_database d ON d.datname = pg_catalog.current_database()
     LEFT JOIN pg_catalog.pg_stat_all_tables s ON s.relid = c.oid
     WHERE c.relkind = 'r' AND c.relpersistence <> 't' AND c.relam =
           (SELECT oid FROM pg_catalog.pg_am WHERE amname = 'heap')

@@ -1,4 +1,5 @@
 SELECT 'PROCESSLIST' AS client_host_source, p.ID AS processlist_id, t.THREAD_ID AS thread_id,
+    @@GLOBAL.max_connections AS session_limit,
     p.USER AS processlist_user, p.USER AS user_name,
     p.HOST AS processlist_host, p.HOST AS host_raw,
     p.DB AS processlist_db, p.DB AS database_name,

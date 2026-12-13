@@ -111,21 +111,25 @@ SLOW_SQL_PROFILES: dict[str, dict[str, str]] = {
     },
     "oracle11gr2_slow": {
         "active_sessions": "active_sessions", "active_requests": "active_requests",
+        "session_capacity": "session_capacity_11g", "session_metrics": "session_metrics",
         "transactions": "transactions", "blocking": "blocking_basic",
         "previous_sql": "previous_sql",
     },
     "oracle12c_121_slow": {
         "active_sessions": "active_sessions", "active_requests": "active_requests",
+        "session_capacity": "session_capacity", "session_metrics": "session_metrics",
         "transactions": "transactions", "blocking": "blocking_basic",
         "previous_sql": "previous_sql", "blocking_locks": "blocking",
     },
     "oracle12c_122_slow": {
         "active_sessions": "active_sessions", "active_requests": "active_requests",
+        "session_capacity": "session_capacity", "session_metrics": "session_metrics",
         "transactions": "transactions", "blocking": "blocking_basic",
         "previous_sql": "previous_sql", "blocking_locks": "blocking",
     },
     "oracle_modern_slow": {
         "active_sessions": "active_sessions", "active_requests": "active_requests",
+        "session_capacity": "session_capacity", "session_metrics": "session_metrics",
         "transactions": "transactions", "blocking": "blocking_basic",
         "previous_sql": "previous_sql", "blocking_locks": "blocking",
     },
@@ -139,10 +143,13 @@ SLOW_OPTIONAL_COLLECTORS: dict[str, tuple[str, ...]] = {
     "mysql80_slow": ("transactions", "blocking", "recent_statements"),
     "mysql84_slow": ("transactions", "blocking", "recent_statements"),
     "pg13_18_slow": ("long_running", "transactions", "blocking"),
-    "oracle11gr2_slow": ("transactions", "blocking", "previous_sql"),
-    "oracle12c_121_slow": ("transactions", "blocking", "previous_sql", "blocking_locks"),
-    "oracle12c_122_slow": ("transactions", "blocking", "previous_sql", "blocking_locks"),
-    "oracle_modern_slow": ("transactions", "blocking", "previous_sql", "blocking_locks"),
+    "oracle11gr2_slow": ("transactions", "blocking", "previous_sql", "session_capacity", "session_metrics"),
+    "oracle12c_121_slow": ("transactions", "blocking", "previous_sql", "blocking_locks",
+                          "session_capacity", "session_metrics"),
+    "oracle12c_122_slow": ("transactions", "blocking", "previous_sql", "blocking_locks",
+                          "session_capacity", "session_metrics"),
+    "oracle_modern_slow": ("transactions", "blocking", "previous_sql", "blocking_locks",
+                           "session_capacity", "session_metrics"),
 }
 
 SLOW_REQUIRED_COLLECTORS: dict[str, tuple[str, ...]] = {
@@ -301,6 +308,21 @@ def collection_completeness(
     if optional_limited:
         return False, "PARTIAL"
     return False, "FULL"
+
+
+def sampled_session_capacity(results: tuple[CollectorResult, ...], count: int,
+                             scope: str, limit_source: str) -> dict[str, Any]:
+    """Pair bounded session observations with a separately scoped server limit."""
+    sample = next((result for result in results if result.collector_name == "active_sessions"), None)
+    limits = {row["session_limit"] for row in sample.rows
+              if type(row.get("session_limit")) is int and row["session_limit"] > 0} if sample and sample.success else set()
+    return {
+        "total": count if sample and sample.success else None,
+        "total_partial": bool(sample and sample.truncated),
+        "scope": scope,
+        "maximum": next(iter(limits)) if len(limits) == 1 else None,
+        "source": limit_source,
+    }
 
 
 def script_for_slow(adapter: Any, collector_name: str, fallback: str) -> str:

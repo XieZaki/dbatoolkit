@@ -7,6 +7,7 @@ from typing import Any
 from dba.blocking import sqlserver_connection_key, sqlserver_request_identity
 from dba.collectors import CollectorResult
 from dba.core import Finding, Severity
+from dba.sqlserver_vlf_tail import check_log_capacity, sqlserver_vlf_evidence
 
 PAGE_BYTES = 8192
 
@@ -189,13 +190,18 @@ def sqlserver_disk_evidence(
                  ("replica_server_name", "role_desc", "synchronization_health_desc", "suspend_reason_desc")},
                  "核对副本同步状态、暂停原因及日志队列。")
     ag_source = results.get("disk_ag")
-    vlf = next(iter(rows("disk_vlf")), {})
-    vlf_source = results.get("disk_vlf")
-    vlf_status = ("UNSUPPORTED" if not sqlserver_vlf_supported(version) else "UNAVAILABLE" if not vlf else
-                  "PARTIAL" if vlf_source and vlf_source.truncated or
-                  vlf.get("total_vlf_count") is None or vlf.get("active_vlf_count") is None else "AVAILABLE")
+    vlf_tail = sqlserver_vlf_evidence([row for row in space if row["source"] == "disk_files"],
+                                     results.get("disk_files"), results.get("disk_vlf"),
+                                     supported=sqlserver_vlf_supported(version))
+    check_log_capacity(vlf_tail, log)
+    vlf_files = vlf_tail["files"]
+    vlf = {
+        "total_vlf_count": sum(file["vlf_count"] for file in vlf_files),
+        "active_vlf_count": sum(file["active_vlf_count"] for file in vlf_files),
+        "active_log_size_mb": sum(file["active_vlf_bytes"] for file in vlf_files) / 1024**2,
+    } if vlf_files and all(file["vlf_count"] is not None for file in vlf_files) else {}
     other = {"temp_file_usage": temp, "temp_sessions": rows("disk_temp_sessions"), "vlf": vlf,
-             "vlf_status": vlf_status, "availability_groups": ag,
+             "vlf_status": vlf_tail["status"], "vlf_tail": vlf_tail, "availability_groups": ag,
              "ag_status": ("UNSUPPORTED" if not ag_supported else "PARTIAL" if ag_source and ag_source.truncated else
                            "AVAILABLE" if ag else "EMPTY" if ag_source and ag_source.success else "UNAVAILABLE"),
              "log_backup_status": ("AVAILABLE" if log.get("last_log_backup_time") is not None else

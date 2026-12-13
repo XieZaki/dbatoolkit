@@ -608,7 +608,7 @@ def test_sqlserver_session_identity_is_consistent_in_json_and_html() -> None:
     html = render_bounded(
         build_report_model(report, summary), HtmlReportRenderer().render,
     )
-    html_identity = _section_text(html, "session-sources")
+    html_identity = html.split('<article data-session-detail="0">', 1)[1].split("</article>", 1)[0]
     for value in identity_values.values():
         assert value in html_identity
 

@@ -4,17 +4,30 @@ from dataclasses import replace
 from typing import Any
 
 from dba.core import DatabaseType
+from dba.reporting.disk_quality import disk_sample_status
 from dba.reporting.disk_sections import DISK_FILE_STATES, DISK_FILE_TYPES, DISK_STATES
 from dba.reporting.formatting import format_bytes, format_percent
-from dba.reporting.model import ReportMetric, ReportSection, ReportTable
+from dba.reporting.model import ReportDistribution, ReportMetric, ReportSection, ReportTable
 
 _REASONS = {
     "ESTIMATED": "保守估算", "IDENTITY_UNVERIFIED": "身份未核验", "FILE_UNAVAILABLE": "文件非联机或不可见",
     "FILE_GEOMETRY_UNKNOWN": "块或文件范围未核验", "FREE_SPACE_UNVERIFIED": "内部空闲证据未核验",
     "TAIL_UNVERIFIED": "尾部未核验", "HWM_UNVERIFIED": "高水位未核验", "MINIMUM_UNVERIFIED": "最小文件限制未核验",
+    "HWM_CHANGED_OR_CONFLICT": "两次采样高水位不一致",
     "PARTIAL": "部分证据可用", "INTERNAL_ONLY": "仅核验文件内空闲", "DATABASE_LOG_ONLY": "仅有数据库级日志使用量",
     "UNVERIFIED": "未核验", "NO_HEAP_ESTIMATE": "缺少有效目录页数或行数", "NO_ANALYZE": "缺少分析统计",
     "STALE_STATS": "统计变动较大", "WIDTH_UNAVAILABLE": "列宽统计不可见", "WIDE_TOAST_UNCERTAIN": "宽列存储布局不确定",
+}
+_HEAP_STATES = {
+    "AVAILABLE": "已核验", "PARTIAL": "部分证据可用", "CATALOG_UNAVAILABLE": "目录估算未采集或不完整",
+    "NO_CANDIDATES": "无有效目录排行候选", "EXTENSION_MISSING": "当前库未安装 pgstattuple",
+    "FUNCTION_MISSING": "扩展未提供 pgstattuple_approx(regclass)", "PERMISSION_DENIED": "权限不足",
+    "UNSUPPORTED": "版本不支持", "INSUFFICIENT_EVIDENCE": "证据不足", "FAILED": "采集失败",
+    "TIMEOUT": "采集超时", "IDENTITY_UNVERIFIED": "目录对象身份未核验",
+    "IDENTITY_CHANGED": "对象身份变化", "SIZE_CHANGED": "采样期间堆容量变化",
+    "SIZE_LIMIT": "超过单表容量上限", "EMPTY_HEAP": "表堆为空",
+    "SCAN_GUARD_UNVERIFIED": "检测前身份、容量或函数复核未通过",
+    "INCONSISTENT_METRICS": "空间指标不一致", "BUDGET_EXHAUSTED": "执行预算不足", "NOT_EXECUTED": "未执行",
 }
 
 
@@ -90,8 +103,9 @@ def _oracle(details: dict[str, Any], source: dict[str, Any]) -> tuple[tuple[Repo
                      f"{verified:,} 个文件有估算证据" if verified else ""),
     )
     table = ReportTable(
-        ("表空间", "文件", "当前容量", "内部空闲", "连续尾部", "保守估算可收缩", "证据"),
-        tuple((_text(row.get("tablespace_name")), _basename(row.get("file_name")), _bytes(row.get("size_bytes")),
+        ("表空间", "文件 ID", "文件", "当前容量", "内部空闲", "连续尾部", "保守估算可收缩", "证据"),
+        tuple((_text(row.get("tablespace_name")), _text(row.get("file_id")), _basename(row.get("file_name")),
+               _bytes(row.get("size_bytes")),
                _bytes(row.get("internal_free_bytes")), _bytes(row.get("tail_free_bytes")),
                _bytes(row.get("estimated_shrink_bytes")), _REASONS[row.get("reclaim_status", "UNVERIFIED")])
               for row in rows),
@@ -102,12 +116,53 @@ def _oracle(details: dict[str, Any], source: dict[str, Any]) -> tuple[tuple[Repo
                _text(row.get("relative_fno")), DISK_FILE_STATES.get(row.get("online_status"), _text(row.get("online_status"))),
                _bytes(row.get("hwm_bytes")),
                _text(row.get("autoextensible")), _bytes(row.get("maxbytes"))) for row in rows))
+    fields = [("逐文件证据", _status(source)),
+              ("已核验身份 / 可见文件", f"{len(verified_files):,} / {_text(source.get('inventory_visible_file_count'))}")]
+    conflicts = sum(row.get("reclaim_status") == "HWM_CHANGED_OR_CONFLICT" for row in rows)
+    if conflicts:
+        fields.append(("高水位冲突", f"{conflicts:,} 个文件的当前可收缩量未核验"))
     main = ReportSection("space-reclaim", "空间回收分析",
         summary="当前容器。估算预留文件头及最小区空间，实际最小文件尺寸仍需核验。",
-        fields=(("逐文件证据", _status(source)),
-                ("已核验身份 / 可见文件", f"{len(verified_files):,} / {_text(source.get('inventory_visible_file_count'))}")),
+        fields=tuple(fields),
         tables=(table,) if rows else ())
     return metrics, (main, *technical)
+
+
+def _oracle_tail_section(source: dict[str, Any]) -> ReportSection:
+    rows = [row for row in source["rows"] if "end_offset_bytes" in row]
+    fields = [("段证据", "未执行 · 依赖的数据文件高水位证据不可用"
+               if source["status"] == "NOT_EXECUTED" else _status(source))]
+    if rows:
+        first = min((row for row in rows if row["segment_rank"] == 1),
+                    key=lambda row: row["size_bytes"] - row["end_offset_bytes"])
+        partition = f" / {first['partition_name']}" if first.get("partition_name") else ""
+        fields.append(("距文件末尾最近的已核验段",
+                       f"{first['owner']}.{first['segment_name']}{partition} · 文件 {first['file_id']} · "
+                       f"距末尾 {_bytes(first['size_bytes'] - first['end_offset_bytes'])}"))
+    if source["unmatched_row_count"]:
+        fields.append(("未匹配区段记录", str(source["unmatched_row_count"])))
+    verified, total, unknown = (source[key] for key in ("verified_file_count", "total_file_count", "unverified_file_count"))
+    if total is None:
+        fields.append(("文件覆盖", f"已核验 {verified:,} · 已观察 {source['observed_file_count']:,} · 总数及未核验数未知"))
+    else:
+        fields.append(("文件覆盖", f"已核验 {verified:,} / {total:,} · 未核验 {unknown:,}"))
+    table = ReportTable(
+        ("表空间", "文件 ID", "排名", "所有者", "段", "段类型", "分区", "末端偏移", "末端区段大小"),
+        tuple((_text(row["tablespace_name"]), _text(row["file_id"]), _text(row["segment_rank"]),
+               _text(row["owner"]), _text(row["segment_name"]), _text(row["segment_type"]),
+               _text(row.get("partition_name")) if row.get("partition_name") else "—",
+               _bytes(row["end_offset_bytes"]), _bytes(row["extent_bytes"])) for row in rows),
+    )
+    labels = {"FILE_HWM_UNVERIFIED": "文件身份或高水位未核验", "SEGMENTS_UNAVAILABLE": "无可核验段",
+              "RANK_COVERAGE_UNVERIFIED": "排行覆盖未核验", "HWM_CHANGED_OR_CONFLICT": _REASONS["HWM_CHANGED_OR_CONFLICT"],
+              "EXTENT_GEOMETRY_UNVERIFIED": "区段边界未核验"}
+    limitations = tuple((_text(file.get("tablespace_name")), _text(file.get("file_id")), labels[file["status"]])
+                        for file in source["files"] if file["status"] != "AVAILABLE")
+    tables = ((table,) if rows else ()) + ((ReportTable(("表空间", "文件 ID", "未核验原因"), limitations),)
+                                          if limitations else ())
+    return ReportSection("oracle-tail-segments", "数据文件尾部段",
+        summary="按各文件段末端偏移取前 10。末端偏移从文件起点计，区段大小为该段最靠后的区段大小。",
+        fields=tuple(fields), tables=tables)
 
 
 def _growth(row: dict[str, Any]) -> str:
@@ -164,10 +219,79 @@ def _sqlserver(details: dict[str, Any], source: dict[str, Any]) -> tuple[tuple[R
                _text(row.get("used_pages") if row.get("reclaim_status") == "INTERNAL_ONLY" else None),
                _growth(row), _limit(row)) for row in rows))
     main = ReportSection("space-reclaim", "空间回收分析",
-        summary="目标库全部已采集文件。实际尾部未核验，日志使用量为数据库级。",
+        summary="日志已用量按目标库统计。数据文件内部空闲作为理论回收上限。",
         fields=(("文件采集", _status(source)), ("已观察文件 / 可见文件", f"{len(rows):,} / {_text(source.get('visible_file_count'))}")),
         tables=(table,) if rows else ())
     return metrics, (main, *technical)
+
+
+def _sqlserver_log_tail(details: dict[str, Any]) -> ReportSection:
+    evidence = details["other"]["vlf_tail"]
+    status = evidence["status"]
+    state_details = {
+        "AVAILABLE": "可估算", "NO_ACTIVE_ANCHOR": "无活动 VLF，回收量未知",
+        "FILE_SIZE_CHANGED": "两次文件容量不一致", "FILE_IDENTITY_UNVERIFIED": "文件身份未核验",
+        "VLF_LAYOUT_UNVERIFIED": "VLF 偏移与大小未核验", "VLF_COUNT_UNVERIFIED": "VLF 行数未核验",
+        "VLF_STATE_CONFLICT": "VLF 活动标记与状态冲突", "VLF_STATE_UNKNOWN": "VLF 原生状态无法识别",
+        "VLF_MISSING": "VLF 记录缺失", "FILE_CATALOG_UNVERIFIED": "文件清单未核验",
+        "COLLECTION_FAILED": "原生采集失败", "TRUNCATED": "VLF 采集截断",
+        "NOT_COLLECTED": "未采集", "UNSUPPORTED": "版本不支持",
+    }
+    sample = next((row for row in details["samples"] if row["source"] == evidence["source"]), None)
+    if status == "UNAVAILABLE" and sample is not None:
+        status = disk_sample_status(sample)
+    rows = evidence["files"]
+    verified = [row for row in rows if row["status"] == "AVAILABLE"]
+    positives = sum(row["estimated_tail_bytes"] > 0 for row in verified)
+    display_state = DISK_STATES[status]
+    reason = evidence["reason"]
+    conflict = reason == "LOG_CAPACITY_CONFLICT"
+    if reason in {"FILE_IDENTITY_UNVERIFIED", "FILE_CATALOG_UNVERIFIED", "VLF_COUNT_UNVERIFIED", "VLF_MISSING"}:
+        display_state += f" · {state_details[reason]}"
+    fields: tuple[tuple[str, str], ...] = (("VLF 尾部证据", display_state),)
+    if conflict:
+        amounts = evidence["capacity_conflict"]
+        fields += (("容量证据冲突",
+                    f"已观测尾部 {_bytes(amounts['observed_tail_bytes'])}，超过数据库日志剩余 "
+                    f"{_bytes(amounts['log_remaining_bytes'])}。两次采集不能共同用于回收结论。"),)
+    if rows and status != "UNSUPPORTED":
+        fields += (("可估算文件", f"{len(verified)} / {len(rows)}"),)
+        if verified and not conflict:
+            fields += (("有非活动尾部的文件", str(positives)),)
+        if positives and not conflict:
+            largest = max(verified, key=lambda row: row["estimated_tail_bytes"])
+            fields += (("最大尾部估算", f"{_text(largest['file_name'])} · {_bytes(largest['estimated_tail_bytes'])}"),)
+    distributions: list[ReportDistribution] = []
+    omitted_distributions = 0
+    any_initialized = any(row["initialized_unused_vlf_count"] for row in rows)
+    table_rows = []
+    for row in rows:
+        name = _text(row["file_name"])
+        value = row["estimated_tail_bytes"]
+        runs = row["physical_runs"]
+        if runs and len(distributions) < 4 and len(runs) <= 128:
+            distributions.append(ReportDistribution(name, tuple((run["kind"], run["bytes"]) for run in runs)))
+        elif runs:
+            omitted_distributions += 1
+        row_status = state_details[row["status"]]
+        if conflict and row["status"] == "AVAILABLE":
+            row_status = "物理估算 · 容量证据冲突"
+        if row["identity_basis"] == "CATALOG_KEYS":
+            row_status += " · 目录键核对"
+        table_rows.append((name, _text(row["file_id"]), _text(row["vlf_count"]), _text(row["active_vlf_count"]),
+                           _text(row["inactive_vlf_count"]),
+                           *((_text(row["initialized_unused_vlf_count"]),) if any_initialized else ()),
+                           _bytes(row["last_active_offset_bytes"]),
+                           _text(row["tail_inactive_count"]), _bytes(value), row_status))
+    table = ReportTable(("日志文件", "文件 ID", "VLF 总数", "活动", "非活动",
+                         *(("其中初始化未用",) if any_initialized else ()), "最后活动 VLF 起始偏移",
+                         "尾部连续非活动 VLF", "潜在回收估算", "证据"), tuple(table_rows))
+    summary = "按文件物理偏移估算连续非活动尾部。快照可能变化，实际可归还容量仍待核验。"
+    if omitted_distributions:
+        summary += f" 另有 {omitted_distributions} 个文件的物理分布见同名 JSON。"
+    return ReportSection("sqlserver-log-tail", "日志文件 VLF 尾部",
+        summary=summary, fields=fields, distributions=tuple(distributions),
+        tables=(table,) if rows and status != "UNSUPPORTED" else ())
 
 
 def _mysql(sources: dict[str, Any]) -> tuple[ReportSection, ...]:
@@ -204,6 +328,46 @@ def _mysql(sources: dict[str, Any]) -> tuple[ReportSection, ...]:
     return (main, *shared_section, *unknown)
 
 
+def _heap_precision_error(sample: dict[str, Any]) -> str:
+    error = sample.get("database_error") or {}
+    return " · ".join(str(value) for value in (error.get("sqlstate"), error.get("message")) if value)
+
+
+def _heap_precision_sections(main: ReportSection, evidence: dict[str, Any]) -> tuple[ReportSection, ...]:
+    if not evidence:
+        return (main,)
+    status = _HEAP_STATES[evidence["status"]]
+    error = _heap_precision_error(evidence.get("capability_sample", {}))
+    fields = [*main.fields, ("表堆精细检测", f"{status} · {error}" if error else status)]
+    keys = ("heap_bytes", "approx_live_tuple_bytes", "dead_tuple_bytes", "approx_internal_free_bytes", "other_bytes")
+    distributions = []
+    rows = []
+    for target in evidence["objects"]:
+        identity = target["identity"]
+        label = f"{identity['schema_name']}.{identity['table_name']} · OID {identity['oid']}"
+        metrics = target.get("metrics")
+        if metrics:
+            statistics = " · 目录统计已变化" if target["catalog_statistics_changed"] else ""
+            fields.append((label, f"实际堆 {_bytes(metrics['heap_bytes'])} · 死亡元组 {_bytes(metrics['dead_tuple_bytes'])}"
+                                   f" · 扫描 {_percent(metrics['scanned_percent'])}{statistics}"))
+            runs = tuple((kind, metrics[key]) for kind, key in zip(("live", "dead", "free", "other"), keys[1:], strict=True)
+                         if metrics[key])
+            distributions.append(ReportDistribution(label, runs, "heap"))
+            rows.append((label, *(_bytes(metrics[key]) for key in keys), _percent(metrics["scanned_percent"])))
+        else:
+            error = _heap_precision_error(target["samples"][-1]) if target["samples"] else ""
+            reason = _HEAP_STATES[target["status"]]
+            fields.append((label, f"{reason} · {error}" if error else reason))
+    limits = evidence["limits"]
+    note = (f"pgstattuple_approx 最多 {limits['objects']} 个表堆、单表 {_bytes(limits['heap_bytes'])}、"
+            f"阶段预算 {limits['overall_seconds']} 秒。死亡元组和内部空闲无法据此确认可归还磁盘量。")
+    main = replace(main, fields=tuple(fields), distributions=tuple(distributions), summary=f"{main.summary} {note}")
+    detail = _technical("reclaim-native-heap", "表堆精细检测明细",
+        ("对象", "实际表堆", "活动元组（估算）", "死亡元组", "内部空闲（估算）", "其他开销（差额）", "实际扫描"),
+        tuple(rows))
+    return (main, *detail)
+
+
 def _postgresql(heap: dict[str, Any]) -> tuple[ReportSection, ...]:
     rows = heap["rows"]
     first = rows[0] if rows else {}
@@ -237,7 +401,7 @@ def _postgresql(heap: dict[str, Any]) -> tuple[ReportSection, ...]:
         tuple((_text(row.get("schema_name")), _text(row.get("table_name")),
                _REASONS.get(row.get("statistics_status"), "未核验"))
               for row in rows if row.get("estimated_bloat_bytes") is None)[:10])
-    return (main, *tech, *unresolved)
+    return (*_heap_precision_sections(main, heap.get("precision", {})), *tech, *unresolved)
 
 
 def disk_reclaim_sections(details: dict[str, Any], engine: DatabaseType,
@@ -245,8 +409,12 @@ def disk_reclaim_sections(details: dict[str, Any], engine: DatabaseType,
     sources = details["space_reclaim"]
     if engine == DatabaseType.ORACLE:
         metrics, sections = _oracle(details, sources["files"])
+        if "tail_segments" in sources:
+            sections = (sections[0], _oracle_tail_section(sources["tail_segments"]), *sections[1:])
     elif engine == DatabaseType.SQLSERVER:
         metrics, sections = _sqlserver(details, sources["files"])
+        if "vlf_tail" in details["other"]:
+            sections = (*sections, _sqlserver_log_tail(details))
     else:
         labels = ({"Binlog 当前总大小", "已采集最大数据库（估算）"} if engine == DatabaseType.MYSQL
                   else {"当前数据库容量", "本机 pg_wal 普通文件", "WAL 自重置累计生成量"})

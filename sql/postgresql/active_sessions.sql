@@ -1,4 +1,5 @@
 SELECT a.pid, a.datid, a.datname, a.usename, a.application_name,
+    current_setting('max_connections')::integer AS session_limit,
     a.client_addr::text AS client_addr, a.client_hostname, a.client_port,
     a.backend_start, a.xact_start, a.query_start, a.state_change,
     a.wait_event_type, a.wait_event, a.state,

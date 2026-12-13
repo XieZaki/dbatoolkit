@@ -92,7 +92,7 @@ def test_oracle_edge_needs_its_own_blocker_identity(missing):
     if missing:
         assert "候选" in sections["wb-root-blocker-001"].title
         victim = sections["wb-blocked-sessions"]
-        assert "已观察子图" in victim.title and victim.tables[0].rows[0][5] == "—"
+        assert "已观察子图" in victim.title and victim.tables[0].rows[0][5] == "阻塞者待核验"
         assert "IDENTITY_INCOMPLETE" in html and "IDENTITY_INCOMPLETE" in cli
 
 

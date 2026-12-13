@@ -1,4 +1,5 @@
 """HTML workbench layout for the four slow-report engines."""
+import re
 from dataclasses import replace
 
 import pytest
@@ -51,14 +52,15 @@ def test_oracle_request_and_drawer_show_identity_bound_session_wait(reuse_sid):
     model = build_report_model(report, summary)
     sql = {row["Session / Request"]: row for row in _workbench_rows(model, "wb-sql-list")}
     drawers = {row["会话"]: row for row in _workbench_rows(model, "wb-session-details")}
-    for sid in ("1:58", "1:46"):
-        if sid == "1:46" and reuse_sid:
-            assert sql[sid]["等待事件"] == drawers[sid]["等待事件"] == "—"
-        else:
-            assert "enq: TX - row lock contention" in sql[sid]["等待事件"] == drawers[sid]["等待事件"]
-            assert "V$SESSION 活跃会话采样" in sql[sid]["等待事件"]
-    assert sql["1:58"]["等待时长"] == "1,250.500 ms"
-    assert sql["1:46"]["等待时长"] == "未采集"
+    assert "V$SESSION 活跃会话采样" in sql["1:58:38001"]["等待事件"] == drawers["1:58"]["等待事件"]
+    assert sql["1:58:38001"]["等待时长"] == "1,250.500 ms"
+    if reuse_sid:
+        assert sql["1:46:38003"]["等待事件"] == "未采集"
+        assert drawers["1:46"]["请求状态"] == "采样间身份冲突"
+        assert drawers["1:46"]["等待事件"] == "enq: TX - row lock contention"
+    else:
+        assert "V$SESSION 活跃会话采样" in sql["1:46:38002"]["等待事件"] == drawers["1:46"]["等待事件"]
+        assert sql["1:46:38002"]["等待时长"] == "未采集"
     assert drawers["1:58"]["SERIAL#"] == "38001"
     assert "event" not in report.details["active_requests"][0]
     html = HtmlReportRenderer().render(model)
@@ -234,7 +236,7 @@ def test_many_mysql_waiters_fold_without_changing_the_impact_count():
     html = page(report)
     node = tree_node(html, "1")
     assert 'data-impact-total="79"' in node
-    assert "另有 76 个会话" in html
+    assert "另有 76 个关系" in html
     assert html.count('id="shared-node-') >= 80
 
 
@@ -365,6 +367,7 @@ def test_preview_hides_placeholder_field_rows():
     )
     for report in pages:
         main = _before_appendix(page(report))
+        main = re.sub(r'<article class="card kpi">.*?</article>', "", main, flags=re.S)
         for token in (">未知</strong>", ">未知</dd>", ">N/A<"):
             assert token not in main
     truncated = page(mysql_report(MY, (

@@ -64,8 +64,19 @@ def test_oracle_wait_and_runtime(state, source, wait, runtime):
     model = sections("oracle", {"active_requests": [row]})
     table = model["wb-sessions"].tables[0]
     values = dict(zip(table.headers, table.rows[0], strict=True))
-    assert wait in values["等待事件"]
-    assert runtime in values["运行时间"]
+    resource = dict(model["sql-resource-001"].fields)
+    request = dict(model["current-request-001"].fields)
+    if state == "WAITING":
+        assert values["等待事件"] == resource["当前等待事件"] == wait
+        assert values["运行时间"] == "00:00:04" and request["执行时间"] == "00:00:04（4 秒）"
+        assert source in model["wb-sql-list"].summary
+    else:
+        assert values["等待事件"] == ("NULL" if state is None else "")
+        assert resource[f"采样事件（{wait}）"] == row["event"]
+        assert "当前等待时长" not in resource and "当前等待事件" not in resource
+        label = "活动调用时长" if source else "执行时间"
+        assert request[label] == f"00:00:04（{runtime}，4 秒）"
+        assert values["运行时间"] == ("00:00:04（活动调用估计）" if source else "00:00:04（来源待核验）")
     table = model["wb-session-details"].tables[0]
     values = dict(zip(table.headers, table.rows[0], strict=True))
     assert values["客户端源端口"] == "54321"

@@ -8,9 +8,10 @@ from collections.abc import Iterable, Mapping
 from dataclasses import replace
 from html import escape
 from importlib.resources import files
+from urllib.parse import quote
 
 from dba.logging import redact
-from dba.reporting.model import ReportModel, ReportSection, ReportTable
+from dba.reporting.model import ReportDistribution, ReportModel, ReportSection, ReportTable
 from dba.reporting.normalizers import (
     display_database_type,
     display_label,
@@ -25,6 +26,8 @@ from dba.reporting.normalizers import (
 from dba.sql_text_evidence import PLAN_REFERENCE_SKIP_REASON
 
 _COMMON_SQL_INTEGRITY = "数据库源端文本完整性无法确认；Toolkit 采集时未二次裁剪"
+_VLF_LABELS = {"active": "活动", "internal": "内部非活动", "tail": "连续非活动尾部"}
+_HEAP_LABELS = {"live": "活动元组（估算）", "dead": "死亡元组", "free": "内部空闲（估算）", "other": "其他开销（差额）"}
 
 
 def _compact_sql_integrity(value: str) -> str:
@@ -35,6 +38,26 @@ def _compact_sql_integrity(value: str) -> str:
 
 def _escape(value: object) -> str:
     return escape(str(redact(value)), quote=True)
+
+
+def _disk_distributions(items: tuple[ReportDistribution, ...]) -> str:
+    scope = items[0].kind
+    labels = _HEAP_LABELS if scope == "heap" else _VLF_LABELS
+    legend = "".join(f'<span><i class="{scope}-{kind}" aria-hidden="true"></i>{label}</span>'
+                     for kind, label in labels.items())
+    bars = []
+    for item in items:
+        totals: Counter[str] = Counter()
+        for kind, size in item.runs:
+            totals[kind] += size
+        total = sum(totals.values())
+        description = "，".join(f"{label} {totals[kind] / total:.2%}" for kind, label in labels.items())
+        caption = _escape(item.label)
+        segments = "".join(f'<span class="{scope}-{kind}" style="flex-grow:{size / total:.8f}" aria-hidden="true"></span>'
+                           for kind, size in item.runs)
+        bars.append(f'<div class="vlf-file"><span>{caption}</span>'
+                    f'<div class="vlf-bar" role="img" aria-label="{caption} · {description}">{segments}</div></div>')
+    return f'<div class="vlf-layout"><div class="vlf-legend">{legend}</div>{"".join(bars)}</div>'
 
 
 def _severity_badge(severity: str) -> str:
@@ -71,7 +94,8 @@ def _human_metadata(model: ReportModel, *, slow: bool = False) -> Iterable[tuple
 class HtmlReportRenderer:
     """Render a self-contained report using small packaged HTML templates."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, companion_json: str | None = None) -> None:
+        self._companion_json = companion_json
         self._root = files("dba.reporting.templates")
 
     def _template(self, name: str) -> str:
@@ -96,7 +120,7 @@ class HtmlReportRenderer:
             "blocked": ("danger", "已确认参与阻塞"),
             "observed-blocking": ("caution", "已观测阻塞，阻塞图不完整"),
             "clear": ("clear", "完整采样确认未参与阻塞"),
-            "partial": ("caution", "阻塞状态未能确认"),
+            "partial": ("unknown", "阻塞状态未能确认"),
         }
         rendered_rows = []
         for row_index, row in enumerate(table.rows):
@@ -230,7 +254,8 @@ class HtmlReportRenderer:
             metrics = '<div class="disk-metrics">' + "".join(cards) + "</div>"
         if disk and section.section_id.endswith("-disk-overview") and tables:
             tables = '<div class="disk-focus"><h3>重点异常</h3>' + tables + "</div>"
-        body = metrics + summary + fields_html + tables + "".join(blocks) + detail
+        distributions = _disk_distributions(section.distributions) if disk and section.distributions else ""
+        body = metrics + summary + fields_html + distributions + tables + "".join(blocks) + detail
         if slow and not fields_html and not tables and not blocks and not detail and not section.summary:
             return ""
         badge = "" if (slow or disk) and section.severity.upper() in {"INFO", "OK"} else _severity_badge(section.severity)
@@ -412,7 +437,6 @@ class HtmlReportRenderer:
         severity_display = _label(severity)
         status_labels = (status_display,) if status_display == severity_display else (status_display, severity_display)
         primary_problem_display = _label(incident.primary_problem)
-        observed_now_display = _label(incident.observed_now)
 
         impact = incident.impact
         timing = incident.timing
@@ -460,6 +484,9 @@ class HtmlReportRenderer:
                 *metrics[3:],
             )
         shared_tree = sections.get("wb-shared-tree")
+        identities = sections.get("wb-session-identities")
+        session_labels = dict(identities.fields) if identities else {}
+        unverified_ids = {sid for sid, _ in identities.detail_fields} if identities else set()
         root_sessions = ([row[0] for row in shared_tree.tables[0].rows if row[1].startswith("根阻塞")]
                          if shared_tree and shared_tree.tables else
                          [dict(section.fields)["会话"] for section in model.sections
@@ -467,25 +494,30 @@ class HtmlReportRenderer:
         pg13_lock_limit = database_type == "postgresql" and any(
             "PG13 无 waitstart" in value for _, value in sections.get("wb-pg-tree", ReportSection("", "")).fields)
         longest_wait = metrics[4][1]
-        wait_foot = ("单次有界采集" if pg13_lock_limit else
+        wait_foot = ("PG13 无 waitstart" if pg13_lock_limit else
                      f"{metrics[4][0]} {longest_wait}" if longest_wait not in (None, "") else
                      "仅在已确认锁等待时显示")
-        kpi_feet = ("单次有界采集",
+        kpi_feet = ("",
                     f"InnoDB LOCK WAIT：{innodb_waits} 个会话；阻塞关系未确认"
                     if innodb_waits and blocked_count is None else
                     f"已观测锁等待：{pg_lock_waits} 个会话" if pg_lock_waits and blocked_count is None else wait_foot,
-                    "会话 " + "、".join(root_sessions) if root_sessions else
+                    "会话 " + "、".join(session_labels.get(sid, sid) for sid in root_sessions) if root_sessions else
                     "根节点未核验" if unresolved_lock_waits else "未观测到根阻塞",
                     transaction_foot)
         if mysql_truncated:
             kpi_feet = ("InnoDB 事务证据", "已确认关系覆盖的会话", "阻塞采集达到行数上限", transaction_foot)
+        capacity = sections.get("wb-session-capacity")
+        capacity_scope = dict(capacity.detail_fields) if capacity else {}
+        capacity_metrics = capacity.fields if capacity else ()
+        kpi_items = [*((label, value, foot) for (label, value), foot in zip(metrics[:4], kpi_feet, strict=True)),
+                     *((label, value, capacity_scope.get(label, "")) for label, value in capacity_metrics)]
         kpi_html = "".join(
             f'<article class="card kpi"><div class="kpi-top"><span class="metric-label">{_escape(label)}</span>'
-            f'<span class="kpi-icon" aria-hidden="true">{icon}</span></div>'
+            '</div>'
             f'<strong class="kpi-value{" danger" if index in (1, 2) and value not in (None, 0, "0") else ""}">'
             f'{_escape(value if value is not None else "未知")}</strong>'
             f'<div class="kpi-foot">{_escape(foot)}</div></article>'
-            for index, ((label, value), icon, foot) in enumerate(zip(metrics[:4], ("⌁", "⊣", "◎", "⧗"), kpi_feet))
+            for index, (label, value, foot) in enumerate(kpi_items)
             if value is not None or (index in (1, 2) and unresolved_lock_waits))
         version_text = meta_value("Version", "版本", default="")
         version_known = _known_version(version_text)
@@ -503,6 +535,7 @@ class HtmlReportRenderer:
               f"{value if value is not None else '未知'}"
               for label, value in (metrics[:4] if pg13_lock_limit else metrics)
               if not (str(label).startswith("最长") and value in (None, ""))],
+            *[f"{label}：{value} {capacity_scope.get(label, '')}".rstrip() for label, value in capacity_metrics],
         ]
         if innodb_waits:
             summary_lines.append(f"InnoDB LOCK WAIT 会话：{innodb_waits}；阻塞关系另计。")
@@ -538,42 +571,37 @@ class HtmlReportRenderer:
         tone = "danger" if severity_tag[0] == "tag-red" else "caution" if severity_tag[0] == "tag-amber" else "info"
         evidence_section = sections.get("wb-primary-evidence")
         board_native = _board_native_resources(sections.get("wb-lock-board"))
-        evidence_html = "".join(
+        evidence_html = "" if root_sessions else "".join(
             f'<div class="evidence"><strong>{_state_value(value)}</strong><span>{_escape(label)}</span></div>'
             for label, value in (evidence_section.fields if evidence_section else ())
             if _evidence_value(value) and not (board_native and value in board_native))
-        other_problems = "".join(
-            f'<li><span class="tag {"tag-red" if item.severity.upper() in {"CRITICAL", "HIGH"} else "tag-amber" if item.severity.upper() == "WARNING" else "tag-blue"}">'
-            f'{_escape(dict(item.fields).get("严重程度", _label(item.severity)))}</span>'
-            f'<strong>{_escape(_label(item.title))}</strong><span>{_escape(dict(item.fields).get("诊断结论", item.summary))}</span></li>'
-            for item in problems[1:])
-        recommendation = primary_fields.get("建议操作")
         diagnosis_html = (
-            f'<div class="section-head"><div><div class="section-title">当前首要诊断结论</div>'
-            f'</div>'
-            f'<span class="tag {severity_tag[0]}">{severity_tag[1]}</span></div>'
-            + (f'<div class="diagnosis-main"><div class="alert-icon" aria-hidden="true">!</div><div>'
-            f'<h3>{_escape(_label(primary.title))}</h3><p>{_escape(" ".join(item for item in (conclusion, cause) if item))}</p>'
-            '</div></div>' if not clear_snapshot or problems and problems[0].section_id != "diagnosis-result" else "")
+            (f'<div class="diagnosis-main"><div><h2>{_escape(_label(primary.title))}</h2>'
+             + ("" if root_sessions else f'<p>{_escape(conclusion)}</p>') + '</div></div>' if not clear_snapshot else "")
             + (f'<div class="evidence-row">{evidence_html}</div>' if evidence_html else "")
             + '<div class="action-row"><a class="button button-primary" href="#blocking-chain">查看阻塞源与锁</a>'
               '<button class="button button-danger" id="openRecovery" type="button">查看人工处置参考</button>'
-              '<a class="button" href="#current-requests">查看当前执行 SQL</a></div>'
-            + (f'<p class="note">建议：{_escape(recommendation)}</p>' if recommendation else "")
-            + (f'<ul class="issue-list">{other_problems}</ul>' if other_problems else "")
-            + (f'<p class="note">{_escape(primary_fields["影响范围"])}</p>' if primary_fields.get("影响范围") else "")
-            + (f'<p class="note">{_escape(primary_fields["诊断依据"])}</p>' if primary_fields.get("诊断依据") else ""))
+              '<a class="button" href="#current-requests">查看当前 SQL</a></div>')
         if "report-budget" in sections:
             diagnosis_html += render_section("report-budget")
         diagnosis_class = f"card card-pad diagnosis {tone}"
 
+        detail_table = table_of("wb-session-details")
+        available_details = {row[0] for row in detail_table.rows if row[0] not in unverified_ids} if detail_table else set()
+
+        def priority_item(row: tuple[str, ...]) -> str:
+            sid = row[1]
+            content = ('<span class="priority-info">'
+                       f'<span class="priority-name">会话 {_escape(session_labels.get(sid, sid))}</span>'
+                       f'<span class="priority-meta">{_escape(row[2])}</span></span>'
+                       f'<span class="priority-impact"><strong>{_escape(row[3])}</strong></span>')
+            if sid not in available_details:
+                reason = "身份待核验" if sid in unverified_ids else "详情见 JSON"
+                return f'<div class="priority-item">{content}<span>{reason}</span></div>'
+            return f'<button class="priority-item" type="button" data-open-session="{_escape(sid)}">{content}</button>'
+
         top_table = table_of("wb-top-impact")
-        top_html = "".join(
-            f'<button class="priority-item" type="button" data-open-session="{_escape(row[1])}">'
-            f'<span class="priority-rank">{_escape(row[0])}</span><span class="priority-info">'
-            f'<span class="priority-name">会话 {_escape(row[1])}</span><span class="priority-meta">{_escape(row[2])}</span></span>'
-            f'<span class="priority-impact"><strong>{_escape(row[3])}</strong></span></button>'
-            for row in (top_table.rows if top_table else ()))
+        top_html = "".join(priority_item(row) for row in (top_table.rows if top_table else ()))
         top_html = top_html or '<p class="empty">暂无可排序的会话。</p>'
 
         resources = sections.get("wb-resources")
@@ -588,10 +616,12 @@ class HtmlReportRenderer:
             f'<strong>{_escape(value)}</strong></div>'
             for key, value in _human_metadata(model, slow=True)
             if _evidence_value(value) and key not in {"实例", "数据库 ID", "连接地址", "数据库类型", "版本",
-                                                     "Instance", "Database ID", "Endpoint", "Database Type", "Version"})
+                                                     "Instance", "Database ID", "Endpoint", "Database Type", "Version",
+                                                     "快照一致性", "Snapshot Consistency"})
 
-        # Current SQL: impact-ordered list plus one detail panel per current request.
+        # Current SQL: actual runtime order and one detail panel per current request.
         sql_table = table_of("wb-sql-list")
+        sql_order = dict(sections["wb-sql-list"].detail_fields) if sql_table else {}
         sql_rows = []
         if sql_table is not None:
             sql_links = links_of(sql_table)
@@ -604,17 +634,18 @@ class HtmlReportRenderer:
                          f'<td class="mono">{_escape(row[2])}</td>']
                 cells.extend(_workbench_cell(header, value) for header, value in
                              zip(sql_table.headers[3:], row[3:], strict=True))
-                context = " ".join(value for value in (row[2], row[sql_table.headers.index("执行来源")])
-                                   if _evidence_value(value))
+                context = " ".join(value for value in row[1:] if _evidence_value(value))
+                duration = sql_order.get(str(int(index)), "") if index else ""
                 sql_rows.append(f'<tr data-sql-index="{_escape(index)}" data-sql-context="{_escape(context)}" '
-                                f'tabindex="0">{"".join(cells)}</tr>')
-        sql_headers = "".join(f'<th scope="col">{_escape(display_slow_label(header))}</th>' for header in (sql_table.headers if sql_table else ()))
+                                f'data-sql-duration="{_escape(duration)}" tabindex="0">{"".join(cells)}</tr>')
+        sql_headers = "".join(
+            '<th scope="col" aria-sort="descending"><button class="button sort-button" id="sortSqlDuration" '
+            'type="button">执行时间</button></th>' if header == "执行时间" else
+            f'<th scope="col">{_escape(display_slow_label(header))}</th>' for header in (sql_table.headers if sql_table else ()))
         sql_list = (f'<div class="table-wrap"><table data-sql-table><thead><tr>{sql_headers}</tr></thead>'
                     f'<tbody>{"".join(sql_rows)}</tbody></table></div>'
                     if sql_rows else '<p class="empty">本次采样没有当前活动 SQL。</p>')
         sql_summary = sections["wb-sql-list"].summary if "wb-sql-list" in sections else ""
-        if sql_rows:
-            sql_summary += " 未标注 SQL 完整性的请求缺少对应证据。"
         detail_panels = []
         shared_integrity_count = 0
         for section in model.sections:
@@ -622,6 +653,9 @@ class HtmlReportRenderer:
                 continue
             index = section.section_id.rsplit("-", 1)[-1]
             resource = sections.get(f"sql-resource-{index}")
+            # Oracle's current waits and session counters already appear in the SQL list.
+            if database_type == "oracle" and resource and "采样事件（当前等待未确认）" not in dict(resource.fields):
+                resource = None
             request_fields = tuple(
                 (label, _compact_sql_integrity(value) if label == "SQL 文本完整性" else value)
                 for label, value in section.fields
@@ -636,14 +670,6 @@ class HtmlReportRenderer:
             sql_summary += f" {shared_integrity_count} 条请求的 SQL 口径：{_COMMON_SQL_INTEGRITY}。"
 
         # Blocking: banner, chain visualization, manual reference, root details and victims.
-        detail_table = table_of("wb-session-details")
-        session_sql_status: dict[str, str] = {}
-        if detail_table is not None:
-            for row in detail_table.rows:
-                values = dict(zip(detail_table.headers, row, strict=True))
-                text = values["SQL 文本"]
-                if values["SQL 来源"] == "当前 SQL" and _evidence_value(text) and text not in _STATES:
-                    session_sql_status[values["会话"]] = "当前 SQL 已采样"
         roots = [section for section in model.sections if section.section_id.startswith("wb-root-blocker-")]
         root_sections = {sid: section for section in roots if (sid := dict(section.fields).get("会话"))}
         root_fields = {sid: dict(section.fields) for sid, section in root_sections.items()}
@@ -654,7 +680,7 @@ class HtmlReportRenderer:
                       if values["角色"].startswith("根阻塞")}
         if not shared_table:
             root_roles = {sid: section.title.rsplit(" ", 1)[0] for sid, section in root_sections.items()}
-        root_ids = tuple(root_roles)
+        root_ids = tuple(sid for sid in root_roles if sid not in unverified_ids)
         root_summaries = []
         root_copy = []
         objects_by_root: dict[str, list[str]] = {}
@@ -663,11 +689,13 @@ class HtmlReportRenderer:
             for row in lock_table.rows:
                 lock = dict(zip(lock_table.headers, row, strict=True))
                 object_label = (".".join(filter(None, (lock["数据库"], lock["Schema"], lock["表名"])))
-                                if lock["表名"] else lock["原生资源"])
-                for sid in lock["阻塞者"].split("、"):
+                                if lock["表名"] else lock["锁信息"])
+                for native_id in lock["阻塞者"].split("、"):
+                    sid = ":".join(native_id.split(":")[:2]) if database_type == "oracle" else native_id
                     if object_label and sid in root_roles:
                         objects_by_root.setdefault(sid, []).append(object_label)
         for sid, role in root_roles.items():
+            display_sid = session_labels.get(sid, sid)
             fields = root_fields.get(sid, {})
             relationship = shared_nodes.get(sid, {})
             direct = relationship.get("直接阻塞", fields.get("直接影响", "未采集"))
@@ -678,15 +706,21 @@ class HtmlReportRenderer:
                 wait_object = _resource_not_on_board(fields.get("锁等待资源（原始值）", ""), board_native)
             context = f"直接 {direct} · 总影响 {total} · 事务 {tx}"
             if _evidence_value(wait_object):
-                context += f" · 等待对象 {wait_object}"
-            root_copy.append(f"{role} {sid} · {context}")
-            root_summaries.append(
-                f'<div class="blocker-banner"><button class="button session-link" type="button" '
-                f'data-open-session="{_escape(sid)}" aria-haspopup="dialog">'
-                f'{_escape("根阻塞会话" if role == "根阻塞" else role)} {_escape(sid)}</button>'
-                f'<span>{_escape(context)}</span></div>')
+                context += f" · 锁信息 {wait_object}"
+            if age := fields.get("未结束事务年龄"):
+                context += f" · 已核验 · 已持续 {age}"
+            if sid not in unverified_ids:
+                root_copy.append(f"{role} {display_sid} · {context}")
+            name = f'{_escape("根阻塞会话" if role == "根阻塞" else role)} {_escape(display_sid)}'
+            if sid in available_details:
+                heading = (f'<button class="button session-link" type="button" '
+                           f'data-open-session="{_escape(sid)}" aria-haspopup="dialog">{name}</button>')
+            else:
+                reason = "身份待核验" if sid in unverified_ids else "详情见 JSON"
+                heading = f'<span class="session-identifier">{name} · {reason}</span>'
+            root_summaries.append(f'<div class="blocker-banner">{heading}<span>{_escape(context)}</span></div>')
         banner = "".join(root_summaries)
-        blocking_table = table_of("blocking")
+        blocking_table = table_of("blocking") if shared_tree is None else None
         chain_html = ""
         if blocking_table is not None and blocking_table.rows:
             headers = blocking_table.headers
@@ -705,7 +739,7 @@ class HtmlReportRenderer:
                         f'<br>直接阻塞者 {_escape(values.get("Direct Blocker", "—"))}</div>'
                         + (f'<a href="{_escape(link)}">当前 SQL</a>' if link else "")
                         + (f'<button class="button" type="button" data-open-session="{_escape(session)}">详情</button>'
-                           if session else "")
+                           if session in available_details else "")
                         + "</div>")
                 levels.setdefault(values.get("层级", "0"), []).append(node)
             columns = [f'<div class="chain-level">{"".join(nodes)}</div>' for _, nodes in sorted(
@@ -720,7 +754,7 @@ class HtmlReportRenderer:
         if database_type == "postgresql" and (pg_tree := sections.get("wb-pg-tree")) and "wb-shared-tree" not in sections:
             chain_body = _postgresql_blocking_tree(pg_tree)
         if (shared_tree := sections.get("wb-shared-tree")) is not None:
-            chain_body = _shared_blocking_tree(shared_tree, session_sql_status)
+            chain_body = _shared_blocking_tree(shared_tree, session_labels, available_details)
         relations = "".join(render_section(section_id) for section_id in (
             "wb-mysql-blocking-evidence", "wb-pg-blocking-edges", "wb-pg-indirect", "wb-blocked-sessions",
             "wb-oracle-lock-notes", "wb-oracle-native-blocking"))
@@ -814,37 +848,49 @@ class HtmlReportRenderer:
         session_columns = _session_columns(session_table) if session_table else ()
         if session_table is not None:
             for row_index, row in enumerate(session_table.rows):
+                session_label = session_labels.get(row[0], row[0])
                 category = row[-1]
                 state = session_table.row_states[row_index] if row_index < len(session_table.row_states) else ""
                 filter_value, tag = filters.get(category, ("clear" if state == "clear" else "unknown", "tag-gray"))
                 role = category if category in filters else "未参与阻塞" if state == "clear" else "未核验"
                 native_state = row[session_table.headers.index("状态")]
                 native_states.add(native_state)
-                cells = [f'<td><button class="button session-link" type="button" aria-haspopup="dialog" '
-                         f'data-open-session="{_escape(row[0])}" '
-                         f'aria-label="查看会话 {_escape(row[0])} 详情">{_escape(row[0])}</button>'
-                         f'<span class="print-session-id">{_escape(row[0])}</span> '
-                         f'<span class="tag {tag}">{_escape(role)}</span></td>']
+                if row[0] in available_details:
+                    identity = (f'<button class="button session-link" type="button" aria-haspopup="dialog" '
+                                f'data-open-session="{_escape(row[0])}" '
+                                f'aria-label="查看会话 {_escape(session_label)} 详情">{_escape(session_label)}</button>'
+                                f'<span class="print-session-id">{_escape(session_label)}</span>')
+                else:
+                    identity = f'<span class="session-identifier">{_escape(session_label)} · 身份待核验</span>'
+                cells = [f'<td>{identity} <span class="tag {tag}">{_escape(role)}</span></td>']
                 for column in session_columns:
                     cells.append(_workbench_cell(session_table.headers[column], row[column]))
                 state_attr = (f' class="row-{state}" data-diagnostic-state="{state}" title="{state_labels[state]}"'
                               if state in state_labels else "")
-                session_rows.append(f'<tr{state_attr} data-session="{_escape(row[0])}" data-filter="{filter_value}" '
+                if row[0] not in available_details:
+                    state_attr += ' data-session-unverified="true"'
+                session_rows.append(f'<tr{state_attr} data-session="{_escape(row[0])}" '
+                                    f'data-session-label="{_escape(session_label)}" data-filter="{filter_value}" '
                                     f'data-native-state="{_escape(native_state)}" '
                                     f'data-detail-index="{row_index}">{"".join(cells)}</tr>')
         if detail_table is not None:
             detail_links = links_of(detail_table)
             for row_index, row in enumerate(detail_table.rows):
                 values = dict(zip(detail_table.headers, row, strict=False))
+                session_key = values["会话"]
+                if session_key in unverified_ids:
+                    continue
                 link = detail_links.get((row_index, detail_table.headers.index("SQL 来源")), "")
                 state = session_table.row_states[row_index] if session_table and row_index < len(session_table.row_states) else ""
                 if values["阻塞角色"] not in filters:
                     values["阻塞角色"] = "未参与阻塞" if state == "clear" else "未核验"
+                values["会话"] = session_labels.get(session_key, session_key)
                 evidence = _session_evidence(values, link, state_labels.get(state, "未采集"),
-                                             shared_nodes.get(values["会话"], {}),
-                                             root_fields.get(values["会话"], {}), root_sections.get(values["会话"]))
+                                             shared_nodes.get(session_key, {}),
+                                             root_fields.get(session_key, {}), root_sections.get(session_key))
                 session_details.append(f'<article data-session-detail="{row_index}">'
-                                       f'{evidence}</article>')
+                                       f'<button class="button button-copy" type="button" '
+                                       f'data-copy="{_escape(values["会话"])}">复制会话身份</button>{evidence}</article>')
         visible_headers = [session_table.headers[index] for index in session_columns] if session_table else []
         session_headers = '<th scope="col">会话 ID／阻塞角色</th>' + "".join(
             f'<th scope="col">{_escape("会话状态" if header == "状态" else display_slow_label(header))}</th>'
@@ -852,19 +898,13 @@ class HtmlReportRenderer:
         session_list = (f'<div class="table-wrap"><table id="sessionTable" data-session-search="true"><thead><tr>'
                         f'{session_headers}</tr></thead><tbody>{"".join(session_rows)}</tbody></table></div>'
                         if session_rows else '<p class="empty">本次采样没有可展示的会话。</p>')
-        if session_rows:
-            session_list = (f'<details data-expandable open><summary>本次报告中的会话（{len(session_rows)}）</summary>'
-                            + session_list + '</details>')
         session_summary = sections["wb-sessions"].summary if "wb-sessions" in sections else ""
-        if detail_table is not None and "上一条 SQL" in detail_table.headers:
-            history_index = detail_table.headers.index("上一条 SQL")
-            if any(row[history_index] in ("", "未采集") for row in detail_table.rows):
-                session_summary += " 未列出上一条 SQL 的会话缺少可用历史文本。"
 
         reserved = {"blocking", "immediate-recovery", "transaction-analysis", "collection-quality", "report-budget",
                     "request-runtime", "observed-wait", "workload-summary", "nonblocked-long-running",
                     "active-waits", "plan-status", "findings", "priority-candidates", "root-related-requests",
-                    "blocked-long-running", "blocked-victims", "diagnosis-sql-concurrency", "blocking-evidence"}
+                    "blocked-long-running", "blocked-victims", "diagnosis-sql-concurrency", "blocking-evidence",
+                    "appendix", "session-sources"}
         reserved.update(section.section_id for section in model.sections
                         if section.section_id.startswith(("current-request-", "sql-resource-", "diagnosis-", "wb-")))
         appendix = "".join(render_section(section.section_id, collapsed=True)
@@ -877,7 +917,7 @@ class HtmlReportRenderer:
         toc_items = [("page-overview", "◈", "诊断总览", ""),
                      ("page-sessions", "▤", "活跃会话", nav_count(len(session_rows))),
                      ("page-blocking", "⊣", "阻塞分析", nav_count(metrics[1][1])),
-                     ("page-sql", "⌁", "当前执行 SQL", nav_count(metrics[0][1])),
+                     ("page-sql", "⌁", "当前 SQL 性能", nav_count(metrics[0][1])),
                      ("page-plans", "⌘", "执行计划", ""),
                      ("page-resources", "▥", "资源与引擎诊断", "")]
         active_tab = ' class="active" aria-current="page"'
@@ -897,13 +937,24 @@ class HtmlReportRenderer:
                                  + (' title="数据库引擎与版本"' if kind == "engine" and version_known else "")
                                  + f'>{_escape(text)}</span>'
                                  for kind, text in chips)
-        copied_edges = [f"{parent} → {sid}" for sid, row in shared_nodes.items()
-                        for parent in (row["主阻塞者"], *row["其他阻塞者"].split("、")) if parent]
+        copied_edges = [f"{session_labels.get(parent, parent)} → {session_labels.get(sid, sid)}"
+                        for sid, row in shared_nodes.items()
+                        for parent in (row["主阻塞者"], *row["其他阻塞者"].split("、"))
+                        if parent and parent not in unverified_ids and sid not in unverified_ids]
         if not shared_table and blocking_table:
             chain_rows = [dict(zip(blocking_table.headers, row, strict=True)) for row in blocking_table.rows]
             copied_edges = [f"{row['Direct Blocker']} → {row['Session']}" for row in chain_rows
-                            if row.get("Direct Blocker") not in (None, "", "—")]
+                            if row.get("Direct Blocker") not in (None, "", "—")
+                            and row["Session"].replace("└─", "").strip() not in unverified_ids
+                            and row["Direct Blocker"] not in unverified_ids]
         chain_limits = shared_tree.summary if shared_tree else ""
+        def limited_summary(summary: str) -> str:
+            text = _escape(summary)
+            if self._companion_json and "其余记录见同名 JSON。" in text:
+                href = "./" + quote(self._companion_json, safe="")
+                return text.replace("其余记录见同名 JSON。", f'<a href="{href}">查看其余记录（JSON）</a>')
+            return text
+
         values = {
             "WORKBENCH_NAME": _escape(display_slow_label("INCIDENT WORKBENCH")),
             "SQL_SEARCH_PLACEHOLDER": "搜索会话 ID、来源或 SQL",
@@ -912,16 +963,12 @@ class HtmlReportRenderer:
             "STATUS": _escape(" · ".join(status_labels)),
             "STATUS_CLASS": status_class,
             "STATUS_NOTE": '<p class="note">判断范围：当前采样。</p>' if clear_snapshot else "",
-            "HERO_OBSERVATION": "" if clear_snapshot else _escape(
-                f"主要问题：{primary_problem_display} · 当前观测：{observed_now_display} · "),
             "COMPLETENESS": _escape(display_slow_value("采集完整性", incident.data_completeness)),
-            "SNAPSHOT_CONSISTENCY": _escape(display_slow_label(meta_value(
-                "Snapshot Consistency", "快照一致性", default="UNKNOWN"))),
             "CAPTURE_TIME": _escape(display_slow_label(meta_value("Capture Finished", "采集结束", default="未知"))),
             "KPIS": kpi_html, "DIAGNOSIS_CLASS": diagnosis_class, "DIAGNOSIS": diagnosis_html,
             "TOP_IMPACT": top_html, "OVERVIEW_RESOURCES": overview_resources, "REPORT_INFO": report_info,
             "SQL_CONCURRENCY": render_section("diagnosis-sql-concurrency"),
-            "SQL_SUMMARY": _escape(sql_summary), "SQL_LIST": sql_list, "CURRENT_REQUESTS": current_requests,
+            "SQL_SUMMARY": limited_summary(sql_summary), "SQL_LIST": sql_list, "CURRENT_REQUESTS": current_requests,
             "BLOCKER_BANNER": banner,
             "BLOCKING_CHAIN": chain_body,
             "RECOVERY": render_section("immediate-recovery"),
@@ -935,14 +982,15 @@ class HtmlReportRenderer:
             "RESOURCE_CARDS": resource_cards,
             "ENGINE_SIGNALS": (f'<section class="card card-pad"><h2 class="section-title">引擎信号</h2>'
                                f'<div class="signal-grid">{signal_html}</div></section>' if signals and signals.fields else ""),
-            "SESSION_SUMMARY": _escape(session_summary), "SESSION_LIST": session_list,
+            "SESSION_SUMMARY": limited_summary(session_summary), "SESSION_LIST": session_list,
             "SESSION_STATES": "".join(f'<option value="{_escape(state)}">{_escape(state)}</option>'
                                       for state in sorted(native_states)),
             "SESSION_DETAILS": "".join(session_details),
             "QUALITY": render_section("collection-quality"), "APPENDIX": appendix,
             "SUMMARY_COPY": _escape("\n".join([
                 *summary_lines,
-                "根会话：" + ("、".join(root_ids) if root_ids else "未观测或未核验"), *root_copy,
+                "根会话：" + ("、".join(session_labels.get(sid, sid) for sid in root_ids)
+                          if root_ids else "未观测或未核验"), *root_copy,
                 "阻塞关系（阻塞者 → 等待者）：" + ("；".join(copied_edges) if copied_edges else "未取得"),
                 f"诊断结论：{conclusion}",
                 "限制：" + " ".join(dict.fromkeys(filter(None, (
@@ -999,7 +1047,8 @@ def _session_evidence(values: dict[str, str], link: str, state: str,
                     "已观察影响会话数": blocking.get("总影响", root.get("影响会话数", "")),
                     "直接阻塞数": blocking.get("直接阻塞", root.get("直接影响", ""))}
     groups = (
-        ("会话身份", ("会话", "INST_ID", "SERIAL#", "THREAD_ID", "datid", "后端起点", "登录时间",
+        ("会话身份与来源", ("会话", "Oracle INST_ID", "Oracle SID", "SERIAL#", "MySQL PROCESSLIST_ID", "THREAD_ID",
+                     "PostgreSQL PID", "datid", "后端起点", "登录时间",
                      "数据库", "用户", "客户端主机", "客户端 IP", "客户端源端口", "程序",
                       "数据库观测对端", "操作系统用户", "客户端 OS 进程", "应用模块", "应用动作")),
         ("状态", ("会话状态", "请求状态", "阻塞角色", "阻塞状态", "运行时间", "等待事件", "等待时长")),
@@ -1063,9 +1112,8 @@ def _session_evidence(values: dict[str, str], link: str, state: str,
 
 def _workbench_cell(header: str, value: str) -> str:
     numeric = (header in {"运行时间", "执行时间", "等待时长", "CPU", "逻辑读", "物理读", "写入", "事务年龄"}
-               or header.startswith("累计"))
+               or header.startswith(("累计", "会话累计")) or header == "会话 PGA")
     css = ' class="numeric"' if numeric else ' class="mono"' if header == "SQL 摘要" else ""
-    value = "未采集" if value in ("", "—") else value
     text = (f'<span class="muted-value">{_escape(value)}</span>' if value in _PLACEHOLDERS
             else _escape(value))
     return f"<td{css}>{text}</td>"
@@ -1092,7 +1140,7 @@ def _board_native_resources(section: ReportSection | None) -> set[str]:
         return set()
     table = section.tables[0]
     try:
-        index = table.headers.index("原生资源")
+        index = table.headers.index("锁信息")
     except ValueError:
         return set()
     return {row[index] for row in table.rows if index < len(row) and row[index]}
@@ -1137,78 +1185,87 @@ def _pool_copy_text(page: str) -> str:
     return page.replace("<script>", f'<div id="copyTextPool" hidden>{pool}</div><script>', 1)
 
 
-def _shared_blocking_tree(section: ReportSection, sql_status: dict[str, str]) -> str:
-    """Render one node per session. Extra parents stay on the node; counts stay on the row."""
+def _shared_blocking_tree(section: ReportSection, session_labels: dict[str, str],
+                          available_details: set[str] | None = None) -> str:
+    """Emit one node or cross-reference per visit without retaining subtree strings."""
     if not section.tables or not section.tables[0].rows:
         return '<p class="empty">本次采样未观测到阻塞关系。</p>'
     table = section.tables[0]
     rows = {row[0]: dict(zip(table.headers, row, strict=True)) for row in table.rows}
+    unverified = {row[0] for row, state in zip(table.rows, table.row_states, strict=False)
+                  if state == "unverified"}
+    roots = [sid for sid, row in rows.items() if row["角色"].startswith("根阻塞")]
+    root_set = set(roots)
+    visible = int(dict(section.fields).get("可见子节点", "3"))
+    seen: set[str] = set()
+    fragments: list[str] = []
+    detached = False
+    edge_count = 0
+    for start in (*roots, *rows):
+        if start in seen:
+            continue
+        if start not in root_set and not detached:
+            fragments.append('<p class="note">未定位到根会话的已观测关系</p>')
+            detached = True
+        # Stack entries are either (node, parent) or literal open/close tags.
+        pending: list[tuple[str, str] | str] = [(start, "")]
+        while pending:
+            item = pending.pop()
+            if isinstance(item, str):
+                fragments.append(item)
+                continue
+            sid, parent = item
+            safe_id = _escape(sid)
+            row = rows.get(sid)
+            verified = row is not None and sid not in unverified
+            label = _escape(session_labels.get(sid, sid)) if verified else safe_id
+            edge = ""
+            if parent:
+                edge = f' data-blocking-parent="{_escape(parent)}" data-blocking-child="{safe_id}"'
+                edge_count += 1
+            if sid in seen:
+                fragments.append(f'<div class="chain-cross-reference"{edge}><a href="#shared-node-{safe_id}">'
+                                 f'会话 {label}</a> · 交叉引用</div>')
+                continue
+            seen.add(sid)
+            attrs = f'id="shared-node-{safe_id}"{edge}'
+            heading = f'<span class="session-identifier">会话 {label}</span> '
+            if row is None:
+                fragments.append(f'<div class="chain-node" {attrs}>{heading}身份待核验</div>')
+                continue
+            children = list(dict.fromkeys(filter(None, row["子节点"].split(","))))
+            stats = [f"{name} {row[key]}" for name, key in
+                     (("直接", "直接阻塞"), ("间接", "间接影响"), ("总影响", "总影响"))
+                     if row[key] != "—" and children]
+            role_tag = "tag-red" if row["角色"] == "根阻塞" else "tag-amber"
+            heading += (f'<span class="tag {role_tag}">{_escape(row["角色"])}</span> '
+                        f'{_escape(" · ".join(stats))} ')
+            if verified:
+                if available_details is not None and sid in available_details:
+                    heading += (f'<button class="button" type="button" data-open-session="{safe_id}" '
+                                f'aria-haspopup="dialog" aria-label="查看会话 {label} 详情">详情</button>')
+                heading += f'<button class="button button-copy" type="button" data-copy="{label}">复制会话</button>'
+            else:
+                heading += '身份待核验'
+            impact = (f' data-impact-direct="{_escape(row["直接阻塞"])}"'
+                      f' data-impact-indirect="{_escape(row["间接影响"])}"'
+                      f' data-impact-total="{_escape(row["总影响"])}"')
+            if not children:
+                fragments.append(f'<div class="chain-node tree-leaf" {attrs}{impact}>{heading}</div>')
+                continue
+            opened = " open" if sid in root_set else ""
+            fragments.append(f'<details{opened} class="chain-node" {attrs} data-expandable{impact}>'
+                             f'<summary>{heading}</summary>')
+            pending.append("</details>")
+            if len(children) > visible:
+                pending.append("</details>")
+                pending.extend((child, sid) for child in reversed(children[visible:]))
+                pending.append(f'<details data-expandable><summary>另有 {len(children) - visible} 个关系</summary>')
+            pending.extend((child, sid) for child in reversed(children[:visible]))
     note = f'<p class="note">{_escape(section.summary)}</p>' if section.summary else ""
-    visited: set[str] = set()
-
-    def node(session_id: str, *, parent: str = "", root: bool = False, depth: int = 0) -> str:
-        safe_id = _escape(session_id)
-        edge = (f' data-blocking-parent="{_escape(parent)}" data-blocking-child="{safe_id}"' if parent else "")
-        if session_id in visited:
-            return (f'<div class="chain-cross-reference"{edge}>其他已观测阻塞关系：'
-                    f'{_escape(parent)} → <a href="#shared-node-{safe_id}">会话 {safe_id}</a></div>' if parent else "")
-        row = rows.get(session_id)
-        if row is None:
-            return f'<div class="chain-node">会话 {safe_id}</div>'
-        visited.add(session_id)
-        children = [child for child in row["子节点"].split(",") if child]
-        shown, folded = children[:3], children[3:]
-        bits = [f"层级 {depth}"]
-        if row["用户"]:
-            bits.append(row["用户"])
-        bits.append(row["状态"] or "会话状态未采集")
-        bits.extend(f"{label} {row[key]}" for label, key in
-                    (("直接", "直接阻塞"), ("间接", "间接影响"), ("影响会话数", "总影响")) if row[key] != "—")
-        if row["主阻塞者"]:
-            bits.append(f"直接阻塞者 {row['主阻塞者']}")
-        if row["其他阻塞者"]:
-            bits.append(f"其他阻塞者 {row['其他阻塞者']}")
-        bits.append(sql_status.get(session_id, "当前 SQL 未取得可展示证据"))
-        if len(children) > 8:
-            own, related = [], []
-            for child in children:
-                if child in visited:
-                    related.append(child)
-                else:
-                    own.append(node(child, parent=session_id, depth=depth + 1))
-            body = "".join(own[:3])
-            if len(own) > 3:
-                body += f'<details data-expandable><summary>另有 {len(own) - 3} 个会话</summary>{"".join(own[3:])}</details>'
-            if related:
-                links = "、".join(f'<a href="#shared-node-{_escape(child)}" data-blocking-parent="{safe_id}" '
-                                  f'data-blocking-child="{_escape(child)}">{_escape(child)}</a>' for child in related)
-                body += (f'<details data-expandable><summary>其他已观测阻塞关系 {len(related)} 条</summary>'
-                         f'<p>{links}</p></details>')
-            folded = []
-        else:
-            body = "".join(node(child, parent=session_id, depth=depth + 1) for child in shown)
-        if folded:
-            body += (f'<details data-expandable><summary>……还有 {len(folded)} 个会话</summary>'
-                     + "".join(node(child, parent=session_id, depth=depth + 1) for child in folded) + "</details>")
-        opened = " open" if root else ""
-        role_tag = "tag-red" if row["角色"] == "根阻塞" else "tag-amber"
-        return (f'<details{opened} class="chain-node" id="shared-node-{safe_id}" data-expandable{edge} '
-                f'data-impact-direct="{_escape(row["直接阻塞"])}" '
-                f'data-impact-indirect="{_escape(row["间接影响"])}" '
-                f'data-impact-total="{_escape(row["总影响"])}">'
-                f'<summary><span class="session-identifier">会话 {safe_id}</span> '
-                f'<span class="tag {role_tag}">{_escape(row["角色"])}</span> {_escape(" · ".join(bits))} '
-                f'<button class="button" type="button" data-open-session="{safe_id}" aria-haspopup="dialog" '
-                f'aria-label="查看会话 {safe_id} 详情">详情</button>'
-                f'<button class="button button-copy" type="button" data-copy="{safe_id}">复制会话</button>'
-                f'</summary>{body}</details>')
-
-    roots = "".join(node(session_id, root=True) for session_id, row in rows.items()
-                    if row["角色"].startswith("根阻塞"))
-    unplaced = "".join(node(session_id) for session_id in rows if session_id not in visited)
-    if unplaced:
-        unplaced = '<p class="note">以下为未关联到根节点的已观测会话及关系。</p>' + unplaced
-    return note + f'<div id="shared-blocking-tree">{roots}{unplaced}</div>'
+    edge_list = (f'<details id="blockingEdgeList"><summary>已观测阻塞关系（{edge_count} 条）</summary>'
+                 '<ol aria-label="阻塞者指向等待者"></ol></details>' if edge_count else "")
+    return f'{note}{edge_list}<div id="shared-blocking-tree">{"".join(fragments)}</div>'
 
 
 def _postgresql_blocking_tree(section: ReportSection) -> str:
@@ -1272,7 +1329,7 @@ def _local_snapshot(value: str) -> str:
     try:
         parsed = datetime.fromisoformat(value)
         if parsed.tzinfo is None:
-            return parsed.isoformat(sep=" ", timespec="seconds") + " (时区未知)"
+            return parsed.isoformat(sep=" ", timespec="seconds")
         return parsed.astimezone().isoformat(sep=" ", timespec="seconds")
     except ValueError:
         return value

@@ -1,5 +1,6 @@
 """Offline regression for P5 influence, independent concurrency and text-only plans."""
 import json
+import re
 from dataclasses import asdict, replace
 
 import pytest
@@ -34,10 +35,19 @@ def test_real_chain_shape_has_two_propagators_and_preserves_edges():
     value.details["priority_candidates"] = build_priority_candidates(value, include_blocking_victims=True)
     model = build_report_model(value, build_incident_summary(value))
     top = next(s for s in model.sections if s.section_id == "wb-top-impact").tables[0].rows
-    assert top[0][1:3] == ("56", "根阻塞") and "下游影响 99" in top[0][3]
-    assert top[1][1:3] == ("57", "中间阻塞") and "下游影响 98" in top[1][3]
+    assert top[0][1:] == ("56", "根阻塞", "直接 1 · 间接 98 · 总影响 99")
+    tree = next(s for s in model.sections if s.section_id == "wb-shared-tree").tables[0]
+    nodes = {row[0]: dict(zip(tree.headers, row, strict=True)) for row in tree.rows}
+    assert nodes["57"]["角色"] == "中间阻塞"
+    assert nodes["57"]["主阻塞者"] == "56"
+    for sid, counts in (("56", ("1", "98", "99")), ("57", ("98", "0", "98"))):
+        assert tuple(nodes[sid][key] for key in ("直接阻塞", "间接影响", "总影响")) == counts
     page = HtmlReportRenderer().render(model)
-    assert "直接阻塞 98" in page and "下游影响 99" in page
+    edges = re.findall(r'data-blocking-parent="(\d+)" data-blocking-child="(\d+)"', page)
+    assert len(edges) == 99 and set(edges) == {(k, str(v)) for k, children in graph["children"].items()
+                                               for v in children}
+    assert sorted(re.findall(r'id="shared-node-(\d+)"', page), key=int) == list(map(str, range(56, 156)))
+    assert '<details id="blockingEdgeList">' in page and 'id="shared-node-57" data-blocking-parent="56"' in page
     assert {"BLOCKING", "HIGH_CONCURRENCY"} <= {f.title for f in value.findings}
 
 

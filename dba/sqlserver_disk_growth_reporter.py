@@ -81,7 +81,6 @@ def _file_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
 def sqlserver_disk_sections(report: DiagnosticReport, *, transaction_sql: tuple[ReportCodeBlock, ...] = ()) -> list[ReportSection]:
     details: dict[str, Any] = getattr(report, "details")
     other, log = details["other"], details["log"]
-    vlf = other["vlf"]
     temp_sessions = other["temp_sessions"]
     eligible = max((row.get("eligible_session_count") or 0 for row in temp_sessions), default=0)
     tx_logs = [{**row, "session_list": ", ".join(str(sid) for sid in row["session_ids"])}
@@ -105,7 +104,7 @@ def sqlserver_disk_sections(report: DiagnosticReport, *, transaction_sql: tuple[
                     *([("已采集最大数据文件",
                         f"{_show(largest_data['file_name'])} · {_show(largest_data['size_bytes'], 'bytes')}")] if largest_data else [])),
             tables=(ReportTable(("观察项", "对象或数值", "复核建议"), observations),) if observations else ()),
-        ReportSection("sqlserver-disk-log", "事务日志与 VLF",
+        ReportSection("sqlserver-disk-log", "事务日志",
             summary=("SQLPERF 返回的容量与比例用于字节估算。" if log.get("normalization") == "SQLPERF_ESTIMATE"
                      else "") + "日志复用等待为上次检查点的原生原因。备份时间来自本机可见 msdb 历史。",
             fields=(("恢复模式", _show(log.get("recovery_model_desc"))),
@@ -113,15 +112,9 @@ def sqlserver_disk_sections(report: DiagnosticReport, *, transaction_sql: tuple[
                     ("日志已使用", _show(log.get("log_used_bytes"), "bytes")),
                     ("日志使用率", _show(log.get("log_used_percent"), "%")),
                     ("日志复用等待", _REUSE_STATUS.get(log.get("log_reuse_wait_desc"), _show(log.get("log_reuse_wait_desc")))),
-                    *(() if not vlf.get("log_truncation_holdup_reason") or
-                       vlf["log_truncation_holdup_reason"] == log.get("log_reuse_wait_desc") else
-                      (("日志状态 DMV 截断等待", _show(vlf["log_truncation_holdup_reason"])),)),
                     ("CDC", _show(log.get("is_cdc_enabled"), "bool")),
                     ("本机最后日志备份", _show(log.get("last_log_backup_time"), "time")
-                     if other["log_backup_status"] == "AVAILABLE" else DISK_STATES[other["log_backup_status"]]),
-                    ("VLF 采集", DISK_STATES[other["vlf_status"]]),
-                    ("VLF 总数", _show(vlf.get("total_vlf_count"))), ("活动 VLF", _show(vlf.get("active_vlf_count"))),
-                    ("活动 VLF 对应容量", _show(vlf.get("active_log_size_mb"), "megabytes")))),
+                     if other["log_backup_status"] == "AVAILABLE" else DISK_STATES[other["log_backup_status"]]))),
         ReportSection("sqlserver-disk-files", "目标库文件",
             summary="数据文件的已用及已分配内剩余来自 FILEPROPERTY。",
             tables=_table(_file_rows([row for row in details["space"] if row["source"] == "disk_files"]), (

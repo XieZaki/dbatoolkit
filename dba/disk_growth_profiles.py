@@ -40,9 +40,11 @@ _PG_OPTIONAL = ("disk_relations", "disk_wal_settings", "disk_archiver", "disk_re
 _ORACLE_REQUIRED = ("disk_tablespaces", "disk_files", "disk_temp")
 _ORACLE_COMMON = ("disk_redo", "disk_fra", "disk_fra_usage", "disk_archive", "disk_archive_volume",
                   "disk_segments")
-_ORACLE_LEGACY = _ORACLE_COMMON + ("disk_undo", "disk_transactions", "disk_temp_sessions", "disk_reclaim_files_legacy")
+_ORACLE_LEGACY = _ORACLE_COMMON + ("disk_undo", "disk_transactions", "disk_temp_sessions", "disk_reclaim_files_legacy",
+                                   "disk_reclaim_tail_segments_legacy")
 _ORACLE_CDB = ("disk_scope",) + _ORACLE_COMMON + ("disk_undo_container", "disk_transactions_container",
-                                               "disk_temp_sessions_container", "disk_reclaim_files")
+                                               "disk_temp_sessions_container", "disk_reclaim_files",
+                                               "disk_reclaim_tail_segments")
 _ORACLE_INSTANCE_TEMP = ("disk_tablespaces", "disk_files", "disk_temp_instance")
 
 DISK_GROWTH_SQL_PROFILES: dict[str, DiskGrowthSqlProfile] = {

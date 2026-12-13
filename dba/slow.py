@@ -35,6 +35,7 @@ from dba.slow_profiles import (
     optional_collectors_for_adapter,
     profile_for_adapter,
     required_collectors_for_adapter,
+    sampled_session_capacity,
     slow_reconnect_failure,
 )
 from dba.sqlserver import SQLServerAdapter
@@ -809,6 +810,9 @@ def build_slow_report(
                 "sqlserver_long_transaction_seconds": settings.sqlserver_long_transaction_seconds,
                 "compatibility": "Only SQL Server 2022 tested; 2008 R2+ is a compatibility target.",
                 "concurrency": concurrency,
+                "session_capacity": sampled_session_capacity(
+                    results, len(session_map), "实例内可见用户会话，排除采集连接",
+                    "sys.configurations.user connections / @@MAX_CONNECTIONS"),
                 "top_requests": requests[: settings.slow_top_n],
                 "all_sessions": sessions,
                 "all_requests": requests,

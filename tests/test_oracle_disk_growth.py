@@ -108,6 +108,12 @@ def write_inventory(path: Path) -> FakeDriver:
             "min_extlen": 64 * 1024, "online_status": "ONLINE", "tablespace_status": "ONLINE",
             "contents": "PERMANENT", "hwm_end_block": 524288, "free_blocks": 131072, "invalid_extents": 0,
             "highest_free_end": 655360, "tail_start_block": 524288, "autoextensible": "YES", "maxbytes": 8 * GIB}],
+        "disk_reclaim_tail_segments": [{
+            "database_name": "DISK", "con_id": 1, "con_name": "CDB$ROOT", "tablespace_name": "APP", "file_id": 9,
+            "relative_fno": 9, "file_name": "+DATA/DISK_STBY/app.dbf", "size_bytes": 5 * GIB, "owner": "APP",
+            "segment_name": "ORDERS_TAIL", "segment_type": "TABLE PARTITION", "partition_name": "P202612",
+            "block_id": 524160, "blocks": 128, "extent_bytes": 128 * 8192, "end_block_exclusive": 524288,
+            "segment_count": 1, "segment_rank": 1}],
         "disk_temp_instance": [{"tablespace_name": "TEMP", "shared": "LOCAL_FOR_ALL", "inst_id": 2,
                                 "size_bytes": GIB, "allocated_bytes": GIB, "used_bytes": GIB // 2, "free_bytes": GIB // 2}],
         "disk_temp_sessions_container": [{"inst_id": 2, "con_id": 1, "sid": 71, "serial_number": 639,
@@ -186,6 +192,10 @@ def test_oracle_single_run_produces_matching_reports_and_native_errors(tmp_path:
     assert reclaim["tail_free_bytes"] == GIB and reclaim["hwm_bytes"] == 4 * GIB
     assert reclaim["estimated_shrink_bytes"] == GIB - 64 * 1024
     assert page.count("+DATA/DISK_STBY/app.dbf") == 1 and 'id="space-reclaim"' in page
+    tail = report["space_reclaim"]["tail_segments"]
+    assert tail["status"] == "AVAILABLE" and tail["rows"][0]["end_offset_bytes"] == 4 * GIB
+    assert "APP.ORDERS_TAIL" in cli and "ORDERS_TAIL" in page and 'id="oracle-tail-segments"' in page
+    assert sum(name == "disk_reclaim_tail_segments" for name, _ in driver.connection.calls) == 1
     tx = report["other"]["transactions"][0]
     assert report["space"][0]["allocated_bytes"] == 5 * GIB
     assert report["space"][0]["allocated_free_bytes"] == GIB
@@ -207,6 +217,9 @@ def test_oracle_single_run_produces_matching_reports_and_native_errors(tmp_path:
     ("disk_temp_sessions_container", "ORA-01031: insufficient privileges", "权限不足"),
     ("disk_undo_container", "ORA-01013: user requested cancel of current operation", "超时"),
     ("disk_temp_instance", "ORA-00904: invalid identifier", "采集失败"),
+    ("disk_reclaim_tail_segments", "ORA-01031: insufficient privileges", "权限不足"),
+    ("disk_reclaim_tail_segments", "ORA-01013: user requested cancel of current operation", "超时"),
+    ("disk_reclaim_tail_segments", "ORA-00904: invalid identifier", "采集失败"),
 ])
 def test_oracle_failed_collectors_preserve_later_evidence(
     tmp_path: Path, capsys: Any, collector: str, error: str, label: str,
@@ -228,6 +241,23 @@ def test_oracle_failed_collectors_preserve_later_evidence(
     assert ("核心采集不完整" if required else "核心采集完整") in cli
     for value in (error.split(":", 1)[0], label):
         assert value in page and value in cli
+
+
+def test_oracle_tail_dependency_denial_preserves_native_error_and_file_catalog(tmp_path: Path, capsys: Any) -> None:
+    inventory, settings, html = (tmp_path / name for name in ("inventory.yaml", "settings.yaml", "oracle.html"))
+    driver = write_inventory(inventory)
+    write_settings(settings)
+    driver.connection.fail["disk_reclaim_files"] = RuntimeError('ORA-00942: table or view "SYS"."DBA_EXTENTS" does not exist')
+    assert run_example(inventory, html, driver, settings) == 0
+    report = json.loads(html.with_suffix(".json").read_bytes())["report"]["details"]
+    tail = report["space_reclaim"]["tail_segments"]
+    assert tail["dependency_source"] == "disk_reclaim_files"
+    assert tail["status"] == "NOT_EXECUTED" and tail["dependency_status"] == report["space_reclaim"]["files"]["status"]
+    assert "database_error" not in tail and report["space_reclaim"]["files"]["database_error"]["vendor_code"] == "ORA-00942"
+    assert not tail["rows"] and len(report["other"]["datafiles"]) == 1
+    assert not any(name == "disk_reclaim_tail_segments" for name, _ in driver.connection.calls)
+    for output in (html.read_text(encoding="utf-8"), capsys.readouterr().out):
+        assert "SYS.DBA_EXTENTS" in output and "未执行 · 依赖的数据文件高水位证据" in output
 
 def test_oracle_archive_window_uses_first_visible_completion_and_includes_deleted_input() -> None:
     query = (ROOT / "sql/oracle/disk_archive_volume.sql").read_text(encoding="utf-8")

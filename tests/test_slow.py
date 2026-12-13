@@ -510,7 +510,8 @@ def test_synthetic_workbench_timestamps_reconcile_with_sample_window(snapshot: d
     original = asdict(value)
     model = build_report_model(value, build_incident_summary(value))
     transactions = next(section for section in model.sections if section.section_id == "transaction-analysis")
-    assert "2026-11-09 23:59:59 (时区未知)" in transactions.tables[0].rows[0]
+    assert "2026-11-09 23:59:59" in transactions.tables[0].rows[0]
+    assert "2026-11-09T23:59:59" == value.details["transactions"][0]["transaction_begin_time"]
     assert asdict(value) == original
 
 
@@ -553,6 +554,10 @@ def test_workbench_distinguishes_missing_memory_and_unverified_blocking(event: s
     ))
     assert metrics["当前等待事件"] == expected
     assert {"资源判断", "阻塞者"}.isdisjoint(metrics)
+    if event:
+        assert metrics["等待说明"] == "正在等待查询内存授予，持续性和原因待核实"
+    else:
+        assert "等待说明" not in metrics
     quality = next(section for section in model.sections if section.section_id == "collection-quality").tables[0]
     request_sample = next(row for row in quality.rows if row[0] == "活动请求（active_requests）")
     assert request_sample[2] == "已达到采集行数上限"
@@ -568,6 +573,8 @@ def test_workbench_reports_observed_blocking_without_claiming_missing_lock_timin
     assert metrics["阻塞者"] == "51" and metrics["当前等待时长"] == "未采集"
     assert metrics["当前等待事件"].startswith("LCK_M_X")
     assert "资源判断" not in metrics
+    assert metrics["等待说明"] == "当前锁等待时长未采集，无法计算占比"
+    assert "%" not in "".join(metrics.values())
 
 
 def mixed_waitfor_resource_fixture() -> Any:
@@ -640,8 +647,10 @@ def test_sqlserver_resource_cards_show_observed_request_costs_and_keep_transacti
     assert all(text not in activity for text in (
         "CPU 时间", "逻辑读取", "物理读取", "写入", "等待类型", "等待时间", "LCK_M_X", "阻塞者",
     ))
-    assert "直接阻塞者" in blocking and "层级" in blocking
-    assert all(text not in blocking for text in ("LCK_M_X", "等待", "02:40:00", "事务", "CPU 时间"))
+    root = blocking.split('id="shared-node-51"', 1)[1].split("</details>", 1)[0]
+    assert 'id="shared-node-55" data-blocking-parent="51" data-blocking-child="55"' in root
+    assert "直接 1 · 间接 0 · 总影响 1" in root
+    assert all(text not in blocking for text in ("LCK_M_X", "当前等待时长", "02:40:00", "事务", "CPU 时间"))
     assert all(text in transactions for text in (
         "510", "02:40:00", "读写事务", "活动中", "已确认", 'href="#current-request-002"',
         '<a href="#transaction-start-source">SQL Server 事务 DMV</a>',
@@ -655,7 +664,8 @@ def test_sqlserver_resource_cards_show_observed_request_costs_and_keep_transacti
     assert "自开始累计至采集时刻的值，不是采样区间增量" in sql_list
     headings = re.findall(r'id="(?:current-request|sql-resource)-\d+">.*?</h2>', region, re.DOTALL)
     assert len(headings) == 4 and all('class="badge INFO"' not in heading for heading in headings)
-    assert 'class="tag tag-red">高优先级' in page.split('id="root-assessment"', 1)[1].split('id="current-requests"', 1)[0]
+    assert 'class="status-pill danger"' in page and '需关注 · 高</span>' in page
+    assert "锁与阻塞" in page.split('id="root-assessment"', 1)[1].split('id="current-requests"', 1)[0]
     assert "请求采样范围" not in performance and "00:01:31" not in performance and "<code>" not in performance
     assert "0 ms" in performance and "02:40:00" in performance
     assert asdict(value) == original
@@ -700,9 +710,10 @@ def test_sqlserver_concurrency_report_matches_json_requests_and_keeps_sql_copy_i
     assert 'id="diagnosis-sql-concurrency"' in diagnosis and 'href="#current-request-001"' in diagnosis
     activity = page.split('id="current-requests"', 1)[1].split('id="blocking-chain"', 1)[0]
     bodies = [unescape(sql) for sql in re.findall(r"<code>(.*?)</code>", activity, re.DOTALL)]
-    pool = dict(re.findall(r'<span data-copy-key="([^"]+)" data-copy-value="([^"]*)">', page))
-    copies = [unescape(pool[value] if kind else value)
-              for kind, value in re.findall(r'data-copy(-key)?="([^"]*)"', activity)]
+    pool = dict(re.findall(r'<span data-copy-key="(\d+)" data-copy-value="([^"]*)"></span>', page))
+    buttons = re.findall(r'data-copy(-key)?="([^"]*)"', activity)
+    assert len(pool) == 2 and sum(bool(key) for key, _ in buttons) == 5
+    copies = [unescape(pool[value] if key else value) for key, value in buttons]
     assert bodies == copies == [row["statement_sql_text"] for row in exported]
     assert asdict(value) == original
 
@@ -1454,7 +1465,7 @@ def test_cli_diagnose(tmp_path: Path, capsys: pytest.CaptureFixture[str], active
     assert payload["incident_summary"]["data_completeness"] == "COMPLETE"
     assert payload["incident_summary"]["report_path"] == str(output)
     html = output.read_text(encoding="utf-8")
-    assert "<span>诊断总览</span>" in html and "<span>阻塞分析</span>" in html and "阻塞关系图" in html
+    assert "<span>诊断总览</span>" in html and "<span>阻塞分析</span>" in html and "阻塞树" in html
     timings = payload["diagnostic_timings_ms"]
     assert payload["report"]["details"]["diagnostic_timings_ms"] == timings
     assert timings["time_to_first_summary_ms"] is None

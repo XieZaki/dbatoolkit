@@ -1,4 +1,5 @@
 SELECT 'THREADS' AS client_host_source, t.processlist_id, t.thread_id, t.processlist_user AS user_name,
+    @@GLOBAL.max_connections AS session_limit,
     t.processlist_host AS host_raw, t.processlist_db AS database_name,
     t.processlist_command AS command_name, t.processlist_time AS time_seconds,
     t.processlist_state AS state_name,

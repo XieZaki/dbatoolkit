@@ -90,8 +90,14 @@ def test_oracle_inventory_coverage_and_report(scenario: str, matched: int, compl
     assert files["inventory_visible_file_count"] == 4
     overview, main, technical = disk_reclaim_sections(
         {"space_reclaim": evidence, "other": other}, DatabaseType.ORACLE, ReportSection("overview", "总览"))
-    assert {row[1] for row in main.tables[0].rows} == {row["file_name"] for row in ordinary}
-    assert sum(row[5] != "未核验" for row in main.tables[0].rows) == matched
+    table = main.tables[0]
+    id_col, name_col, estimate_col = (table.headers.index(label) for label in ("文件 ID", "文件", "保守估算可收缩"))
+    assert {(row[id_col], row[name_col]) for row in table.rows} == {
+        (str(row["file_id"]), row["file_name"]) for row in ordinary
+    }
+    assert sum(row[estimate_col] != "未核验" for row in table.rows) == matched
+    assert {row[estimate_col] for row in table.rows if row[estimate_col] != "未核验"} == {"152.00 KiB"}
+    assert sum(row["estimated_shrink_bytes"] or 0 for row in files["rows"]) == matched * 19 * 8192
     assert len(technical.tables[0].rows) == 4
     assert ("已核验小计" in overview.metrics[3].label) is not complete
     assert (overview.metrics[3].ratio is not None) == complete
@@ -106,9 +112,10 @@ def test_oracle_inaccessible_view_comes_from_native_message() -> None:
                                      "oracle_disk_modern")
     assert evidence["files"]["inaccessible_view"] == "SYS.DBA_EXTENTS"
     assert evidence["files"]["database_error"] == error
-    _, main = disk_reclaim_sections({"space_reclaim": evidence, "other": other}, DatabaseType.ORACLE,
-                                    ReportSection("overview", "总览"))
+    _, main, tail = disk_reclaim_sections({"space_reclaim": evidence, "other": other}, DatabaseType.ORACLE,
+                                          ReportSection("overview", "总览"))
     assert "ORA-00942 · SYS.DBA_EXTENTS" in main.fields[0][1]
+    assert tail.fields[0][1] == "未执行 · 依赖的数据文件高水位证据不可用"
 
 
 @pytest.mark.parametrize("fail_second", [False, True])
@@ -223,15 +230,18 @@ def test_postgresql_heap_model_uses_fillfactor_and_rejects_stale_stats() -> None
     query = re.sub(r"COALESCE\(\(SELECT option_value::integer FROM pg_catalog\.pg_options_to_table\(c\.reloptions\)"
                    r"\s+WHERE option_name = 'fillfactor'\), 100\)", "c.fillfactor", query)
     assert "pg_options_to_table" not in query
+    query = query.replace("pg_catalog.current_database()", "current_database()")
     query = query.replace("::integer", "").replace("::bigint", "").replace("BOOL_OR(", "MAX(")
     with sqlite3.connect(":memory:") as connection:
         connection.row_factory = sqlite3.Row
         connection.create_function("current_setting", 1, lambda _: 8192)
+        connection.create_function("current_database", 0, lambda: "db")
         connection.create_function("GREATEST", -1, lambda *values: max(value for value in values if value is not None))
         connection.executescript("""
             ATTACH DATABASE ':memory:' AS pg_catalog;
             CREATE TABLE pg_catalog.pg_class (oid, relnamespace, relname, relpages, reltuples, reltoastrelid,
-                fillfactor, relkind, relpersistence, relam, relispartition);
+                fillfactor, relkind, relpersistence, relam, relispartition, relfilenode, reltablespace);
+            CREATE TABLE pg_catalog.pg_database (oid, datname, dattablespace);
             CREATE TABLE pg_catalog.pg_namespace (oid, nspname);
             CREATE TABLE pg_catalog.pg_stat_all_tables (relid, last_analyze, last_autoanalyze, n_mod_since_analyze, n_live_tup);
             CREATE TABLE pg_catalog.pg_am (oid, amname);
@@ -239,8 +249,9 @@ def test_postgresql_heap_model_uses_fillfactor_and_rejects_stale_stats() -> None
             CREATE TABLE pg_catalog.pg_stats (schemaname, tablename, attname, inherited, null_frac, avg_width);
             INSERT INTO pg_catalog.pg_namespace VALUES (1,'demo');
             INSERT INTO pg_catalog.pg_am VALUES (2,'heap');
-            INSERT INTO pg_catalog.pg_class VALUES (3,1,'dense',100,1000,0,100,'r','p',2,1),
-                (4,1,'reserved',100,1000,0,75,'r','p',2,0),(5,1,'stale',100,1000,0,100,'r','p',2,0);
+            INSERT INTO pg_catalog.pg_database VALUES (20,'db',30);
+            INSERT INTO pg_catalog.pg_class VALUES (3,1,'dense',100,1000,0,100,'r','p',2,1,103,0),
+                (4,1,'reserved',100,1000,0,75,'r','p',2,0,104,31),(5,1,'stale',100,1000,0,100,'r','p',2,0,105,0);
             INSERT INTO pg_catalog.pg_stat_all_tables VALUES
                 (3,'2026-12-09',NULL,0,1000),(4,'2026-12-09',NULL,0,1000),(5,'2026-12-09',NULL,101,1000);
             INSERT INTO pg_catalog.pg_attribute VALUES (3,1,0,'i','id'),(4,1,0,'i','id'),(5,1,0,'i','id');
@@ -250,4 +261,7 @@ def test_postgresql_heap_model_uses_fillfactor_and_rejects_stale_stats() -> None
         rows = list(connection.execute(query))
     assert [row["table_name"] for row in rows] == ["dense", "reserved", "stale"]
     assert rows[0]["estimated_bloat_bytes"] > rows[1]["estimated_bloat_bytes"] > 0
+    assert [(row["database_oid"], row["schema_oid"], row["filenode"], row["tablespace_oid"]) for row in rows] == [
+        (20, 1, 103, 30), (20, 1, 104, 31), (20, 1, 105, 30),
+    ]
     assert rows[2]["estimated_bloat_bytes"] is None and rows[2]["statistics_status"] == "STALE_STATS"

@@ -16,7 +16,7 @@ _LOCK_RESOURCE_PREFIXES = (
 
 _VISIBLE_CHILDREN = 3
 _LOCK_COLUMNS = ("阻塞者", "等待者", "数据库", "Schema", "表名", "持有锁模式", "请求锁模式",
-                 "锁类型", "等待时长", "原生资源", "授予状态", "证据状态", "对象解析状态")
+                 "锁类型", "等待时长", "锁信息", "授予状态", "证据状态", "对象解析状态")
 _SQLSERVER_KEY = re.compile(r"KEY:\s*(\d+):(\d+)\s*(\([^)]*\))", re.IGNORECASE)
 
 
@@ -50,6 +50,8 @@ def _shared_tree(details: dict[str, Any]) -> ReportSection | None:
     children = {str(key): [str(child) for child in value] for key, value in (graph.get("children") or {}).items()}
     parents = {str(key): [str(parent) for parent in value] for key, value in (graph.get("parents") or {}).items()}
     impact = {str(row.get("node")): row for row in graph.get("impact") or [] if isinstance(row, dict)}
+    for children_of_node in children.values():
+        children_of_node.sort(key=lambda child: -impact.get(child, {}).get("total", 0))
     nodes = graph.get("nodes") if isinstance(graph.get("nodes"), dict) else {}
     roots = [str(root) for root in graph.get("roots") or []]
     complete = graph.get("completeness") == "COMPLETE"
@@ -89,12 +91,14 @@ def _shared_tree(details: dict[str, Any]) -> ReportSection | None:
     seen: set[str] = set()
 
     def walk(node: str, primary: str) -> None:
-        if node in seen:
-            return
-        seen.add(node)
-        rows.append(row_for(node, primary))
-        for child in children.get(node, []):
-            walk(child, node)
+        pending = [(node, primary)]
+        while pending:
+            current, parent = pending.pop()
+            if current in seen:
+                continue
+            seen.add(current)
+            rows.append(row_for(current, parent))
+            pending.extend((child, current) for child in reversed(children.get(current, [])))
 
     for root in roots:
         walk(root, "")
@@ -109,6 +113,9 @@ def _shared_tree(details: dict[str, Any]) -> ReportSection | None:
         summary = "阻塞拓扑不完整，未观测关系无法确认。"
     if graph.get("truncated"):
         summary += " 采样已截断，不能把候选根当成已确认的全库根因。"
+    unbound = set(details.get("oracle_unbound_blocker_keys") or [])
+    if graph.get("engine") == "oracle":
+        unbound.update(graph.get("unresolved_nodes") or [])
     return ReportSection(
         "wb-shared-tree", "阻塞关系树", summary=summary,
         fields=(("完整性", str(graph.get("completeness") or "UNKNOWN")),
@@ -116,6 +123,7 @@ def _shared_tree(details: dict[str, Any]) -> ReportSection | None:
         tables=(ReportTable(
             ("会话", "角色", "用户", "状态", "主阻塞者", "其他阻塞者", "直接阻塞", "间接影响", "总影响", "子节点"),
             tuple(rows),
+            row_states=tuple("unverified" if row[0] in unbound else "" for row in rows) if unbound else (),
         ),),
     )
 
@@ -202,15 +210,25 @@ def _lock_board(report: DiagnosticReport, details: dict[str, Any]) -> ReportSect
     if locks.get("association_status") == "PARTIAL" or (
             locks.get("association_status") == "UNKNOWN" and (rows or unmatched)):
         limits.append("请求与锁 DMV 的关联不完整。")
+    if engine == "oracle" and details.get("oracle_lock_evidence_reason"):
+        reason = str(details["oracle_lock_evidence_reason"])
+        labels = {
+            "optional lock query failed": "锁明细采集失败，原生错误见采集记录。",
+            "optional lock sample truncated": "锁明细采样截断。",
+            "optional lock query not executed": "锁明细未执行，仍保留会话阻塞关系。",
+            "some observed edges have no matching native lock pair": "部分阻塞关系未关联到原生锁对。",
+        }
+        limits.append(labels.get(reason, reason))
     if not rows and not limits:
         return None
-    shown = rows[:50]
-    omitted = len(rows) - len(shown)
-    if omitted:
-        limits.append(f"显示 {len(shown)} 条，其余 {omitted} 条见 JSON。")
+    hidden = {"postgresql": {"授予状态"}, "sqlserver": set()}.get(engine, {"证据状态", "授予状态"})
+    columns = tuple(index for index, label in enumerate(_LOCK_COLUMNS) if label not in hidden)
+    headers = tuple("阻塞关系" if engine == "postgresql" and _LOCK_COLUMNS[i] == "证据状态"
+                    else _LOCK_COLUMNS[i] for i in columns)
     return ReportSection(
-        "wb-lock-board", "锁资源", summary=" ".join(limits),
-        tables=(ReportTable(_LOCK_COLUMNS, tuple(shown)),) if shown else (),
+        "wb-lock-board", "锁信息", summary=" ".join(limits),
+        tables=(ReportTable(headers,
+                            tuple(tuple(row[index] for index in columns) for row in rows)),) if rows else (),
     )
 
 
@@ -292,7 +310,8 @@ def _postgres_locks(details: dict[str, Any]) -> list[tuple[str, ...]]:
             _cell(lock.get("locktype")),
             f"{wait:,} ms" if type(wait) is int else "", native,
             _lock_statuses("已授予" if held_mode else None, "等待授予" if lock.get("granted") is False else None),
-            {"HARD": "持有关系已核验", "SOFT": "等待队列已核验"}.get(str(edge.get("relation_type")), "未核验"),
+            {"HARD": "硬阻塞（HARD · 已授予冲突锁）",
+             "SOFT": "软阻塞（SOFT · 等待队列前序）"}.get(str(edge.get("relation_type")), "未核验"),
             _cell(lock.get("object_resolution")) or ("已解析" if table else ""),
         ))
     return rows
@@ -307,10 +326,16 @@ def _oracle_locks(details: dict[str, Any]) -> list[tuple[str, ...]]:
         if not isinstance(lock, dict):
             continue
         table = lock.get("object_name") or ""
-        native = "" if table else f"{lock.get('lock_type')} ({lock.get('lock_id1')}, {lock.get('lock_id2')})"
+        native = f"{lock.get('lock_type')} ({lock.get('lock_id1')}, {lock.get('lock_id2')})"
+        if lock.get("object_id_source"):
+            native += f" · {lock['object_id_source']}={lock['object_id']}"
+        inst = lock.get("inst_id")
+        blocker = ":".join(str(lock[field]) for field in ("blocker_sid", "blocker_serial_number")
+                           if lock.get(field) is not None)
+        blocked = ":".join(str(lock[field]) for field in ("blocked_sid", "blocked_serial_number")
+                           if lock.get(field) is not None)
         rows.append((
-            f"{lock.get('inst_id')}:{lock.get('blocker_sid')}",
-            f"{lock.get('inst_id')}:{lock.get('blocked_sid')}",
+            f"{inst}:{blocker}", f"{inst}:{blocked}",
             _cell(lock.get("database_name")), _cell(lock.get("object_schema")), _cell(table),
             _cell(lock.get("held_mode")), _cell(lock.get("request_mode")), _cell(lock.get("lock_type")),
             f"{lock['current_wait_us'] / 1000:,.3f} ms" if type(lock.get("current_wait_us")) is int else "", native,

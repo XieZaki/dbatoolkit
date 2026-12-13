@@ -14,10 +14,11 @@ SELECT TO_NUMBER(SYS_CONTEXT('USERENV', 'INSTANCE')) AS inst_id,
  q.rows_processed AS sql_cumulative_rows_processed,
  s.port AS client_port, s.process AS client_process, s.osuser, s.action,
  s.module, s.machine, s.program, s.username, s.event, s.wait_class, s.state,
- s.status AS session_status,
+ s.status AS session_status, s.sql_exec_start,
+ CASE WHEN s.state = 'WAITING' THEN s.wait_time_micro END AS current_wait_us,
  CASE WHEN q.sql_text IS NULL OR LENGTH(q.sql_text) >= 1000
    OR LENGTH4(q.sql_text) > 1000/*dba_text_chars*/ THEN 1 ELSE 0 END AS sql_text_truncated,
- s.blocking_session, s.blocking_instance
+ s.blocking_session_status, s.blocking_session, s.blocking_instance
 FROM v$session s LEFT JOIN v$sql q
  ON q.sql_id = s.sql_id AND q.child_number = s.sql_child_number
 WHERE s.type = 'USER' AND s.status = 'ACTIVE'

@@ -25,6 +25,8 @@ from dba.reporting.normalizers import (
     display_label,
     display_message,
     display_value,
+    oracle_capacity_fields,
+    oracle_session_label,
     postgresql_client_source,
 )
 from dba.sql_text_evidence import plan_reference_skip_reason, sql_text_evidence_label
@@ -650,6 +652,38 @@ def render_top_sql_human(data: Any) -> str:
     return _localize_console_text("\n".join(lines))
 
 
+def render_oracle_session_resources(details: dict[str, Any]) -> str:
+    fields = oracle_capacity_fields(details["session_capacity"])
+    lines = [f"{label}：{value}（{scope}）" for label, value, scope in fields]
+    for sample in details.get("samples", []):
+        if sample.get("collector") not in {"session_capacity", "session_metrics"} or sample.get("success"):
+            continue
+        error = sample.get("database_error") or {}
+        status = {"PERMISSION_DENIED": "功能受限", "TIMEOUT": "采集超时", "CANCELLED_CONFIRMED": "查询已取消"}.get(
+            str(error.get("error_category")), "采集失败")
+        message = redact(error.get("message") or sample.get("error_message") or sample.get("error_type") or "")
+        code = str(error.get("vendor_code") or "")
+        label = "会话容量" if sample["collector"] == "session_capacity" else "会话资源"
+        if code and code not in message:
+            message = f"{code} · {message}"
+        lines.append(f"{label}：{status} · {message}".rstrip(" ·"))
+        for key, field in (("sqlstate", "SQLSTATE"), ("detail", "详情"), ("hint", "提示"),
+                           ("context", "上下文"), ("guidance", "核查")):
+            if error.get(key):
+                lines.append(f"  {field} {redact(error[key])}")
+        timeout = error.get("timeout")
+        if isinstance(timeout, dict):
+            lines.append("  " + " · ".join(
+                f"{field} {redact(timeout[key])}" for key, field in (
+                    ("script_path", "SQL"), ("execution_phase", "阶段"), ("elapsed_ms", "耗时 ms"),
+                    ("timeout_seconds", "上限 s"), ("effective_timeout_seconds", "有效超时 s"),
+                    ("cancellation_status", "取消状态"), ("connection_status", "连接状态"),
+                    ("mechanism", "取消机制"), ("cancellation_reason", "取消原因"),
+                ) if timeout.get(key) is not None
+            ))
+    return "\n".join(lines)
+
+
 def render_emergency_triage(report: DiagnosticReport, candidates: tuple[dict[str, Any], ...] = (),
                            *, capture_started_at: str, slow_threshold: int = 10) -> str:
     """Render the bounded Chinese first-pass response from current evidence."""
@@ -716,7 +750,9 @@ def render_emergency_triage(report: DiagnosticReport, candidates: tuple[dict[str
             if report.instance.db_type.value == "oracle":
                 oracle_native_only = [row for row in shared["native_edges"] if row["status"] != "OBSERVED"]
                 for row in oracle_native_only[:5]:
-                    lines.append(f"原生阻塞观察（待核验）：{row['blocked']} ← {row['blocker']} · {row['status']}")
+                    waiter = oracle_session_label(str(row["blocked"]), row["native"], side="blocked")
+                    holder = oracle_session_label(str(row["blocker"]), row["native"], side="blocker")
+                    lines.append(f"原生阻塞观察（待核验）：{waiter} ← {holder} · {row['status']}")
             if report.instance.db_type.value == "mysql":
                 unbound = [row for row in details.get("active_requests", ())
                            if row.get("request_session_identity") not in (None, "MATCHED")]
@@ -733,6 +769,18 @@ def render_emergency_triage(report: DiagnosticReport, candidates: tuple[dict[str
         if report.instance.db_type.value == "oracle" and type(longest_oracle_wait) is int:
             lines.append(f"已观察最长锁等待：{longest_oracle_wait / 1000:,.3f} ms")
         concurrency = details.get("concurrency", {})
+        capacity = details.get("session_capacity")
+        if engine == "oracle" and isinstance(capacity, dict) and "status" in capacity:
+            if not details.get("supplemental_pending"):
+                lines.append(render_oracle_session_resources(details))
+        elif isinstance(capacity, dict):
+            total_label = "总会话数" if engine == "oracle" else "已观测总会话数"
+            total = capacity.get("total")
+            maximum = capacity.get("maximum")
+            scope = capacity.get("scope", "")
+            partial = "，采样截断" if capacity.get("total_partial") else ""
+            lines.append(f"{total_label}：{total if total is not None else '未知'}（{scope}{partial}）")
+            lines.append(f"数据库最大会话数：{maximum if maximum is not None else '未知'}（{capacity.get('source', '')}）")
         if isinstance(concurrency, dict):
             count = next((concurrency[key] for key in
                           ("connected_sessions", "total_connections", "total_sessions") if key in concurrency), None)
@@ -740,7 +788,7 @@ def render_emergency_triage(report: DiagnosticReport, candidates: tuple[dict[str
                             ("blocked_requests", "blocked_sessions", "blocked_statements") if key in concurrency), None)
             tx = next((concurrency[key] for key in
                        ("open_transactions", "active_transactions", "idle_transactions") if key in concurrency), None)
-            if count is not None:
+            if count is not None and not isinstance(capacity, dict):
                 lines.append(f"活动/连接会话：{count}")
             if blocked is not None:
                 lines.append(f"阻塞会话/请求：{blocked}")
@@ -1179,10 +1227,14 @@ def render_emergency_triage(report: DiagnosticReport, candidates: tuple[dict[str
                 lines.insert(-4, f"复制槽记录：{len(slots)} 项；需人工确认用途和下游消费状态。")
     pending = bool(details.get("supplemental_pending"))
     lines.extend(("", "【证据状态】",
-                  f"应急核心证据：{'完整' if details.get('emergency_evidence_complete') else '不完整 / 未知'}",
-                  "补充证据：待采集" if pending else "补充证据：无额外查询",
-                  "采样为串行 BEST-EFFORT 快照，不是原子快照。", "=" * 52,
-                  "正在采集补充证据…" if pending else "无额外补充查询，正在生成 HTML 报告…"))
+                  f"应急核心证据：{'完整' if details.get('emergency_evidence_complete') else '不完整 / 未知'}"))
+    resources_collected = (report.scenario == "slow" and report.instance.db_type.value == "oracle"
+                           and any(row.get("collector") == "session_capacity" for row in details.get("samples", ())))
+    if not resources_collected:
+        lines.append("补充证据：待采集" if pending else "补充证据：无额外查询")
+    lines.extend(("采样为串行 BEST-EFFORT 快照，不是原子快照。", "=" * 52))
+    if not resources_collected:
+        lines.append("正在采集补充证据…" if pending else "无额外补充查询，正在生成 HTML 报告…")
     return _localize_console_text("\n".join(lines))
 
 

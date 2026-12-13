@@ -35,6 +35,7 @@ from dba.slow_profiles import (
     optional_collectors_for_adapter,
     profile_for_adapter,
     required_collectors_for_adapter,
+    sampled_session_capacity,
     slow_reconnect_failure,
 )
 from dba.sql_text_evidence import record_sql_text_evidence
@@ -480,6 +481,8 @@ def build_slow_report(instance: DatabaseInstance, results: tuple[CollectorResult
         })
     return MySQLSlowReport(instance, datetime.now(timezone.utc), "slow", tuple(findings),
         redact({"version": version, "concurrency": concurrency,
+                "session_capacity": sampled_session_capacity(
+                    results, len(sessions), "服务器内可见前台连接，排除采集连接", "@@GLOBAL.max_connections"),
                 "top_queries": top_queries, "long_running": long[:settings.slow_top_n],
                 "blocking_graph": graph, "shared_blocking_graph": shared, "roots": roots, "transactions": transactions,
                 "mysql_blocking_evidence": {"status": blocking_status, "edges": lock_edges,

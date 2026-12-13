@@ -261,6 +261,9 @@ def test_workbench_merges_key_only_for_matching_blocker_waiter_and_request() -> 
     assert rows["56"]["授予状态"] == "持有 GRANT；请求 WAIT"
     assert rows["57"]["证据状态"] == "请求等待资源，锁 DMV 关联未核验"
     assert rows["57"]["请求锁模式"] == "未采集" and "57" in board.summary
+    html = HtmlReportRenderer().render(model).split('id="wb-lock-board"', 1)[1].split("</section>", 1)[0]
+    for text in ("证据状态", "授予状态", rows["56"]["证据状态"], rows["57"]["证据状态"], "持有 GRANT；请求 WAIT"):
+        assert text in html
 
 
 def _root_card(page: str) -> str:

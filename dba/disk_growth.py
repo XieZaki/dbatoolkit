@@ -156,14 +156,18 @@ def build_disk_report(instance: DatabaseInstance, collected: tuple[CollectorResu
                 "error_type": result.error_type, "error_message": result.error_message,
                 "database_error": result.database_error} for result in collected]
     other["dominant_space_scope"] = "NOT_COMPARABLE"
+    reclaim = disk_reclaim_evidence(instance, results, space, other, profile_id)
     if instance.db_type == DatabaseType.ORACLE:
+        tails = reclaim.get("tail_segments")
+        if tails and tails["source"] in optional_collectors and tails["status"] != "AVAILABLE":
+            unavailable_optional.append(tails["source"])
         if "disk_fra" in optional_collectors and other["fra_status"] in {"UNAVAILABLE", "PARTIAL"}:
             unavailable_optional.append("disk_fra")
         if ("replication_metrics" in optional_collectors
                 and other["data_guard_status"] in {"EMPTY", "PARTIAL", "UNAVAILABLE"}):
             unavailable_optional.append("replication_metrics")
     if instance.db_type == DatabaseType.SQLSERVER:
-        if "disk_vlf" in optional_collectors and other["vlf_status"] in {"UNAVAILABLE", "PARTIAL"}:
+        if "disk_vlf" in optional_collectors and other["vlf_status"] not in {"AVAILABLE", "UNSUPPORTED"}:
             unavailable_optional.append("disk_vlf")
         if "disk_log_context" in optional_collectors and not _rows(results, "disk_log_context"):
             unavailable_optional.append("disk_log_context")
@@ -175,7 +179,7 @@ def build_disk_report(instance: DatabaseInstance, collected: tuple[CollectorResu
     emergency_complete = not incomplete
     full_names = sql_profile_for_disk(profile_id).ordered_scripts
     details = {"version": version, "version_profile": profile_id, "space": space, "log": log, "other": other,
-               "space_reclaim": disk_reclaim_evidence(instance, results, space, other, profile_id),
+               "space_reclaim": reclaim,
                "samples": samples, "metric_gaps": metric_gaps, "incomplete": incomplete,
                "required_evidence_complete": not incomplete,
                "optional_evidence_status": "PARTIAL" if optional_partial else "COMPLETE",
@@ -241,6 +245,11 @@ def _collect_disk_growth(adapter: DiskAdapter, *, emergency: bool = False,
     for index, name in enumerate(selected_names):
         if name in collected_names or name == "disk_vlf" and not sqlserver_vlf_supported(version):
             continue
+        if name.startswith("disk_reclaim_tail_segments"):
+            file_sample = next((sample for sample in results
+                                if sample.collector_name.startswith("disk_reclaim_files")), None)
+            if file_sample is None or not file_sample.success or not file_sample.rows:
+                continue
         if sqlserver and name in shared_optional and not any(
                 sample.collector_name == "disk_transactions" and sample.success
                 and any(is_long_transaction(row, sqlserver_tx_threshold) for row in sample.rows)

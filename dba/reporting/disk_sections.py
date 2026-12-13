@@ -89,12 +89,14 @@ def render_disk_console(model: ReportModel, *, verbose: bool) -> str:
     lines.extend(f"{labels[label]}  {value}" for label, value in model.metadata if label in labels)
     overview = model.sections[0]
     sections = model.sections if verbose else (overview, *(
-        section for section in model.sections[1:] if section.section_id in {"space-reclaim", "collection-quality"}))
+        section for section in model.sections[1:] if section.section_id in {
+            "space-reclaim", "sqlserver-log-tail", "oracle-tail-segments", "collection-quality"}))
     for section in sections:
         lines.extend(("", section.title))
         if verbose and section.summary:
             lines.append(section.summary)
-        lines.extend(f"{item.label}  {item.value}" + (f" · {item.note}" if item.note else "") for item in section.metrics)
+        if verbose or section.section_id != "sqlserver-log-tail":
+            lines.extend(f"{item.label}  {item.value}" + (f" · {item.note}" if item.note else "") for item in section.metrics)
         lines.extend(f"{label}  {value}" for label, value in section.fields)
         if not verbose and section is overview:
             capacity_fields = {
@@ -118,7 +120,7 @@ def render_disk_console(model: ReportModel, *, verbose: bool) -> str:
                     lines.append(f"另有 {len(limited) - 4} 项采集限制。")
                 if limited:
                     lines.append("采集限制及原生错误见报告采集明细。")
-            elif section.section_id != "space-reclaim":
+            elif section.section_id not in {"space-reclaim", "sqlserver-log-tail", "oracle-tail-segments"}:
                 lines.extend("  ".join(row) for row in table.rows[:5])
                 if len(table.rows) > 5:
                     lines.append("其余观察见同名报告。")

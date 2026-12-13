@@ -231,24 +231,53 @@ def result(name: str, *rows: dict[str, Any], success: bool = True,
                            success, None if success else "QueryDenied", None)
 
 
-@pytest.mark.parametrize("db_type", list(FAMILY))
-def test_registry_dispatch_uses_reviewed_scripts(db_type: DatabaseType) -> None:
+@pytest.mark.parametrize(("db_type", "oracle_p1"), [
+    *(pytest.param(kind, "nonempty", id=kind.value) for kind in FAMILY),
+    pytest.param(DatabaseType.ORACLE, "empty", id="oracle-p1-empty"),
+    pytest.param(DatabaseType.ORACLE, "failed", id="oracle-p1-failed"),
+])
+def test_registry_dispatch_uses_reviewed_scripts(db_type: DatabaseType, oracle_p1: str) -> None:
     registry = SqlScriptRegistry(ROOT / "sql")
     seen: list[str] = []
+    oracle_file = {"file_id": 1, "relative_fno": 1, "file_name": "app.dbf", "tablespace_name": "APP",
+                   "size_bytes": 819200, "visible_file_count": 1}
+    oracle_scope = {"database_name": "DB", "con_id": 3, "con_name": "P"}
+    oracle_data = {
+        "disk_files": oracle_file, "disk_scope": {"con_id": 3, "con_name": "P"}, "disk_redo": {"db_name": "DB"},
+        "disk_reclaim_files": {
+            **oracle_file, **oracle_scope, "online_status": "ONLINE", "tablespace_status": "ONLINE",
+            "contents": "PERMANENT", "file_blocks": 100, "user_blocks": 98, "block_size": 8192,
+            "hwm_end_block": 80, "free_blocks": 20, "invalid_extents": 0, "highest_free_end": 100,
+            "tail_start_block": 80, "min_extlen": 8192,
+        },
+        "disk_reclaim_tail_segments": {
+            **oracle_file, **oracle_scope, "owner": "APP", "segment_name": "EVENTS", "segment_type": "TABLE",
+            "partition_name": None, "block_id": 78, "blocks": 2, "extent_bytes": 16384,
+            "end_block_exclusive": 80, "segment_count": 1, "segment_rank": 1,
+        },
+    }
 
     class Adapter:
         def __init__(self) -> None:
             self.instance = instance(db_type)
             self.registry = registry
             self.disk_growth_profile = resolved_disk_profile(db_type)
+            self.reconnect_count = 0
 
         def get_server_version(self) -> str:
             return "test"
+
+        def connect(self) -> None:
+            self.reconnect_count += 1
 
         def execute_readonly(self, script: Any) -> CollectorResult:
             registry.authorize(script, db_type)
             seen.append(script.metadata.name)
             name = script.metadata.name
+            if db_type == DatabaseType.ORACLE:
+                if name == "disk_reclaim_files" and oracle_p1 != "nonempty":
+                    return result(name, success=oracle_p1 == "empty")
+                return result(name, oracle_data[name]) if name in oracle_data else result(name)
             data = {
                 "disk_database": {"size_bytes": 1}, "disk_files": {"size_bytes": 1},
                 "disk_log": {"log_size_bytes": 1, "log_used_bytes": 0, "log_used_percent": 0,
@@ -256,13 +285,28 @@ def test_registry_dispatch_uses_reviewed_scripts(db_type: DatabaseType) -> None:
             }
             return result(name, data[name]) if name in data else result(name)
 
-    report = diagnose_disk_growth(Adapter())  # type: ignore[arg-type]
+    adapter = Adapter()
+    report = diagnose_disk_growth(adapter)  # type: ignore[arg-type]
     profile = resolved_disk_profile(db_type)
     supplemental = disk_supplemental_scripts(profile.sql_profile_id, profile.runtime_variant)
     if db_type == DatabaseType.SQLSERVER:
         assert set(supplemental) <= set(report.details["not_applicable"])
         supplemental = ()
-    assert seen == list(sql_profile_for_disk(profile.sql_profile_id).ordered_scripts + supplemental)
+    expected = list(sql_profile_for_disk(profile.sql_profile_id).ordered_scripts + supplemental)
+    if db_type == DatabaseType.ORACLE:
+        reclaim = report.details["space_reclaim"]
+        if oracle_p1 == "nonempty":
+            assert reclaim["files"]["status"] == "AVAILABLE"
+            assert reclaim["tail_segments"]["status"] == "AVAILABLE"
+            assert reclaim["tail_segments"]["rows"][0]["end_offset_bytes"] == 80 * 8192
+        else:
+            expected.remove("disk_reclaim_tail_segments")
+            assert reclaim["files"]["status"] == ("EMPTY" if oracle_p1 == "empty" else "FAILED")
+            assert reclaim["tail_segments"]["status"] == "NOT_EXECUTED"
+            assert reclaim["tail_segments"]["dependency_source"] == "disk_reclaim_files"
+            assert reclaim["tail_segments"]["dependency_status"] == reclaim["files"]["status"]
+        assert adapter.reconnect_count == (1 if oracle_p1 == "failed" else 0)
+    assert seen == expected
     assert report.scenario == "disk-growth"
     assert not report.details["incomplete"]
     assert report.details["history_note"] == HISTORY_NOTE

@@ -69,6 +69,13 @@ class ReportMetric:
 
 
 @dataclass(frozen=True)
+class ReportDistribution:
+    label: str
+    runs: tuple[tuple[str, int], ...]
+    kind: str = "vlf"
+
+
+@dataclass(frozen=True)
 class ReportSection:
     section_id: str
     title: str
@@ -81,6 +88,7 @@ class ReportSection:
     detail_fields: tuple[tuple[str, str], ...] = ()
     summary_link: str | None = None
     metrics: tuple[ReportMetric, ...] = ()
+    distributions: tuple[ReportDistribution, ...] = ()
 
 
 @dataclass(frozen=True)

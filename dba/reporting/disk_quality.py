@@ -49,7 +49,10 @@ def disk_collection_section(report: DiagnosticReport, completeness: str) -> Repo
             values.append("关键指标缺失：" + "、".join(gaps))
         rows.append((source, status_display, str(sample["row_count"]) if sample["success"] else "—",
                      " · ".join(_safe(item) for item in values if item is not None and item != "") or "—"))
-    rows.extend((source, DISK_STATES["NOT_COLLECTED"], "—", "—") for source in dict.fromkeys(
+    tails = details.get("space_reclaim", {}).get("tail_segments", {})
+    skipped_tail = tails.get("source") if tails.get("status") == "NOT_EXECUTED" else None
+    rows.extend((source, "未执行" if source == skipped_tail else DISK_STATES["NOT_COLLECTED"], "—", "—")
+                for source in dict.fromkeys(
         details["required_unavailable"] + details["optional_unavailable"] + list(details["supplemental_not_collected"]))
         if source not in observed)
     rows.extend((source, DISK_STATES["NOT_APPLICABLE"], "—", "—")

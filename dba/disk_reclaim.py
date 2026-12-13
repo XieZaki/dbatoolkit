@@ -1,7 +1,7 @@
 """Engine-specific storage evidence for the Disk-Growth report."""
 
 import re
-from collections import Counter
+from collections import Counter, defaultdict
 from typing import Any
 
 from dba.collectors import CollectorResult
@@ -128,11 +128,91 @@ def _oracle_reclaim(
     if source["status"] == "AVAILABLE" and (
             not coverage_complete or any(row["reclaim_status"] != "ESTIMATED" for row in projected)):
         source["status"] = "PARTIAL"
+    _oracle_view_error(source)
+
+
+def _oracle_view_error(source: dict[str, Any]) -> None:
     error = source.get("database_error") or {}
     if error.get("vendor_code") == "ORA-00942":
         view = re.search(r'"SYS"\."(DBA_(?:EXTENTS|FREE_SPACE|DATA_FILES|TABLESPACES))"', error.get("message") or "")
         if view:
             source["inaccessible_view"] = f"SYS.{view[1]}"
+
+
+def _oracle_scope_key(row: dict[str, Any]) -> tuple[Any, ...]:
+    return (row.get("database_name"), row.get("con_id"), row.get("con_name"), *_oracle_file_key(row))
+
+
+def _verify_oracle_segments(file: dict[str, Any], ranked: list[dict[str, Any]]) -> str:
+    if not file["file_identity_verified"] or file["hwm_bytes"] is None:
+        return "FILE_HWM_UNVERIFIED"
+    if not ranked:
+        return "SEGMENTS_UNAVAILABLE"
+    counts = {row.get("segment_count") for row in ranked}
+    count = next(iter(counts)) if len(counts) == 1 else None
+    if type(count) is not int or count <= 0 or len(ranked) != min(count, 10):
+        return "RANK_COVERAGE_UNVERIFIED"
+    if any(type(row.get("segment_rank")) is not int or type(row.get("end_block_exclusive")) is not int
+           for row in ranked):
+        return "RANK_COVERAGE_UNVERIFIED"
+    ranked.sort(key=lambda row: row["segment_rank"])
+    if [row["segment_rank"] for row in ranked] != list(range(1, len(ranked) + 1)):
+        return "RANK_COVERAGE_UNVERIFIED"
+    segments = {(row.get("owner"), row.get("segment_name"), row.get("segment_type"), row.get("partition_name"))
+                for row in ranked}
+    block_size = file["block_size"]
+    ends = [row["end_block_exclusive"] for row in ranked]
+    if len(segments) != len(ranked) or ends != sorted(ends, reverse=True):
+        return "RANK_COVERAGE_UNVERIFIED"
+    for row in ranked:
+        start, blocks, end = row.get("block_id"), row.get("blocks"), row["end_block_exclusive"]
+        if (not all(row.get(key) for key in ("owner", "segment_name", "segment_type"))
+                or row.get("size_bytes") != file["size_bytes"]
+                or type(start) is not int or type(blocks) is not int
+                or not 0 <= start < end <= file["file_blocks"] or end != start + blocks
+                or row.get("extent_bytes") != blocks * block_size):
+            return "EXTENT_GEOMETRY_UNVERIFIED"
+    if ends[0] * block_size != file["hwm_bytes"]:
+        return "HWM_CHANGED_OR_CONFLICT"
+    for row in ranked:
+        row["end_offset_bytes"] = row["end_block_exclusive"] * block_size
+    return "AVAILABLE"
+
+
+def _oracle_tail_segments(source: dict[str, Any], parent: dict[str, Any], inventory: dict[str, Any]) -> None:
+    if source["status"] == "NOT_COLLECTED" and parent["status"] not in {"AVAILABLE", "PARTIAL", "TRUNCATED", "NOT_COLLECTED"}:
+        source.update(status="NOT_EXECUTED", dependency_source=parent["source"], dependency_status=parent["status"])
+    _oracle_view_error(source)
+    grouped: dict[tuple[Any, ...], list[dict[str, Any]]] = defaultdict(list)
+    for row in source["rows"]:
+        grouped[_oracle_scope_key(row)].append(row)
+    files = []
+    for file in parent["rows"]:
+        ranked = grouped.pop(_oracle_scope_key(file), []) if file["file_identity_verified"] else []
+        status = _verify_oracle_segments(file, ranked)
+        if status == "HWM_CHANGED_OR_CONFLICT":
+            fields = ("reclaim_status", "tail_free_bytes", "estimated_shrink_bytes", "conservative_floor_bytes")
+            file["p1_snapshot"] = {key: file[key] for key in fields}
+            file.update(reclaim_status=status, tail_free_bytes=None,
+                        estimated_shrink_bytes=None, conservative_floor_bytes=None)
+            if parent["status"] == "AVAILABLE":
+                parent["status"] = "PARTIAL"
+        files.append({"file_id": file.get("file_id"), "tablespace_name": file.get("tablespace_name"),
+                      "con_id": file.get("con_id"), "status": status})
+    unmatched_count = sum(len(rows) for rows in grouped.values())
+    ordinary = inventory["rows"]
+    observed = len({row["file_id"] for row in ordinary if type(row.get("file_id")) is int and row["file_id"] > 0})
+    visible = _visible_count(ordinary)
+    total = visible if inventory["status"] == "AVAILABLE" and visible == len(ordinary) == observed else None
+    verified = sum(file["status"] == "AVAILABLE" for file in files)
+    source.update(files=files, unmatched_row_count=unmatched_count, observed_file_count=observed,
+                  total_file_count=total, verified_file_count=verified,
+                  unverified_file_count=total - verified if total is not None else None)
+    if source["status"] in {"AVAILABLE", "EMPTY"} and (
+        not parent["coverage_complete"] or unmatched_count
+        or any(file["status"] != "AVAILABLE" for file in files)
+    ):
+        source["status"] = "PARTIAL"
 
 
 def _sqlserver_reclaim(
@@ -174,8 +254,14 @@ def disk_reclaim_evidence(
     if instance.db_type == DatabaseType.ORACLE:
         legacy = profile_id == "oracle_disk_11gr2"
         source = _source(results, ("disk_reclaim_files_legacy" if legacy else "disk_reclaim_files",))
-        _oracle_reclaim(source, other, _source(results, ("disk_files",)), legacy=legacy)
-        return {"files": source}
+        inventory = _source(results, ("disk_files",))
+        _oracle_reclaim(source, other, inventory, legacy=legacy)
+        tail_name = "disk_reclaim_tail_segments_legacy" if legacy else "disk_reclaim_tail_segments"
+        if tail_name not in results and source["status"] in {"AVAILABLE", "PARTIAL", "TRUNCATED", "NOT_COLLECTED"}:
+            return {"files": source}
+        tails = _source(results, (tail_name,))
+        _oracle_tail_segments(tails, source, inventory)
+        return {"files": source, "tail_segments": tails}
     if instance.db_type == DatabaseType.MYSQL:
         suffix = "_legacy" if profile_id == "mysql_disk_57" else ""
         sources = {kind: _source(results, (f"disk_reclaim_{kind}{suffix}",)) for kind in ("tables", "shared")}

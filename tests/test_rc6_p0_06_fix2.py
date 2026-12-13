@@ -90,7 +90,7 @@ def test_missing_request_id_is_omitted_for_every_engine():
     sql = page(sqlserver())
     assert "请求 未知" not in mysql and "会话 1 · 历史 SQL" in mysql
     assert "请求 未知" not in postgres and "会话 7 · 当前执行语句" in postgres
-    assert "请求 未知" not in oracle and "会话 1:58 · 当前执行语句" in oracle
+    assert "请求 未知" not in oracle and "会话 1:58:38001 · SQL 文本" in oracle
     assert "会话 56 / 请求 1" in sql and "请求 未知" not in sql
 
 

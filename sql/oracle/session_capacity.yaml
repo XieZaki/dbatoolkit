@@ -1,0 +1,10 @@
+name: session_capacity
+database_type: oracle
+risk: READ_ONLY
+timeout_seconds: 10
+max_rows: 3
+reviewed: true
+description: Oracle session usage and limit by local instance and native container scope.
+feature: slow
+version_families: [12c, 18c, 19c, 21c, 23ai, 26ai]
+runtime_variants: [default, '12_1', 12_2_plus]

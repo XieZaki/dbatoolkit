@@ -83,6 +83,7 @@ from dba.oracle_slow import collect_slow_phase as collect_oracle_slow_phase
 from dba.postgresql import PostgreSQLAdapter
 from dba.postgresql_blocking import compact_postgresql_evidence
 from dba.postgresql_collectors import COLLECTORS as PG_COLLECTORS
+from dba.postgresql_heap_precision import add_heap_precision
 from dba.postgresql_slow import build_slow_phase_report as build_pg_slow_phase_report
 from dba.postgresql_slow import collect_slow_phase as collect_pg_slow_phase
 from dba.presentation import (
@@ -93,6 +94,7 @@ from dba.presentation import (
     render_incident_summary,
     render_json,
     render_oracle_plan_human,
+    render_oracle_session_resources,
     write_json_report,
 )
 from dba.registry import SqlScriptRegistry
@@ -611,6 +613,8 @@ def main(
                           help=argparse.SUPPRESS)
     diagnose.add_argument("--verbose", action="store_true",
                           help="在事件摘要中包含次要信号和采集器质量")
+    diagnose.add_argument("--pg-heap-precision", action="store_true",
+                          help="仅 PostgreSQL disk-growth，最多检测两个不超过 32 MiB 的表堆")
     _add_output_options(diagnose)
     credential_migrate = credential_commands.add_parser("migrate", help="将旧版 Store 复制并核验到新的 SQLite Store")
     credential_migrate.add_argument("--source", type=Path, required=True)
@@ -624,6 +628,8 @@ def main(
         argument_error = None
         if args.json_report is not None and args.json_report.suffix.lower() != ".json":
             parser.error("--json-report requires a .json path")
+        if args.pg_heap_precision and args.scenario != "disk-growth":
+            parser.error("--pg-heap-precision 仅用于 PostgreSQL disk-growth")
         if args.include_top_sql:
             argument_error = "--include-top-sql 已移除。"
         elif args.scenario == "slow" and (args.metric is not None or args.top is not None):
@@ -1055,6 +1061,8 @@ def main(
                 )
             )
             if args.command == "diagnose":
+                if args.pg_heap_precision and instance.db_type != DatabaseType.POSTGRESQL:
+                    raise ToolkitError("InvalidArgument", "--pg-heap-precision 仅用于 PostgreSQL disk-growth。")
                 resolved_settings, configuration_evidence = resolve_diagnostics(
                     _effective_settings(instance, args.settings), instance, args.settings, top=args.explicit_top)
                 mysql_disk = args.scenario == "disk-growth" and instance.db_type == DatabaseType.MYSQL
@@ -1309,6 +1317,8 @@ def main(
                         else:
                             report.details["full_profile_evidence_complete"] = False
                             report.details["full_profile_evidence_status"] = "INCOMPLETE"
+                        if args.pg_heap_precision:
+                            add_heap_precision(cast(PostgreSQLAdapter, adapter), report, profile.detected_version_family)
                         stage_finished = perf_counter()
                         report.details.update({"capture_started_at": capture_started_at,
                                                "triage_completed_at": triage_completed_at,
@@ -1450,6 +1460,9 @@ def main(
                             print(render_emergency_triage(
                                 report, final_candidates, capture_started_at=capture_started_at,
                                 slow_threshold=threshold), flush=True)
+                        elif (args.format == "console" and not args.json and not args.quiet
+                              and isinstance(adapter, OracleAdapter) and supplemental_expected):
+                            print(render_oracle_session_resources(cast(Any, report).details), flush=True)
                         if args.format == "console" and not args.json and not args.quiet:
                             completion = ("补充证据：已完成" if cast(Any, report).details.get(
                                 "full_profile_evidence_status") == "COMPLETE" else
@@ -1464,7 +1477,10 @@ def main(
                             collection_failure = _collector_failure_payload(failed_sample)
                             if not output["success"]:
                                 output.update(collection_failure)
-                            if args.format == "console" and not args.json and not args.quiet:
+                            # Optional Oracle resource failures are already in the scoped triage summary.
+                            resource_reported = (isinstance(adapter, OracleAdapter) and output["success"]
+                                                 and failed_sample.collector_name in {"session_capacity", "session_metrics"})
+                            if args.format == "console" and not args.json and not args.quiet and not resource_reported:
                                 print(render_human("diagnose", collection_failure), flush=True)
                         output["version_profile"] = asdict(profile)
                     elif args.scenario == "replication":
@@ -1677,7 +1693,8 @@ def main(
                                            timing_placeholders=timing_placeholders)
                 html_error = None
                 try:
-                    html_content = render_bounded(model, HtmlReportRenderer().render)
+                    companion = json_path.name if json_path.parent == report_path.parent else None
+                    html_content = render_bounded(model, HtmlReportRenderer(companion_json=companion).render)
                 except (OSError, UnicodeError) as exc:
                     if args.scenario != "top-sql":
                         raise

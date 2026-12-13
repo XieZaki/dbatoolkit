@@ -1,4 +1,5 @@
 import json
+import re
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
@@ -368,7 +369,11 @@ def test_dag_has_one_main_node_per_pid_and_preserves_all_parents():
     html = HtmlReportRenderer().render(model)
     assert html.count('id="shared-node-9"') == 1
     assert '<details open class="chain-node" id="shared-node-8"' in html
-    assert "……还有 2 个会话" in html
+    rendered = re.findall(r'data-blocking-parent="(\d+)" data-blocking-child="(\d+)"', html)
+    assert sorted(rendered) == sorted((str(e["blocker_pid"]), str(e["blocked_pid"])) for e in edges)
+    assert sorted(map(int, re.findall(r'id="shared-node-(\d+)"', html))) == list(range(7, 14))
+    assert 'href="#shared-node-9"' in html and '<details id="blockingEdgeList">' in html
+    assert "已观测阻塞关系（6 条）" in html
     assert "下游被阻塞会话" not in html
     session_table = next(section.tables[0] for section in model.sections if section.section_id == "wb-sessions")
     assert "主机" not in session_table.headers

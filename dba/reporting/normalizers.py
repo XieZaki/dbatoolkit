@@ -7,6 +7,46 @@ from ipaddress import ip_interface
 from typing import Any
 
 
+def oracle_session_label(key: str, row: dict[str, Any], *, side: str = "") -> str:
+    """Read SERIAL# only from the observation that supplied the native session key."""
+    serial = row.get(f"{side}_serial_number" if side else "serial_number")
+    return f"{key}:{serial}" if type(serial) is int and serial > 0 and key.count(":") == 1 else key
+
+
+def oracle_capacity_fields(capacity: dict[str, Any]) -> tuple[tuple[str, str, str], ...]:
+    """Return identical labels, values and native scope notes for console and HTML."""
+    unavailable = {
+        "NOT_COLLECTED": "未采集", "EMPTY": "无可见记录", "TRUNCATED": "采样截断",
+        "PERMISSION_DENIED": "功能受限", "TIMEOUT": "采集超时", "CANCELLED_CONFIRMED": "查询已取消",
+        "INSTANCE_CONFLICT": "实例不一致", "CONTAINER_CONFLICT": "容器不一致",
+        "UNVERIFIED": "身份未核验", "AMBIGUOUS": "范围未核验", "PARTIAL": "未知",
+    }.get(capacity["status"], "采集失败")
+    scope, source = capacity["scope"], capacity["source"]
+    total, maximum = capacity["total"], capacity["maximum"]
+    count = str(total) if total is not None else unavailable
+    limit = str(maximum).strip() if maximum is not None else unavailable
+    if limit.upper() == "UNLIMITED":
+        limit = "不限"
+    if total is None and capacity["sampled_user_sessions"] is not None:
+        scope += f" · 已观测用户会话 {capacity['sampled_user_sessions']}"
+        if capacity["sampled_user_sessions_partial"]:
+            scope += "（采样截断）"
+    if "selected_row" in capacity:
+        selected = capacity["rows"][capacity["selected_row"]]
+        if total is None and "current_utilization" in selected and selected["current_utilization"] is None:
+            count = "NULL"
+        if maximum is None and "limit_value" in selected and selected["limit_value"] is None:
+            limit = "NULL"
+        source += f" · {scope}"
+        for row in capacity["rows"]:
+            if row.get("con_id") != selected.get("con_id"):
+                used = row.get("current_utilization", "未知")
+                ceiling = row.get("limit_value", "未知")
+                scope += (f" · CDB CON_ID=0 已用/上限 {used if used is not None else 'NULL'}"
+                          f"/{ceiling if ceiling is not None else 'NULL'}")
+    return (("总会话数", count, scope), ("数据库最大会话数", limit, source))
+
+
 def postgresql_client_source(row: dict[str, Any]) -> tuple[str, str, str, str]:
     """Format the observed database peer while preserving raw values in JSON."""
     address = row.get("client_addr")

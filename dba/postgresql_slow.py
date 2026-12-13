@@ -42,6 +42,7 @@ from dba.slow_profiles import (
     optional_collectors_for_adapter,
     profile_for_adapter,
     required_collectors_for_adapter,
+    sampled_session_capacity,
     slow_reconnect_failure,
 )
 from dba.sql_text_evidence import record_sql_text_evidence
@@ -435,6 +436,8 @@ def build_slow_report(instance: DatabaseInstance, results: tuple[CollectorResult
             {"quality": quality}, "采集失败或截断，不能将未发现的问题视为完整结论。"))
     return PostgreSQLSlowReport(instance, datetime.now(timezone.utc), "slow", tuple(findings),
         redact({"version": version, "concurrency": concurrency,
+                "session_capacity": sampled_session_capacity(
+                    results, len(sessions), "集群内可见 client backend，排除采集连接", "max_connections"),
                 "postgresql_idle_transaction_seconds": settings.idle_transaction_seconds,
                 "top_queries": top_queries, "long_running": long[:settings.slow_top_n],
                 "active_waits": active_waits,

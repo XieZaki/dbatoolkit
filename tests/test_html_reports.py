@@ -69,6 +69,9 @@ def test_slow_resource_cards_preserve_native_units_and_scopes(
         assert metrics["当前等待时长"] == "未采集"
     page = HtmlReportRenderer().render(model)
     assert 'id="sql-resource-001"' in page and 'href="#current-request-001"' in page
+    if engine is DatabaseType.ORACLE:
+        observed = page.split('id="sql-resource-001"', 1)[1].split("</section>", 1)[0]
+        assert timing_label in observed and event in observed and "当前等待时长" not in observed
     assert "资源计数自请求开始累计至采集时刻" not in page
     assert "9,000 µs" not in page and "子游标累计 CPU" not in page
     if engine is DatabaseType.MYSQL:
@@ -468,11 +471,11 @@ def test_slow_report_renders_multiple_roots_and_unbounded_depth_as_direct_edges(
 
 @pytest.mark.parametrize("database_type,session,extra_headers,extra_values", [
     (DatabaseType.MYSQL, {"processlist_id": 36, "thread_id": 8036},
-     ("MySQL PROCESSLIST_ID", "Performance Schema THREAD_ID"), ("36", "8036")),
+     ("MySQL PROCESSLIST_ID", "THREAD_ID"), ("36", "8036")),
     (DatabaseType.POSTGRESQL, {"pid": 236}, ("PostgreSQL PID",), ("236",)),
     (DatabaseType.SQLSERVER, {"session_id": 57}, ("会话",), ("57",)),
     (DatabaseType.ORACLE, {"inst_id": 2, "sid": 57, "serial_number": 901},
-     ("Oracle INST_ID", "Oracle SID", "Oracle SERIAL#"), ("2", "57", "901")),
+     ("Oracle INST_ID", "Oracle SID", "SERIAL#"), ("2", "57", "901")),
 ])
 def test_slow_html_preserves_native_session_identity_by_database(
         database_type: DatabaseType, session: dict[str, int],
@@ -725,7 +728,8 @@ def test_human_report_tables_have_fixed_columns_and_hide_unrelated_session_field
     assert "must not appear" not in page
     assert "会话身份与来源" in page and "请求列表" in page
     assert "Open Txn" not in page or "Open Transaction" in page
-    assert "其他会话（附录）" in page
+    assert 'data-session="999"' in page
+    assert "其他会话（附录）" not in page
 
 
 def test_report_policy_bounds_high_concurrency_and_discloses_omissions() -> None:
@@ -764,7 +768,7 @@ def test_report_policy_bounds_high_concurrency_and_discloses_omissions() -> None
 
 def test_sql_server_naive_times_remain_unzoned_and_aware_times_convert() -> None:
     naive = datetime(2026, 10, 18, 13, 29, 56)
-    assert _local_time(naive).endswith("(时区未知)")
+    assert _local_time(naive) == "2026-10-18 13:29:56"
     assert "13:29:56" in _local_time("2026-10-18T13:29:56")
 
     utc_value = datetime(2026, 10, 18, 23, 30, tzinfo=timezone.utc)

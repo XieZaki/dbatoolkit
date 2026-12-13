@@ -4,6 +4,7 @@ import json
 import re
 from dataclasses import asdict, replace
 from html import unescape
+from html.parser import HTMLParser
 from types import SimpleNamespace
 from typing import Any
 
@@ -27,8 +28,28 @@ def _page(value: SlowReport) -> str:
     return HtmlReportRenderer().render(build_report_model(value, build_incident_summary(value)))
 
 
+class _SessionRows(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__()
+        self.rows: dict[str, dict[str, str]] = {}
+        self.drawers: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        fields = {key: value for key, value in attrs if value is not None}
+        if tag == "tr" and "data-session" in fields:
+            sid = fields["data-session"]
+            assert sid not in self.rows and "data-native-state" in fields
+            self.rows[sid] = fields
+        if "data-session-detail" in fields:
+            self.drawers.append(fields["data-session-detail"])
+
+
 def _session_filters(page: str) -> dict[str, str]:
-    return dict(re.findall(r'data-session="([^"]+)" data-filter="([^"]+)"', page))
+    parsed = _SessionRows()
+    parsed.feed(page)
+    assert len(set(parsed.drawers)) == len(parsed.rows)
+    assert [row["data-detail-index"] for row in parsed.rows.values()] == parsed.drawers
+    return {sid: row["data-filter"] for sid, row in parsed.rows.items()}
 
 
 def _sleeping(*session_ids: int) -> list[dict[str, Any]]:
@@ -50,7 +71,9 @@ def test_session_filters_keep_observed_roles_and_drawer_targets() -> None:
     ]
     states = page.split('id="sessionStateFilter"', 1)[1].split("</select>", 1)[0]
     assert '<option value="sleeping">' in states
-    assert 'data-session="57" data-filter="clear" data-native-state="sleeping"' in page
+    parsed = _SessionRows()
+    parsed.feed(page)
+    assert parsed.rows["57"]["data-native-state"] == "sleeping"
     assert "SELECT 57" in page
     assert re.findall(r'data-detail-index="(\d+)"', page) == re.findall(r'data-session-detail="(\d+)"', page)
     assert 'data-open-session="51"' in page and 'href="#current-request-001"' in page
@@ -66,7 +89,9 @@ def test_multiple_blockers_and_intermediate_waiters_are_filtered_by_role() -> No
     page = _page(value)
     assert _session_filters(page) == {"51": "candidate", "52": "candidate", "54": "blocked", "55": "blocked"}
     assert "根阻塞候选" in page and "KILL 51" not in page and "KILL 52" not in page
-    assert "直接阻塞者 51" in page and "其他阻塞者 52" in page
+    assert 'id="shared-node-55" data-blocking-parent="51" data-blocking-child="55"' in page
+    assert 'data-blocking-parent="52" data-blocking-child="55"><a href="#shared-node-55">' in page
+    assert 'data-blocking-parent="55" data-blocking-child="54"' in page
     assert "中间阻塞" in page and "下游等待者" in page
 
 

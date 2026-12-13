@@ -372,6 +372,9 @@ class PostgreSQLAdapter(Adapter):
             raise ToolkitError("InvalidParameters", "Top SQL must use the validated parameter binding interface.")
         if isinstance(script, SqlScript) and script.metadata.name in {"blocking_locks", "blocking_locks_pg13"}:
             raise ToolkitError("InvalidParameters", "Lock evidence must use the observed PID binding interface.")
+        if isinstance(script, SqlScript) and script.metadata.name in {
+                "disk_heap_capability", "disk_heap_identity", "disk_heap_approx"}:
+            raise ToolkitError("InvalidParameters", "Heap evidence requires the bounded binding interface.")
         return self._run(script)
 
     def execute_top_sql_readonly(self, script: SqlScript, top_n: int, metric: str) -> CollectorResult:
@@ -395,7 +398,22 @@ class PostgreSQLAdapter(Adapter):
             raise ToolkitError("InvalidParameters", "Lock evidence requires a bounded list of observed PIDs.")
         return self._run(script, (pids,))
 
-    def _run(self, script: SqlScript, parameters: tuple[Any, ...] | None = None) -> CollectorResult:
+    def execute_disk_heap(self, script: SqlScript, budget: SqlDeadline, parameters: tuple[Any, ...] = (),
+                          *, extension_schema: str | None = None) -> CollectorResult:
+        if not self._ready:
+            raise ToolkitError("PreflightRequired", "A preflight-approved PostgreSQL monitor is required.")
+        expected = {"disk_heap_capability": 0, "disk_heap_identity": 1, "disk_heap_approx": 12}
+        name = script.metadata.name
+        if (script.metadata.feature != "disk-growth" or script.metadata.database_type != DatabaseType.POSTGRESQL
+                or expected.get(name) != len(parameters)
+                or (name == "disk_heap_approx") != (extension_schema is not None)
+                or extension_schema is not None and (not extension_schema or "\x00" in extension_schema)):
+            raise ToolkitError("InvalidParameters", "Heap evidence requires the reviewed PostgreSQL bindings.")
+        arguments = ("EXECUTE",) if name == "disk_heap_capability" else parameters
+        return self._run(script, arguments, budget=budget, extension_schema=extension_schema)
+
+    def _run(self, script: SqlScript, parameters: tuple[Any, ...] | None = None, *,
+             budget: SqlDeadline | None = None, extension_schema: str | None = None) -> CollectorResult:
         started_at = datetime.now(timezone.utc)
         started = time.monotonic()
         cursor: Cursor | None = None
@@ -417,6 +435,10 @@ class PostgreSQLAdapter(Adapter):
             if self._connection is None:
                 raise ToolkitError("NotConnected", "Connection is closed.")
             effective_timeout = self.settings.effective_sql_timeout(script.metadata.timeout_seconds)
+            if budget is not None:
+                effective_timeout = min(effective_timeout, math.floor(budget.remaining()))
+                if effective_timeout < 1:
+                    raise ToolkitError("BudgetExhausted", "The overall heap inspection budget was exhausted.")
             deadline = SqlDeadline.start(effective_timeout)
             setattr(self._connection, "_dba_sql_deadline", deadline)
             execution_phase = "SessionSetup"
@@ -424,11 +446,19 @@ class PostgreSQLAdapter(Adapter):
                 (script.metadata.name == "top_sql" and script.metadata.feature == "top-sql" and len(parameters) == 2)
                 or (script.metadata.name in {"blocking_locks", "blocking_locks_pg13"}
                     and script.metadata.feature == "slow" and len(parameters) == 1)
+                or (budget is not None and script.metadata.name in {
+                    "disk_heap_capability", "disk_heap_identity", "disk_heap_approx"})
             ):
                 raise ToolkitError("InvalidParameters", "Bindings require a reviewed parameterized PostgreSQL query.")
-            execution_text, execution_parameters = bind_sql_text_limit(
-                script.text, self.settings.max_sql_text_chars, "%s", parameters,
-            )
+            sql = script.text
+            if extension_schema is not None:
+                marker = "__dba_pgstattuple_schema__"
+                if sql.count(marker) != 1:
+                    raise ToolkitError("RegistryRejected", "The reviewed heap query requires one schema marker.")
+                identifier = extension_schema.replace('"', '""').replace("%", "%%")
+                sql = sql.replace(marker, '"' + identifier + '"')
+            execution_text, execution_parameters = bind_sql_text_limit(sql, self.settings.max_sql_text_chars,
+                                                                          "%s", parameters)
             cursor = self._connection.cursor()
             remaining_ms = math.floor(deadline.require_remaining(execution_phase) * 1000)
             nominal_ms = effective_timeout * 1000 - _SESSION_SETUP_RESERVE_MS - _SERVER_RESPONSE_MARGIN_MS

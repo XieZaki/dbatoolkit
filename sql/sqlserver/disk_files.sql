@@ -1,4 +1,5 @@
 SELECT TOP (8192) DB_NAME() AS database_name, DB_ID() AS database_id, f.file_id, f.name AS file_name,
+ CONVERT(varchar(36), f.file_guid) AS file_guid,
  f.physical_name AS physical_path, fg.name AS filegroup_name, f.data_space_id,
  f.type_desc AS file_type, f.state_desc AS file_state, CAST(f.size AS bigint) * 8192 AS size_bytes,
  u.used_pages, u.used_pages * 8192 AS used_bytes,

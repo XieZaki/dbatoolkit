@@ -141,7 +141,7 @@ def test_all_pages_hints_and_interactions_have_no_known_ui_omissions():
     assert not any("搜索 Session" in value or "Search Session" in value for value in text.hints)
     assert "搜索会话 / 用户 / 主机 / 程序" in text.hints
     assert "搜索会话 ID、来源或 SQL" in text.hints
-    for label in ("诊断总览", "当前执行 SQL", "阻塞分析", "执行计划", "资源与引擎诊断", "活跃会话"):
+    for label in ("诊断总览", "当前 SQL 性能", "阻塞分析", "执行计划", "资源与引擎诊断", "活跃会话"):
         assert label in text.hints
     assert "关闭会话详情" in text.hints and "关闭人工处置参考" in text.hints
     assert "打印 / PDF" in text.text and "@media print" in page

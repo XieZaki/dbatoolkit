@@ -1,0 +1,13 @@
+name: disk_reclaim_tail_segments_legacy
+database_type: oracle
+risk: READ_ONLY
+timeout_seconds: 10
+max_rows: 2000
+reviewed: true
+description: Top 10 tail segments per verified datafile by ending block
+feature: disk-growth
+profile_role: optional
+version_families:
+- '11gr2'
+runtime_variants:
+- default

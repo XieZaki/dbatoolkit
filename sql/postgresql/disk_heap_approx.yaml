@@ -1,0 +1,11 @@
+name: disk_heap_approx
+database_type: postgresql
+risk: READ_ONLY
+timeout_seconds: 2
+max_rows: 2
+max_result_bytes: 16384
+reviewed: true
+description: Explicitly enabled bounded heap evidence
+feature: disk-growth
+version_families: ['14', '15', '16', '17', '18']
+runtime_variants: [default]

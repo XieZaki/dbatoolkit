@@ -49,7 +49,7 @@ def test_oracle_blocking_banner_and_tree_keep_native_session_id(lock_type):
     report = build_oracle(instance, tuple(samples), OracleSettings(), "23.0.0.0.0")
     data, page, terminal = outputs(report)
     assert re.search(r'<div class="blocker-banner"><button[^>]+data-open-session="1:227"[^>]*>'
-                     r'根阻塞会话 1:227</button>', page)
+                     r'根阻塞会话 1:227:37872</button>', page)
     for sid in ("1:227", "1:58", "1:46"):
         assert f'data-open-session="{sid}"' in page
     root_row = re.search(r'<tr[^>]+data-session="1:227"[^>]+data-detail-index="(\d+)"', page)
@@ -62,7 +62,8 @@ def test_oracle_blocking_banner_and_tree_keep_native_session_id(lock_type):
         assert not data["oracle_lock_resources"]
         reason = data["oracle_lock_evidence_reason"]
         assert reason == "some observed edges have no matching native lock pair"
-        assert reason in page and "Oracle 锁明细采集：" + reason in terminal
+        assert "部分阻塞关系未关联到原生锁对。" in page
+        assert "Oracle 锁明细采集：" + reason in terminal
     else:
         assert {row["lock_type"] for row in data["oracle_lock_resources"]} == {"TX"}
         assert "TX (79485, 0)" in page and "TX (79485, 0)" in terminal

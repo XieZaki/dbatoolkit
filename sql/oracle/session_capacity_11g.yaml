@@ -1,0 +1,10 @@
+name: session_capacity_11g
+database_type: oracle
+risk: READ_ONLY
+timeout_seconds: 10
+max_rows: 2
+reviewed: true
+description: Oracle local instance session resource utilization and configured ceiling.
+feature: slow
+version_families: [11gr2]
+runtime_variants: [default]
