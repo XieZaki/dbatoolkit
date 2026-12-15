@@ -11,12 +11,12 @@ CURRENT_TASK_STATUS_SOURCE: docs/roadmap/DBA_TOOLKIT_V0.9.1_BACKLOG.md
 LAST_VERIFIED_BUG: RC6-P0-06-FIX2 / P2-1 and P2-2 — scoped acceptance recorded in §179.
 CURRENT_VERSION: 0.9.1
 BASE_HEAD_FOR_CURRENT_CHECKPOINT: c6eaa119bdf38c51df9a392dcbc1a67200facbe6（文档基线，采集基线 d884a50）
-CURRENT_TASK_DELIVERY: 四库整表或整视图只读授权指南、153 项矩阵、43 个活动 SQL Profile 及预检复审证据，Acceptance §§227–231。
+CURRENT_TASK_DELIVERY: 四库权限指南、153 项矩阵、43 个活动 SQL Profile、定向测试及实机预检，Acceptance §§227–232。
 LAST_COMPLETED_TASK: V091-P5-WORKBENCH-001 — scoped closure approved in §157.
-CURRENT_SUBTASK_DELIVERY: 2026-12-15 完成 §230 复审整改，补充 PostgreSQL 14–18 高风险角色、15–18 参数授权、MySQL 完整语法核对及 Oracle 对象识别。授权回撤已拆分。§231 最终 348 项离线定向通过，目录成本仅静态审查，实机和授权未执行。正式发行见 §226。
-NEXT_READY_TASK: 等待网页版权限专项独立复审。
+CURRENT_SUBTASK_DELIVERY: 2026-12-15 四库 Windows 本机 Docker 各一次。MySQL、Oracle 通过。PostgreSQL 和 SQL Server 拒绝准入。11 条实际查询未超时或截断，证据见 §232。正式发行见 §226。
+NEXT_READY_TASK: 等待权限专项复审。核对 PostgreSQL 关系风险和 SQL Server 有效 DELETE 的具体来源后再决定后续处理。
 WAITING_FOR_USER_REVIEW: 不启动新开发或额外实机验收。
-WAITING_FOR_USER_ACTION: 保留真实数据库、Oracle 生产证据、PostgreSQL 正例和独立物理断网缺口。
+WAITING_FOR_USER_ACTION: 保留独立权限证据、未覆盖版本与大目录开销缺口，以及 Oracle 生产证据、PostgreSQL 正例、独立物理断网等历史限制。
 FOLLOWING_ORDER: Keep Backlog as the status authority. SQL-TIMEOUT-CANCEL-VERIFY-009 remains E2E_PENDING and does not block Phase 5. Oracle Net recovery remains optional research. OFFLINE-RUNTIME-001 and PORTABLE-UPDATE-001 retain their separate acceptance gaps.
 ```
 

@@ -6320,3 +6320,19 @@ Stage 2 保持 **PARTIAL**，P0-06 保持 **CODE_COMPLETE**，P0-07 为 **NOT_ST
 - 2026-12-14T20:07:16+08:00 首轮 345 项通过，Ruff I001 导入顺序未通过。修正后补充无范围输入与版本提示覆盖。2026-12-15T20:57:04.298323+08:00 最终独立定向 348 项通过，0 失败、错误或跳过，不累加。Ruff 16 文件、严格 MyPy 6 个产品文件、矩阵、8 组 Profile 校验、敏感信息及 Git 差异检查通过。增加参数预检后 Registry 152 → 153，移除 13 的三条绑定后活动绑定 127 → 124，去重 Profile 44 → 43。
 - 受控清单 V0.9.1/PERMISSIONS/V091-PERMISSION-COVERAGE-001/20261215-8356ed9b911a-01/manifest.json，SHA-256 为 a6ff503f62d1dfc3079089ded2faf00471ab8fc04eac658ca484e7f3e6258ab4。58 份原件与副本已核验，同卷留存。证据见 files/reports/perm17/ 的 run01、final/target.xml、final/commands.json、scope.json、scope.patch、comparison.json、review.md、postgresql.md、performance.md。保留 §§227–230 及正式制品。
 - 权限目录开销仅做静态分析。真实数据库、实际性能、授权、撤销、试写均为 NOT_EXECUTED。未构建、未发布。等待网页版独立复审。
+
+## 232. V091-PERMISSION-COVERAGE-001 — 四库预检首轮实机验收 — 2026-12-15
+
+- WINDOWS_LOCAL_REAL_E2E，PARTIAL。2026-12-15T21:15:59.646128+08:00 至 21:16:36.057280+08:00，Windows PowerShell 5.1 和项目 Python 3.12.14。本地获准 Docker 四个独立测试资产各一次 test-connection。§231 全部 39 项改动与提交 fc3679c956da9477c744d7dd22668f5db165a9fd 一致，153 对脚本摘要匹配。首次定位 Inventory 发现目录优先，在连接前停止并核对单资产文件。没有重复连接。
+- 表中耗时来自适配器日志，单位为毫秒。connect 已含脚本，不与脚本耗时相加。分类只表示当次准入判断。
+
+|测试目标|准入与 CLI 退出码|脚本数|脚本耗时之和|connect|覆盖边界|
+|---|---|---:|---:|---:|---|
+|MySQL 8.4.11|通过，0|3/3|109|250|等待消费者未确认启用，不能据此断定权限不足|
+|PostgreSQL 16|拒绝，1|1/2|750|1093|RELATION_RISK，未发起参数 ACL 检查|
+|Oracle Free|通过，0|5/5|876|1375|实例版本字段 23.0.0.0.0，未独立核验完整版本族或 12c|
+|SQL Server 2022|拒绝，1|2/3|297|485|有效 DELETE 权限，未发起 server_info，未执行删除|
+
+- 11 条已执行查询与计划前缀、哈希、行数限制及生效预算一致。未超时或截断，最高单条占比 15%。两次拒绝的成功路径匹配标记为 false，保留原始记录并按实际执行前缀复核。核对脚本初版未处理 Oracle 无独立 query_timeout 的情况，修正离线核对后只重算留存数据。单次采样不证明大目录、并发或生产开销。
+- PostgreSQL 须核查实际关系所有权、非 SELECT 或可转授 ACL，包括[上游 pg_settings 默认公共授权](https://github.com/postgres/postgres/blob/REL_16_STABLE/src/backend/catalog/system_views.sql#L569-L577)。未确认现场拒绝对象。SQL Server 须核实有效权限的对象、授权范围和来源。未取得独立权限快照，未补连、试写、授权、撤销或放宽准入。整对象覆盖、功能完整性及服务端资源影响未验。
+- 受控清单 V0.9.1/PERMISSIONS/V091-PERMISSION-COVERAGE-001/20261215-fc3679c956da-01/manifest.json，SHA-256 为 75507c37aa5637e2811ec2fc0814d3e354d9d12031a30f7829c673897a960e73。22 份同卷副本逐项核验。原件索引 files/reports/perm232/ 下的 result.md、summary.json、time.csv、环境记录、分库事件及离线核对脚本。保留 §§227–231。正式版本未变。
