@@ -19,7 +19,8 @@ def test_single_deployment_permissions_guide_covers_four_engines_and_versions() 
     assert "11gR2 through 12.1" in guide
     assert "12.2 and later" in guide
     assert "MySQL 5.7 and 8.x" in guide
-    assert "PostgreSQL 13" in guide and "PostgreSQL 16" in guide
+    assert "PostgreSQL 14" in guide and "PostgreSQL 16" in guide
+    assert "PostgreSQL 13 使用兼容路由" not in guide
     assert "sys.dm_exec_query_memory_grants" in guide
     assert "SYS.V_$SQL_PLAN" in guide
     assert "performance_schema.*" in guide

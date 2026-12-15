@@ -811,6 +811,7 @@ def test_session_timing_and_server_first_window_include_server_reserves() -> Non
 
 @pytest.mark.parametrize(("statement", "expected"), [
     ("GRANT SELECT ON `performance_schema`.`threads` TO 'monitor'@'%'", True),
+    ("GRANT SELECT (`THREAD_ID`) ON `performance_schema`.`threads` TO 'monitor'@'%'", False),
     ("GRANT PROCESS ON *.* TO 'monitor'@'%'", True),
     ("GRANT REFERENCES ON *.* TO 'monitor'@'%'", False),
     ("GRANT UPDATE ON *.* TO 'monitor'@'%'", False),
@@ -818,6 +819,10 @@ def test_session_timing_and_server_first_window_include_server_reserves() -> Non
     ("GRANT SELECT ON *.* TO 'monitor'@'%' WITH GRANT OPTION", False),
     ("GRANT `role_name`@`%` TO 'monitor'@'%'", False),
     ("unrecognized grant output", False),
+    ("GRANT SELECT ON broken TO m", False),
+    ("GRANT SELECT ON db.t TO m WITH GARBAGE", False),
+    ("GRANT SELECT ON db.t TO 'unterminated", False),
+    ("GRANT SELECT ON `x TO y`.`t``v` TO 'm'@'%'", True),
 ])
 def test_verify_allowlisted_readonly_grants(statement: str, expected: bool) -> None:
     assert harness.grant_is_readonly(statement) == expected

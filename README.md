@@ -143,7 +143,7 @@ PostgreSQL 诊断连接使用 psycopg 3、专用监控账号、autocommit、只�
 
 Slow Diagnose 对 `pg_stat_activity` 客户端连接做有界采样并排除自身 PID；活动 SQL 时长由服务器 `clock_timestamp()` 计算。报告区分总连接、活动查询、等待、被阻塞和 idle in transaction，会列出当前活动 SQL Top N、达到阈值的长 SQL、多层阻塞图、Root Blocker 来源与事务证据。非 active 会话的 `query` 是最后执行的查询，不能当作当前查询；`client_hostname` 为空时明确标记不可得。采样不是原子快照，截断或失败会标记不完整。配置项包括 `long_running_seconds`、`slow_top_n`、`high_concurrency_threshold` 和 `idle_transaction_seconds`。
 
-Root Blocker 存在且会话与阻塞采样完整时，报告可生成 `SELECT pg_cancel_backend(pid);`、`SELECT pg_terminate_backend(pid);` **纯文本参考**；cancel 只尝试取消当前查询，idle in transaction 可能没有当前查询。Toolkit 不执行这些函数、不自动处理事务，也不运行 EXPLAIN ANALYZE。PostgreSQL 14+ 是当前产品目标；PG12/13 不在当前目标范围，现有 PG13 兼容代码暂时保留且不代表正式支持或实机验证。PostgreSQL 16 当前 HEAD 的核心 Slow/Blocking 与 Disk-Growth 代表性回归已验证；其他版本、SSL 与监控权限仍需按 Profile 和目标环境验收。隔离 Docker 集成命令：`pwsh -File tests/integration/run_postgresql_verification.ps1`。
+Root Blocker 存在且会话与阻塞采样完整时，报告可生成 `SELECT pg_cancel_backend(pid);`、`SELECT pg_terminate_backend(pid);` **纯文本参考**；cancel 只尝试取消当前查询，idle in transaction 可能没有当前查询。Toolkit 不执行这些函数、不自动处理事务，也不运行 EXPLAIN ANALYZE。PostgreSQL 14+ 是当前产品目标；PG12/13 不在当前目标范围，最低准入版本为 PostgreSQL 14，历史命名不代表正式支持或实机验证。PostgreSQL 16 当前 HEAD 的核心 Slow/Blocking 与 Disk-Growth 代表性回归已验证；其他版本、SSL 与监控权限仍需按 Profile 和目标环境验收。隔离 Docker 集成命令：`pwsh -File tests/integration/run_postgresql_verification.ps1`。
 
 ## MySQL Slow Diagnose
 

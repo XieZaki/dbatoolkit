@@ -54,7 +54,18 @@ class SQLServerMonitorPreflight:
                 )
             if value not in (0, 1):
                 unknown_roles.append(name)
+        for role_type in ("server_role", "database_role"):
+            role = account.get(f"unsafe_{role_type}")
+            if not isinstance(role, str):
+                raise ToolkitError("PreflightIncomplete", "SQL Server role evidence is incomplete.")
+            if role:
+                raise ToolkitError(
+                    "PrivilegedAccount", f"High-risk membership detected: {role}.",
+                    trigger_reason={"type": role_type, "name": role},
+                )
         permissions = probe("monitor_permissions")
+        if not permissions:
+            raise ToolkitError("PreflightIncomplete", "SQL Server permission evidence is empty.")
         high_risk = {
             ("SERVER", "CONTROL SERVER"): "CONTROL SERVER",
             ("SERVER", "ALTER ANY LOGIN"): "ALTER ANY LOGIN",
@@ -65,10 +76,15 @@ class SQLServerMonitorPreflight:
             ("DATABASE", "TAKE OWNERSHIP"): "TAKE OWNERSHIP",
             ("DATABASE", "IMPERSONATE"): "IMPERSONATE",
         }
-        for row in permissions:
+        # Prefer attributable grants when the same right also appears via fn_my_permissions.
+        for row in sorted(permissions, key=lambda r: r.get("source_type") == "EFFECTIVE"):
             scope = str(row.get("scope", "")).upper()
             name = str(row.get("permission_name", "")).upper()
-            source_type = row.get("source_type")
+            source_type = str(row.get("source_type", "")).upper()
+            if source_type not in {"EXPLICIT", "INHERITED", "EFFECTIVE"} or not (
+                row.get("scope") and row.get("permission_name")
+            ):
+                raise ToolkitError("PreflightIncomplete", "Invalid SQL Server permission evidence.")
             source_name = str(row.get("source_name", "unknown source"))
             object_name = str(row.get("object_name") or "")
             object_type = str(row.get("object_type") or "")
@@ -77,7 +93,7 @@ class SQLServerMonitorPreflight:
             public_inherited = source_type == "INHERITED" and principal == "public"
             execute_risk = False
             if name == "EXECUTE" and source_type in {"EXPLICIT", "INHERITED"}:
-                execute_risk = scope == "DATABASE" and not public_inherited
+                execute_risk = scope in {"DATABASE", "SCHEMA"} and not public_inherited
                 if scope == "OBJECT":
                     dangerous_modules = {
                         "sys.sp_addsrvrolemember", "sys.sp_droprolemember",
@@ -92,18 +108,23 @@ class SQLServerMonitorPreflight:
                         or (not object_key.startswith("sys.") and not public_inherited)
                     )
             clearly_risky = (
-                name in {"INSERT", "UPDATE", "DELETE", "ALTER", "DELEGATION"}
+                name in {
+                    "INSERT", "UPDATE", "DELETE", "ALTER", "DELEGATION",
+                    "CONTROL", "TAKE OWNERSHIP", "IMPERSONATE", "SHUTDOWN",
+                    "BACKUP DATABASE", "BACKUP LOG", "CHECKPOINT", "KILL DATABASE CONNECTION",
+                    "ADMINISTER BULK OPERATIONS", "ADMINISTER DATABASE BULK OPERATIONS",
+                    "EXTERNAL ACCESS ASSEMBLY", "UNSAFE ASSEMBLY", "SEND", "RECEIVE",
+                    "EXECUTE ANY EXTERNAL SCRIPT", "EXECUTE ANY EXTERNAL ENDPOINT", "ENABLE LEDGER",
+                }
                 or name.startswith(("ALTER ", "CREATE ", "DROP "))
             )
-            if source_type in {"EXPLICIT", "INHERITED"} and (
-                (scope, name) in high_risk or clearly_risky or execute_risk
-            ):
+            if (scope, name) in high_risk or clearly_risky or execute_risk:
                 display_name = high_risk.get((scope, name), name)
                 trigger_reason = {
                     "type": "server_permission" if scope == "SERVER" else "database_permission",
                     "name": display_name,
-                    "source": "explicit" if source_type == "EXPLICIT" else "inherited",
-                    "principal": source_name,
+                    "source": source_type.lower(),
+                    "principal": "unknown" if source_type == "EFFECTIVE" else source_name,
                     "scope": scope,
                 }
                 if object_name:
@@ -112,7 +133,7 @@ class SQLServerMonitorPreflight:
                     trigger_reason["object_type"] = object_type
                 raise ToolkitError(
                     "PrivilegedAccount",
-                    f"Explicit high-risk permission detected: {display_name}.",
+                    f"{source_type.title()} high-risk permission detected: {display_name}.",
                     trigger_reason=trigger_reason,
                 )
         explicit = sorted({str(row.get("permission_name")) for row in permissions

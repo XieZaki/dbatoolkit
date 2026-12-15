@@ -1,0 +1,9 @@
+name: preflight_parameters
+database_type: postgresql
+risk: READ_ONLY
+timeout_seconds: 5
+max_rows: 128
+reviewed: true
+description: Current identity, reachable roles and public parameter ACLs on PostgreSQL 15-18.
+feature: preflight
+version_families: ['15', '16', '17', '18']

@@ -648,6 +648,76 @@ def test_mysql_high_risk_grant_reports_trigger(grant: str) -> None:
     assert driver.connection.closed
 
 
+@pytest.mark.parametrize("version,scope", [
+    ("5.7.44", "*.*"), ("8.0.36", "`app`.*"), ("8.4.0", "`performance_schema`.*"),
+])
+def test_preflight_rejects_lock_tables_with_scope(version: str, scope: str) -> None:
+    target, driver = adapter()
+    driver.connection.results["preflight"] = [{**PREFLIGHT, "server_version": version}]
+    driver.connection.results["monitor_grants"] = [
+        {"Grants": "GRANT PROCESS, REPLICATION CLIENT ON *.* TO `monitor`@`%`"},
+        {"Grants": f"grant SELECT, lock   tables on {scope} to `monitor`@`%`"},
+    ]
+    with pytest.raises(ToolkitError) as caught:
+        target.connect()
+    assert caught.value.error_type == "PrivilegedAccount"
+    reason = caught.value.trigger_reason
+    assert reason is not None and reason["name"] == "LOCK TABLES"
+    assert reason["scope"] == scope and reason["source"] == "explicit"
+    assert driver.connection.executed[-1] == "monitor_grants"
+    assert driver.connection.closed
+
+
+@pytest.mark.parametrize("grant,expected", [
+    ("SELECT (`a ON b`), UPDATE (`x`, `y`)", "UPDATE"),
+    ("INSERT (`a`, `b`), SELECT (`c`)", "INSERT"),
+    ("SELECT, CREATE VIEW", "CREATE VIEW"),
+])
+def test_preflight_rejects_mysql_write_grants(grant: str, expected: str) -> None:
+    target, driver = adapter()
+    driver.connection.results["monitor_grants"] = [
+        {"Grants": f"GRANT {grant} ON `app`.`t` TO `monitor`@`%`"},
+    ]
+    with pytest.raises(ToolkitError) as caught:
+        target.connect()
+    assert caught.value.error_type == "UnsafeMonitoringAccount"
+    reason = caught.value.trigger_reason
+    assert reason is not None and reason["name"] == expected
+    assert reason["scope"] == "`app`.`t`"
+    assert driver.connection.closed
+
+
+@pytest.mark.parametrize("line", [
+    "GRANT FUTURE_PLUGIN_WRITE ON *.* TO `monitor`@`%`",
+    "GRANT SELECT, FUTURE_PLUGIN_WRITE ON *.* TO `monitor`@`%`",
+    "unrecognized grant output",
+    "",
+])
+def test_preflight_stops_on_unverified_grant_without_claiming_role(line: str) -> None:
+    target, driver = adapter()
+    driver.connection.results["monitor_grants"] = [
+        {"Grants": "GRANT SELECT ON `performance_schema`.* TO `monitor`@`%`"},
+        {"Grants": line},
+    ]
+    with pytest.raises(ToolkitError) as caught:
+        target.connect()
+    assert caught.value.error_type == "PrivilegeClassificationUnknown"
+    reason = caught.value.trigger_reason
+    assert reason is not None and reason["source"] == "SHOW GRANTS"
+    assert "role" not in str(caught.value).lower()
+    assert driver.connection.closed
+
+
+def test_preflight_accepts_performance_schema_read_only_coverage() -> None:
+    target, driver = adapter()
+    driver.connection.results["monitor_grants"] = [
+        {"Grants": "GRANT SELECT ON `performance_schema`.* TO `monitor`@`%`"},
+        {"Grants": "GRANT PROCESS, REPLICATION CLIENT ON *.* TO `monitor`@`%`"},
+    ]
+    with target:
+        assert target.privilege_classification["classification"] == "NON_PRIVILEGED"
+
+
 def test_check_reports_account_security_without_per_feature_permission_matrix(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -1127,3 +1197,27 @@ def test_replication_cli_explains_missing_replication_client_without_traceback(
     assert failed["success"] is False and "SHOW command denied" in json.dumps(failed)
     assert "SHOW command denied" in report.read_text(encoding="utf-8")
     assert diagnostic_driver.connection.executed.count("replication_status") == 1
+
+
+@pytest.mark.parametrize("bad", [
+    {}, {"Grants": None}, {"Grants": "GRANT SELECT ON db.t TO m", "other": "unknown"},
+    {"Grants": "GRANT SELECT ON broken TO m"}, {"Grants": "GRANT SELECT ON db.t TO m WITH GARBAGE"},
+])
+def test_preflight_rejects_malformed_mysql_grant_rows(bad: dict[str, Any]) -> None:
+    target, driver = adapter()
+    driver.connection.results["monitor_grants"] = [bad]
+    with pytest.raises(ToolkitError) as caught:
+        target.connect()
+    assert caught.value.error_type == "PrivilegeClassificationUnknown"
+    assert driver.connection.closed
+
+
+@pytest.mark.parametrize("empty", [True, False])
+def test_preflight_rejects_empty_or_truncated_mysql_grants(empty: bool) -> None:
+    target, driver = adapter()
+    count = 0 if empty else target.registry.get("monitor_grants", DatabaseType.MYSQL).metadata.max_rows
+    driver.connection.results["monitor_grants"] = [{"Grants": "GRANT USAGE ON *.* TO m"}] * count
+    with pytest.raises(ToolkitError) as caught:
+        target.connect()
+    assert caught.value.error_type == "PermissionInspectionFailed"
+    assert driver.connection.closed

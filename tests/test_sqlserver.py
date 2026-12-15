@@ -106,6 +106,8 @@ class FakeConnection:
                     "is_securityadmin": 0,
                     "is_serveradmin": 0,
                     "is_db_owner": 0,
+                    "unsafe_server_role": "",
+                    "unsafe_database_role": "",
                     "is_database_owner": 0,
                     "major_version": 16,
                     "view_server_performance_state": 1,
@@ -321,6 +323,11 @@ def test_account_rejections(instance: DatabaseInstance, driver: FakeDriver) -> N
         ({"is_securityadmin": 1}, "securityadmin"),
         ({"is_serveradmin": 1}, "serveradmin"),
         ({"is_db_owner": 1}, "db_owner"),
+        ({"unsafe_server_role": "processadmin"}, "processadmin"),
+        ({"unsafe_server_role": "##MS_ServerStateManager##"}, "ServerStateManager"),
+        ({"unsafe_database_role": "db_datawriter"}, "db_datawriter"),
+        ({"unsafe_database_role": "db_ddladmin"}, "db_ddladmin"),
+        ({"unsafe_server_role": None}, "role evidence"),
         ({"is_database_owner": 1}, "database owner"),
     ],
 )
@@ -330,6 +337,22 @@ def test_preflight_denies(
     driver.connection.results["monitor_capabilities"][0].update(change)
     with pytest.raises(ToolkitError, match=fragment):
         adapter.connect()
+    assert driver.connection.closed
+
+
+@pytest.mark.parametrize("rows", [
+    [],
+    [{"scope": "OBJECT", "permission_name": "UPDATE", "source_type": None}],
+    [{"scope": "DATABASE", "permission_name": None, "source_type": "EFFECTIVE"}],
+    [{"scope": None, "permission_name": "INSERT", "source_type": "EXPLICIT"}],
+])
+def test_invalid_monitor_permission_evidence_stops_preflight(
+    adapter: SQLServerAdapter, driver: FakeDriver, rows: list[dict[str, Any]],
+) -> None:
+    driver.connection.results["monitor_permissions"] = rows
+    with pytest.raises(ToolkitError) as caught:
+        adapter.connect()
+    assert caught.value.error_type == "PreflightIncomplete"
     assert driver.connection.closed
 
 
@@ -403,6 +426,61 @@ def test_monitoring_effective_permissions_are_allowed(
     with adapter:
         assert adapter.privilege_classification["classification"] == "MONITORING_ACCOUNT"
         assert "effective_monitoring_permissions" not in adapter.privilege_classification
+
+
+@pytest.mark.parametrize("scope,permission,source", [
+    ("OBJECT", "UPDATE", "EFFECTIVE"), ("DATABASE", "INSERT", "EFFECTIVE"),
+    ("SCHEMA", "DELETE", "EFFECTIVE"), ("SERVER", "CONTROL SERVER", "EFFECTIVE"),
+    ("DATABASE", "BACKUP LOG", "EFFECTIVE"), ("DATABASE", "BACKUP DATABASE", "INHERITED"),
+    ("DATABASE", "EXECUTE ANY EXTERNAL SCRIPT", "EFFECTIVE"),
+    ("OBJECT", "CONTROL", "EXPLICIT"), ("SCHEMA", "TAKE OWNERSHIP", "INHERITED"),
+    ("SCHEMA", "EXECUTE", "INHERITED"), ("SERVER", "SHUTDOWN", "EFFECTIVE"),
+    ("USER", "IMPERSONATE", "EXPLICIT"), ("SERVER", "ADMINISTER BULK OPERATIONS", "EXPLICIT"),
+])
+def test_preflight_denies_confirmed_non_monitor_rights(
+    adapter: SQLServerAdapter, driver: FakeDriver, scope: str, permission: str, source: str,
+) -> None:
+    driver.connection.results["monitor_permissions"].append({
+        "scope": scope, "permission_name": permission, "source_type": source,
+        "source_name": "source not exposed" if source == "EFFECTIVE" else "fixture",
+    })
+    with pytest.raises(ToolkitError) as caught:
+        adapter.connect()
+    assert caught.value.error_type == "PrivilegedAccount"
+    reason = caught.value.trigger_reason
+    assert reason is not None and reason["name"] == permission and reason["scope"] == scope
+    assert reason["source"] == source.lower()
+    assert reason["principal"] == ("unknown" if source == "EFFECTIVE" else "fixture")
+    assert driver.connection.closed
+
+
+def test_preflight_prefers_known_grant_source(adapter: SQLServerAdapter, driver: FakeDriver) -> None:
+    driver.connection.results["monitor_permissions"].extend([
+        {"scope": "OBJECT", "permission_name": "UPDATE", "source_type": "EFFECTIVE"},
+        {"scope": "OBJECT", "permission_name": "UPDATE", "source_type": "INHERITED",
+         "source_name": "writers", "object_name": "[dbo].[T]"},
+    ])
+    with pytest.raises(ToolkitError) as caught:
+        adapter.connect()
+    reason = caught.value.trigger_reason
+    assert reason is not None and reason["principal"] == "writers"
+    assert reason["source"] == "inherited" and reason["object"] == "[dbo].[T]"
+
+
+def test_preflight_preserves_monitoring_role_and_read_grants(
+    adapter: SQLServerAdapter, driver: FakeDriver,
+) -> None:
+    driver.connection.results["monitor_permissions"].extend([
+        {"scope": "SERVER", "permission_name": "VIEW SERVER PERFORMANCE STATE",
+         "source_type": "INHERITED", "source_name": "##MS_ServerPerformanceStateReader##"},
+        {"scope": "DATABASE", "permission_name": "VIEW DATABASE PERFORMANCE STATE",
+         "source_type": "EFFECTIVE"},
+        {"scope": "SCHEMA", "permission_name": "VIEW DEFINITION", "source_type": "EXPLICIT"},
+        {"scope": "OBJECT", "permission_name": "SELECT", "source_type": "EFFECTIVE"},
+        {"scope": "OBJECT", "permission_name": "EXECUTE", "source_type": "EFFECTIVE"},
+    ])
+    with adapter:
+        assert adapter.privilege_classification["classification"] == "MONITORING_ACCOUNT"
 
 
 def test_unknown_implied_effective_permission_is_warning_not_rejection(

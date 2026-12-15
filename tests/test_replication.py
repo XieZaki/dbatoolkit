@@ -322,8 +322,10 @@ def test_oracle_12c_minor_version_selects_atomic_data_guard_route(
         in REPLICATION_SQL_PROFILES[sql_profile]
 
 
-def test_postgresql_13_16_18_reuse_only_same_reviewed_replication_profile() -> None:
-    for version, family in (("13.15", "13"), ("16.4", "16"), ("18.0", "18")):
+def test_postgresql_14_to_18_reuse_only_same_reviewed_replication_profile() -> None:
+    assert normalize_version(DatabaseType.POSTGRESQL, "13.15").normalized_family is None
+    for family in ("14", "15", "16", "17", "18"):
+        version = f"{family}.4"
         detected = normalize_version(DatabaseType.POSTGRESQL, version)
         profile = PROFILE_RESOLVER.resolve(DatabaseType.POSTGRESQL, family, detected, "replication")
         assert profile.sql_profile_id == "pg13_18_replication"

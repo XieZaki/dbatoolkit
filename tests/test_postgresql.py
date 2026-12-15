@@ -32,6 +32,7 @@ PREFLIGHT = {
     "transaction_read_only": "on", "monitor_user": "monitor",
     "rolsuper": False, "rolcreatedb": False, "rolcreaterole": False,
     "rolreplication": False, "rolbypassrls": False,
+    "unsafe_capability": "NONE", "public_temp": True, "broad_read_member": False,
     "read_all_stats": True, "read_all_settings": True,
     "activity_visible": True, "locks_visible": True, "database_stats_visible": True,
     "replication_visible": False, "slots_visible": False, "archiver_visible": True,
@@ -296,7 +297,10 @@ def test_postgresql_preflight_does_not_depend_on_a_fast_timeout_set(
     expect_timeout = 4125 if cursor_setup_ms else 4500
     assert attempts == [5]
     assert connection.bound_parameters == (
-        ([("set_config", ("4125ms",))] if cursor_setup_ms else []) + [("preflight", None)]
+        ([("set_config", ("4125ms",))] if cursor_setup_ms else [])
+        + [("preflight", ("SET",))]
+        + ([("set_config", ("4500ms",))] if cursor_setup_ms else [])
+        + [("preflight_parameters", None)]
     )
     assert audit["timeout_seconds"] == 5
     assert audit["server_statement_timeout_ms"] == expect_timeout
@@ -396,9 +400,21 @@ def test_postgresql_execute_and_fetch_deadline_closes_connection(
 
 
 @pytest.mark.parametrize("field,value,error", [
+    ("unsafe_capability", None, "permission evidence"),
+    ("public_temp", None, "permission evidence"),
+    ("monitor_user", None, "monitoring identity"),
+    ("monitor_user", "", "monitoring identity"),
     ("rolsuper", True, "non-privileged"),
+    ("rolcreatedb", True, "non-privileged"),
+    ("rolcreaterole", True, "non-privileged"),
+    ("rolreplication", True, "non-privileged"),
+    ("rolbypassrls", True, "non-privileged"),
+    ("default_transaction_read_only", "off", "read-only"),
     ("transaction_read_only", "off", "read-only"),
-    ("server_version_num", 110000, "PostgreSQL 12"),
+    ("server_version_num", 110000, "PostgreSQL 14"),
+    ("server_version_num", 120020, "PostgreSQL 14"),
+    ("server_version_num", 130022, "PostgreSQL 14"),
+    ("server_version_num", 190000, "PostgreSQL 14"),
 ])
 def test_preflight_rejects_unsafe_or_unsupported_monitor(field: str, value: Any, error: str) -> None:
     target, driver = adapter()
@@ -406,6 +422,104 @@ def test_preflight_rejects_unsafe_or_unsupported_monitor(field: str, value: Any,
     with pytest.raises(ToolkitError, match=error):
         target.connect()
     assert driver.connection.closed
+
+
+@pytest.mark.parametrize("risk", [
+    "ROLE_RISK", "ROLE_DELEGATION", "DATABASE_RISK", "SCHEMA_RISK", "RELATION_RISK",
+    "PARTIAL_WRITE_OR_DELEGATION",
+])
+def test_preflight_rejects_unsafe_postgresql_acl(risk: str) -> None:
+    target, driver = adapter()
+    driver.connection.results["preflight"] = [{**PREFLIGHT, "unsafe_capability": risk}]
+    with pytest.raises(ToolkitError) as caught:
+        target.connect()
+    assert caught.value.error_type == "PrivilegedAccount"
+    details = {"direct_member": "UNKNOWN", "inherited_now": "UNKNOWN", "can_switch": "UNKNOWN"}
+    assert caught.value.trigger_reason == {
+        "type": "postgresql_permission", "name": risk, **(details if risk == "ROLE_RISK" else {}),
+    }
+    assert driver.connection.closed
+
+
+@pytest.mark.parametrize("public_temp", [False, True])
+def test_preflight_distinguishes_public_temp_from_schema_rights(public_temp: bool) -> None:
+    target, driver = adapter()
+    driver.connection.results["preflight"] = [{**PREFLIGHT, "public_temp": public_temp}]
+    with target:
+        assert target.privilege_classification["public_temp"] is public_temp
+
+
+@pytest.mark.parametrize("major", [14, 15, 16, 17, 18])
+def test_preflight_versioned_parameters_and_monitor_access(major: int) -> None:
+    target, driver = adapter()
+    driver.connection.results["preflight"] = [
+        {**PREFLIGHT, "server_version_num": major * 10000, "broad_read_member": True}]
+    driver.connection.results["preflight_parameters"] = [
+        {"grant_source": "MEMBER", "privilege_type": "SET", "context": "user", "is_grantable": False}]
+    with target:
+        assert target.privilege_classification["broad_read_member"] is True
+        assert driver.connection.executed == ["preflight"] + (["preflight_parameters"] if major >= 15 else [])
+        assert driver.connection.bound_parameters[0] == ("preflight", ("SET",))
+
+
+@pytest.mark.parametrize("direct,usage,switch", [
+    (True, True, True), (False, True, False), (False, False, True), (True, False, False),
+])
+def test_preflight_high_risk_membership_is_not_effective_usage(
+    direct: bool, usage: bool, switch: bool,
+) -> None:
+    target, driver = adapter()
+    driver.connection.results["preflight"] = [
+        {**PREFLIGHT, "unsafe_capability": "ROLE_RISK", "direct_member": direct,
+         "inherited_now": usage, "can_switch": switch}]
+    with pytest.raises(ToolkitError) as caught:
+        target.connect()
+    assert caught.value.trigger_reason == {
+        "type": "postgresql_permission", "name": "ROLE_RISK", "direct_member": str(direct),
+        "inherited_now": str(usage), "can_switch": str(switch),
+    }
+    assert driver.connection.closed and "preflight_parameters" not in driver.connection.executed
+
+
+@pytest.mark.parametrize("source", ["DIRECT", "MEMBER", "PUBLIC"])
+@pytest.mark.parametrize("right,context,delegate,expected", [
+    ("ALTER SYSTEM", "user", False, "ALTER_SYSTEM"),
+    ("SET", "user", True, "PARAMETER_DELEGATION"),
+    ("SET", "superuser", False, "RESTRICTED_SET"),
+    ("SET", "superuser-backend", False, "RESTRICTED_SET"),
+    ("SET", None, False, "RESTRICTED_SET"),
+])
+def test_preflight_parameter_risk(
+    source: str, right: str, context: str | None, delegate: bool, expected: str,
+) -> None:
+    target, driver = adapter()
+    driver.connection.results["preflight_parameters"] = [
+        {"grant_source": source, "privilege_type": right, "context": context, "is_grantable": delegate}]
+    with pytest.raises(ToolkitError) as caught:
+        target.connect()
+    assert caught.value.trigger_reason == {
+        "type": "parameter_permission", "name": expected, "source": source,
+    }
+    assert driver.connection.closed
+
+
+@pytest.mark.parametrize("problem", ["unknown", "truncated", "timeout"])
+def test_preflight_parameter_incomplete_fails_closed(problem: str) -> None:
+    target, driver = adapter()
+    name = "preflight_parameters"
+    if problem == "timeout":
+        driver.connection.failures[name] = TimeoutError("parameter ACL timed out")
+    elif problem == "truncated":
+        count = target.registry.get(name, DatabaseType.POSTGRESQL).metadata.max_rows
+        driver.connection.results[name] = [
+            {"grant_source": "PUBLIC", "privilege_type": "SET", "context": "user", "is_grantable": False}
+        ] * count
+    else:
+        driver.connection.results[name] = [{"privilege_type": "UNKNOWN"}]
+    with pytest.raises(ToolkitError):
+        target.connect()
+    assert driver.connection.closed and all(c.closed for c in driver.connection.cursors)
+    assert driver.connection.executed.count(name) == 1
 
 
 def test_reviewed_collector_access_denial_keeps_vendor_message_and_guide_pointer() -> None:

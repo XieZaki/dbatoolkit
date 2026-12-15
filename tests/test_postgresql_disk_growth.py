@@ -19,6 +19,7 @@ from dba.disk_growth import build_disk_report
 from dba.disk_growth_profiles import sql_profile_for_disk
 from dba.incident import build_incident_summary
 from dba.registry import bind_sql_text_limit
+from dba.versioning import ProfileResolutionError
 
 MIB = 1024**2
 
@@ -37,12 +38,22 @@ def build_pg(*samples: CollectorResult, family: str = "16") -> Any:
     ("17", True, "disk_slots_17_plus"), ("18", True, "disk_slots_17_plus"),
 ])
 def test_pg_disk_wal_generation_and_slot_sources_follow_server_version(family: str, generation: bool, slots: str) -> None:
-    resolved = resolved_disk_profile(DatabaseType.POSTGRESQL, family, f"{family}.1")
-    names = sql_profile_for_disk(resolved.sql_profile_id).ordered_scripts
+    if family == "13":
+        with pytest.raises(ProfileResolutionError):
+            resolved_disk_profile(DatabaseType.POSTGRESQL, family, f"{family}.1")
+        # Retain the historic contract check without making it a live route.
+        contract = sql_profile_for_disk("postgresql_disk_13")
+    else:
+        resolved = resolved_disk_profile(DatabaseType.POSTGRESQL, family, f"{family}.1")
+        contract = sql_profile_for_disk(resolved.sql_profile_id)
+    names = contract.ordered_scripts
     assert ("disk_wal_generation" in names) is generation
     assert [name for name in names if name.startswith("disk_slots")] == [slots]
     assert {"disk_wal_files", "disk_temp_files"} <= set(names)
-    report = build_pg(family=family)
+    report = build_disk_report(
+        INSTANCE, (result("disk_database", {"database_name": "demo", "size_bytes": 1}),), f"{family}.1",
+        required_collectors=contract.required, optional_collectors=contract.optional, profile_id=contract.profile_id,
+    )
     assert report.details["other"]["wal_generation"]["evidence"]["status"] == (
         "NOT_COLLECTED" if generation else "UNSUPPORTED")
 

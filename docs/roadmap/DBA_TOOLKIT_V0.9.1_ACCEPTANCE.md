@@ -6280,3 +6280,43 @@ Stage 2 保持 **PARTIAL**，P0-06 保持 **CODE_COMPLETE**，P0-07 为 **NOT_ST
 - ISOLATED_OFFLINE_TEST。外层 143 项按路径和内容核对。三份合成工具已单独提交至 `codex/offline-samples-b3079ec24faf`，提交 `db5b8c9f473e517b99bf832848269d46e2c3cb0e`，生成 14 个离线文件。旧 MySQL 验收说明的五表权限、验证和撤销口径按现行观察脚本补入权限文档，未授权、未连接数据库。未重跑历史专项。
 - 受控归档 `V0.9.1/SLOW-WORKBENCH/V091-SLOW-WORKBENCH-PRODUCTION-FEEDBACK-001/20261213-slow-wb-int-b3079ec24faf-publication-01/manifest.json`，清单 SHA-256 `e664b06a4eb021c46e89e4bf11c2ef34eb6b9c265b79618dd59a5a254569f175`，68 项逐文件核验。`files/reports/pub-b307-20261213/` 保存远端与工作区核对证据。临时目录中 14 个历史验收目录拒绝访问，未更改权限。保留 §220–225 和同卷备份限制。
 - 本批真实数据库与独立 Windows 物理断网 NOT_EXECUTED。Oracle 生产同次 JSON 缺失，12c 和尾部段、PostgreSQL 部分膨胀估算及精细检测正例仍待补证。历史 Portable Update WinError 5 根因 UNKNOWN。
+
+## 227. V091-PERMISSION-COVERAGE-001 — 四库权限静态核查与提示修正 — 2026-12-14
+
+- `ISOLATED_OFFLINE_TEST`。最终定向核验 2026-12-14T00:06:43.579642+08:00 开始。正式 Tag 对应 d884a50a0fe24a4ddb5b59ab2a6af1892b97d058，文档基线 c6eaa119bdf38c51df9a392dcbc1a67200facbe6。§226 的 Full 原件 SHA-256 匹配。上述两个提交、当前分支与 Full 的 152 对 SQL/YAML 逐字节一致，Oracle 52、MySQL 35、PostgreSQL 33、SQL Server 32。
+- 主文档保留 §§119、120、124 的历史口径及 MySQL 验收观察五表说明。Oracle 现行阻塞查询不依赖历史锁对象。锁名不可见保留 ID，未点名的 ORA-00942 不指向具体权限。未修改查询、路由或授权模型。
+- 首轮 55 项后补充数字错误码 942 的适配器提示及验证。最终 run02 独立 59 项通过，失败、错误、跳过均为 0。Registry 152 项、8 组路由校验、44 个 SQL Profile 映射、Ruff、严格 MyPy 和 Git 差异检查通过。仿真驱动及静态模板核对不证明真实账号权限。
+- 受控归档 `V0.9.1/PERMISSIONS/V091-PERMISSION-COVERAGE-001/20261214-70167fb9d9b7-01/manifest.json`，清单 SHA-256 `116d779735c78d015e7edebb416ba336a8156731280f32e28a7c3303a5eb4e96`，32 项逐文件核验，同卷留存。相对证据目录 `files/reports/perm13/`，见 `run02/target.xml`、`run02/commands.json`、各检查日志、`scope.json` 和 `scope.patch`。八文件补丁 SHA-256 `70167fb9d9b73b3582432b096fa28306774176e36599a31f5e51d0e0e99cf5ed`。首次外部副本重放受系统 CRLF 转换影响，按仓库 core.autocrlf=false 复核后逐字节一致，见 `line-endings.json`。
+- 实机连接、有效权限、授权、回撤及数据覆盖均为 `NOT_EXECUTED`。未执行历史全量门禁，未构建或发布，不改变 §226 发行记录。
+
+## 228. V091-PERMISSION-COVERAGE-001 — 只读角色与授权范围复核 — 2026-12-14
+
+- ISOLATED_OFFLINE_TEST。基线 c6eaa119bdf38c51df9a392dcbc1a67200facbe6 加 §227 变更。原审核 ZIP 的 SHA-256 为 d89184ec2b8e298eb6e598b2ca7ca01845fd7a5c523bd928e635b7ae9197d719，11 项改前原件一致。本次仅调整指南、矩阵、对应测试和治理记录。
+- PostgreSQL 按有效继承复用统计或监控角色，SQL Server 2022 分开核验性能状态与资源库。Oracle 不绕过角色预检。MySQL 18 个脚本共用 12 张监控表，单库 SELECT 与按表读取二选一，验收观察五表边界不变。
+- 合成授权文本 SELECT, LOCK TABLES 未触发 MySQL 分类器写入或高危标记。指南明确排除，是否收紧预检另审。本次未修改产品逻辑。真实账号有效权限、实机连接、授权与回撤均为 NOT_EXECUTED。
+- 2026-12-14T18:50:05.538919+08:00 最终定向执行 50 项通过，失败、错误和跳过均为 0。Ruff、严格 MyPy、152 项 Registry、44 个 SQL Profile 和 8 组路由核验通过。三文件增量补丁 SHA-256 eea62ef9859f08178dca625b4d6b8422f8728040fdaab67b4cb9a1c2e16bba6e，重放字节一致。
+- 受控归档 `V0.9.1/PERMISSIONS/V091-PERMISSION-COVERAGE-001/20261214-eea62ef9859f-01/manifest.json`，清单 SHA-256 `9112a67e91f9c36ec7d546c9a9402392d4b7fa09a37a89651d4fc002389bf679`。26 项副本逐文件核对，同卷留存。证据见 `files/reports/perm14/` 的 final/target.xml、final/commands.json、lock-scope.json、scope.patch 和 scope.json。保留 §227 原件。
+
+## 229. V091-PERMISSION-COVERAGE-001 — 四库监控账号预检整改 — 2026-12-14
+
+- ISOLATED_OFFLINE_TEST。c6eaa119bdf38c51df9a392dcbc1a67200facbe6 加 §228 原件，上一轮 ZIP SHA-256 为 69da01405bececbe5ba97dc8e6a1f3217270ef28363354dd1a46212f95a21878，11 项工作区文件均匹配。9 文件增量补丁 SHA-256 为 ad84e3acc0ad7b9678a5b44f3119737ef5fdd19e2cafff9551642cfc45df8082，重放后逐字节相同。
+- 合成授权文本 SELECT, LOCK TABLES 从无风险标记变为 PRIVILEGED。覆盖 MySQL 5.7、8.0、8.4 预检夹具，确认列级写权限拒绝和 Performance Schema 只读路径。SQL Server 合成 EFFECTIVE UPDATE、BACKUP LOG 和继承的架构 CONTROL、EXECUTE 均由放行变为拒绝，监控读取路径保留。
+- Oracle 检查已有对象、转授和角色拒绝路径，PostgreSQL 检查五项账号属性与两项只读设置。未新增查询。列授权、对象类型、角色继承、未知插件和间接执行能力等未覆盖范围见权限指南。真实连接、授权、撤销和有效权限实测为 NOT_EXECUTED。
+- 2026-12-14T19:22:42.376779+08:00 启动定向验证，144 项通过，失败、错误、跳过均为 0。Ruff 7 文件、严格 MyPy 2 个产品文件、152 个 Registry 脚本、44 个 SQL Profile、8 组路由与 Git 差异检查通过。没有构建或发布。
+- 受控清单 V0.9.1/PERMISSIONS/V091-PERMISSION-COVERAGE-001/20261214-ad84e3acc0ad-01/manifest.json，SHA-256 为 69d95ade95d7f2d7a0f541b23033901f7f7e16fa198e761a7d47d8d03d90c35c。28 项副本已逐项核验，同卷留存。证据在 files/reports/perm15/ 的 run01/target.xml、run01/commands.json、comparison.json、scope.patch、scope.json 及 review.md。保留 §§227–228 原件。
+
+## 230. V091-PERMISSION-COVERAGE-001 — 整表只读授权和四库账号预检 — 2026-12-14
+
+- ISOLATED_OFFLINE_TEST。c6eaa119bdf38c51df9a392dcbc1a67200facbe6 加 §229 原件。上轮 ZIP 的 SHA-256 为 13ff09f2f974cbb40169a44b4f547feab9f54dd32d660ef8b1f2a7ae166d8607，17 项原文件均匹配。最终 17 文件增量补丁 SHA-256 为 701e158ba207ba3208851c64caf89ce9b39ffd8abc896da95c10fee86eb7be05，重放后逐字节相同。
+- 指南只提供完整表或视图的读取授权。MySQL 局部读取不作为整表覆盖证据，未知权限停止预检。已获准补充 PostgreSQL、Oracle 和 SQL Server 各一条已有预检 SQL，沿用原超时、行数及只读校验。涵盖成员和 ACL 风险、转授及序列访问、固定角色。工具不建任何对象，不以试写验权。
+- PUBLIC 公共临时表权限作为 public_temp 单列，未视为 public 模式持久建对象权限，不单独阻断。严格禁止临时写入的环境必须另审公共权限。其他库、间接特权、目录开销及原生版本兼容性未实测。真实连接、授权、撤销为 NOT_EXECUTED。
+- 2026-12-14T19:38:40.290821+08:00 首轮定向 169 项通过。补充预检 SQL 后 2026-12-14T19:45:19.979778+08:00 最终定向 189 项通过，失败、错误、跳过均为 0，不累计。Ruff 12 文件、严格 MyPy 5 份产品文件、152 项 Registry、44 个 SQL Profile、8 组路由和 Git 差异检查通过。未构建、未发布。
+- 受控清单 V0.9.1/PERMISSIONS/V091-PERMISSION-COVERAGE-001/20261214-701e158ba207-01/manifest.json，SHA-256 为 c49c638e44c2344e5ecb8540556f55d0e1d66a69813cbf017a33bd725a7cff16。43 项副本逐一核验，同卷留存。证据见 files/reports/perm16/ 内的 final/target.xml、final/commands.json、scope.patch、scope.json、review.md，保留首轮 run01、phase1 及 §§227–229 原件。
+
+## 231. V091-PERMISSION-COVERAGE-001 — 四库只读权限独立复审整改 — 2026-12-15
+
+- ISOLATED_OFFLINE_TEST。§230 网页版独立复审暂未通过。本轮基于 c6eaa119bdf38c51df9a392dcbc1a67200facbe6 加 §230 审核包 f22d09331d64de1ad8b74194ac3fd35f3b9b88aed8a5557a2a1bb634ab5e06e2，原 23 份文件逐字节匹配。治理登记前 28 文件 scope.patch SHA-256 为 8356ed9b911af1d159ad6b93e1f40a621c306cde609ef2643718cfc3672795da，已隔离重放并逐项核验。
+- PostgreSQL 14 不访问参数 ACL，15–18 核查直授、成员和公共参数权限。保留普通监控角色与 PUBLIC TEMP 例外，拒绝超范围角色、显式 TEMP 和持久建对象权限。MySQL 两条异常授权均为 UNKNOWN。Oracle ORA-00942 按模式、引号和完整对象核对。指南原 8 个混合块已拆分，扫描 58 份 Markdown 未发现混合执行块。SQL Server 本轮未改实现。
+- 2026-12-14T20:07:16+08:00 首轮 345 项通过，Ruff I001 导入顺序未通过。修正后补充无范围输入与版本提示覆盖。2026-12-15T20:57:04.298323+08:00 最终独立定向 348 项通过，0 失败、错误或跳过，不累加。Ruff 16 文件、严格 MyPy 6 个产品文件、矩阵、8 组 Profile 校验、敏感信息及 Git 差异检查通过。增加参数预检后 Registry 152 → 153，移除 13 的三条绑定后活动绑定 127 → 124，去重 Profile 44 → 43。
+- 受控清单 V0.9.1/PERMISSIONS/V091-PERMISSION-COVERAGE-001/20261215-8356ed9b911a-01/manifest.json，SHA-256 为 a6ff503f62d1dfc3079089ded2faf00471ab8fc04eac658ca484e7f3e6258ab4。58 份原件与副本已核验，同卷留存。证据见 files/reports/perm17/ 的 run01、final/target.xml、final/commands.json、scope.json、scope.patch、comparison.json、review.md、postgresql.md、performance.md。保留 §§227–230 及正式制品。
+- 权限目录开销仅做静态分析。真实数据库、实际性能、授权、撤销、试写均为 NOT_EXECUTED。未构建、未发布。等待网页版独立复审。

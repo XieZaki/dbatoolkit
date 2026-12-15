@@ -24,7 +24,7 @@ if TYPE_CHECKING:
 CANONICAL_VERSION_FAMILIES: dict[DatabaseType, tuple[str, ...]] = {
     DatabaseType.SQLSERVER: ("2008r2", "2012", "2014", "2016", "2017", "2019", "2022", "2025"),
     DatabaseType.MYSQL: ("5.7", "8.0", "8.4"),
-    DatabaseType.POSTGRESQL: ("13", "14", "15", "16", "17", "18"),
+    DatabaseType.POSTGRESQL: ("14", "15", "16", "17", "18"),
     DatabaseType.ORACLE: ("11gr2", "12c", "18c", "19c", "21c", "23ai", "26ai"),
 }
 class VersionStatus(StrEnum):
@@ -155,11 +155,12 @@ def normalize_version(
             elif (major, minor) == (8, 4):
                 family = "8.4"
     elif database_type == DatabaseType.POSTGRESQL:
-        if server_version_num is not None and 130000 <= server_version_num < 190000:
-            family = str(server_version_num // 10000)
+        if server_version_num is not None:
+            if 140000 <= server_version_num < 190000:
+                family = str(server_version_num // 10000)
         else:
             match = re.match(r"^(\d+)(?:\.|\s|$)", raw)
-            if match and 13 <= int(match[1]) <= 18:
+            if match and 14 <= int(match[1]) <= 18:
                 family = match[1]
     elif database_type == DatabaseType.ORACLE:
         folded = raw.casefold()
@@ -375,7 +376,6 @@ _DISK_GROWTH_BINDINGS: tuple[ProfileBinding, ...] = (
     *(_disk_growth_binding(DatabaseType.MYSQL, "8.0", "mysql_disk_80", variant)
       for variant in ("pre_8022", "8022_plus")),
     _disk_growth_binding(DatabaseType.MYSQL, "8.4", "mysql_disk_84"),
-    _disk_growth_binding(DatabaseType.POSTGRESQL, "13", "postgresql_disk_13"),
     *(_disk_growth_binding(DatabaseType.POSTGRESQL, family, "postgresql_disk_14_16")
       for family in ("14", "15", "16")),
     *(_disk_growth_binding(DatabaseType.POSTGRESQL, family, "postgresql_disk_17_18")
@@ -424,7 +424,7 @@ PROFILE_BINDINGS: tuple[ProfileBinding, ...] = (
     _binding(DatabaseType.MYSQL, "8.4", "slow", "mysql84_slow", "mysql_slow", "mysql_slow_modern"),
     *(_binding(DatabaseType.POSTGRESQL, family, "slow", "pg13_18_slow",
                "postgresql_slow", "pg13_18_slow")
-      for family in ("13", "14", "15", "16", "17", "18")),
+      for family in canonical_version_families(DatabaseType.POSTGRESQL)),
     _binding(DatabaseType.ORACLE, "11gr2", "slow", "oracle11gr2_slow", "oracle_slow", "oracle11gr2_slow"),
     _binding(DatabaseType.ORACLE, "12c", "slow", "oracle12c_121_slow", "oracle_slow",
              "oracle12c_121_slow", "12_1"),
@@ -443,7 +443,7 @@ PROFILE_BINDINGS: tuple[ProfileBinding, ...] = (
     )
 ) + tuple(
     _binding(DatabaseType.POSTGRESQL, family, "replication", "pg13_18_replication",
-             "pg13_18_replication") for family in ("13", "14", "15", "16", "17", "18")
+             "pg13_18_replication") for family in canonical_version_families(DatabaseType.POSTGRESQL)
 ) + tuple(
     _binding(DatabaseType.SQLSERVER, family, "replication",
              "sqlserver_ag_pre2022" if family != "2022" else "sqlserver_ag_2022",

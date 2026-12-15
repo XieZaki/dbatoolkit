@@ -83,10 +83,10 @@ assets and creates no load or database objects. A multi-query capture is
 BEST_EFFORT, never an atomic snapshot. See `docs/EMERGENCY_DIAGNOSIS.md` for
 the operator workflow and safety boundaries.
 
-Concurrency and performance coverage is limited to deterministic session reuse / report collision cases and bounded synthetic result sizes; it is not a load benchmark. Windows is the primary host. Linux path, permissions, and IPC behavior are partially mocked on Windows and require a real Linux deployment check. No live SQL Server 2008 R2, PostgreSQL 13, MySQL 8.0, or Oracle compatibility matrix is claimed. System coverage only describes instances selected and run during a particular test report.
+Concurrency and performance coverage is limited to deterministic session reuse / report collision cases and bounded synthetic result sizes; it is not a load benchmark. Windows is the primary host. Linux path, permissions, and IPC behavior are partially mocked on Windows and require a real Linux deployment check. No live SQL Server 2008 R2, PostgreSQL 14, MySQL 8.0, or Oracle compatibility matrix is claimed. System coverage only describes instances selected and run during a particular test report.
 
 V0.9.1 Phase B adds profile-routing regression and Fake Adapter integration
-coverage for MySQL 5.7 and the 8.0.21/8.0.22 boundary, PostgreSQL 13–18,
+coverage for MySQL 5.7 and the 8.0.21/8.0.22 boundary, PostgreSQL 14–18,
 SQL Server 2008 R2 unsupported and 2022 SQL routing, and Oracle 11.2,
 12.1, 12.2+ Data Guard SQL/parser selection. These are not live version
 compatibility claims. Oracle 11gR2 is explicitly NOT E2E VERIFIED. Replication
@@ -96,7 +96,7 @@ complete. No feature SQL executes for unsupported, auto-detected-only,
 unverified, unknown, or mismatched routes.
 
 V0.9.1 Phase C adds slow profile coverage for SQL Server 2008 R2 through 2022
-(2025 remains UNKNOWN), MySQL 5.7/8.0/8.4, PostgreSQL 13–18, and Oracle 11gR2,
+(2025 remains UNKNOWN), MySQL 5.7/8.0/8.4, PostgreSQL 14–18, and Oracle 11gR2,
 12c variants and 18c–26ai. Tests verify SQL/profile/parser alignment,
 MySQL 5.7 legacy lock views, normalized evidence aliases, required versus
 optional collector failures and fail-closed version gating. These tests use
@@ -116,7 +116,7 @@ grants, compare any sanitized vendor denial with the target-version section in
 permissions.
 
 V0.9.1 Phase D adds version-bound disk-growth SQL and parser contracts for
-SQL Server 2008 R2–2022, MySQL 5.7/8.0/8.4, PostgreSQL 13–18, and Oracle
+SQL Server 2008 R2–2022, MySQL 5.7/8.0/8.4, PostgreSQL 14–18, and Oracle
 11gR2–26ai. The following is a historical, pre-simplification system run from
 2026-10-18 against the four local Docker assets. Disk-growth collection completed with FULL visibility
 for `sqlserver2022` (SQL Server 16.0.4305.5), `pg16` (PostgreSQL 16.15), and

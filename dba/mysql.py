@@ -476,7 +476,14 @@ class MySQLAdapter(Adapter):
             raise ToolkitError("PermissionInspectionFailed",
                                "MySQL account grants could not be inspected safely.",
                                database_error=grants_result.database_error)
-        grants = [str(next(iter(grant.values()))) for grant in grants_result.rows if grant]
+        grants = []
+        for grant in grants_result.rows:
+            value = next(iter(grant.values())) if len(grant) == 1 else None
+            if not isinstance(value, str) or not value.strip():
+                raise ToolkitError("PrivilegeClassificationUnknown", "Invalid MySQL SHOW GRANTS record.",
+                                   trigger_reason={"name": "invalid grant", "source": "SHOW GRANTS",
+                                                   "principal": current_user, "scope": "UNKNOWN"})
+            grants.append(value)
         self.privilege_classification = classify_mysql_grants(grants, current_user, active_roles)
         if self.privilege_classification["classification"] == "PRIVILEGED":
             high_risk = self.privilege_classification["high_risk_privileges"]
@@ -489,6 +496,14 @@ class MySQLAdapter(Adapter):
                     ("privilege", "scope", "source", "principal")}},
             )
         if self.privilege_classification["classification"] == "UNKNOWN":
+            if self.privilege_classification["unclassified_dynamic_privileges"]:
+                raise ToolkitError(
+                    "PrivilegeClassificationUnknown",
+                    "MySQL SHOW GRANTS contains unverified permissions. "
+                    "Review the account against docs/DATABASE_PERMISSIONS.md.",
+                    trigger_reason={"name": "unverified grant", "source": "SHOW GRANTS",
+                                    "principal": current_user, "scope": "UNKNOWN"},
+                )
             raise ToolkitError(
                 "PrivilegeClassificationUnknown",
                 "MySQL roles are present and their effective privileges could not be verified.",

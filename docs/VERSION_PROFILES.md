@@ -19,7 +19,7 @@ These target ranges are not implementation or verification matrices:
 
 The runtime `SupportState.SUPPORTED` values in the matrices below describe reviewed implementation routes; they do not by themselves mean official full-version support or live verification. A future release covered linguistically by “+” remains target-only until detection/Profile routing, SQL/parser contracts where applicable, automated checks, and required acceptance are complete.
 
-Current source retains PostgreSQL 13 Profile code. PostgreSQL 13 is outside the formal 14+ product target and is retained for compatibility/history without being promoted to formal support. PostgreSQL 12 is also outside the current target. Historical design and test text referring to PostgreSQL 13–18 continues to describe the code/evidence at that time.
+PostgreSQL 14–18 is the active range. PostgreSQL 12 and 13 are rejected at admission. The shared identifiers pg13_18_slow and pg13_18_replication are retained for existing contracts. Historical evidence remains version-specific.
 
 MongoDB 4.0+ and Redis 4.0+ are product targets only. There is no current diagnostic version Profile or feature path for either database, so current diagnostic capability remains `UNSUPPORTED`/not implemented and unverified; installed Python drivers do not change that state.
 
@@ -60,7 +60,7 @@ databases:
 ```
 
 Canonical families are SQL Server `2008r2`, `2012`, `2014`, `2016`, `2017`,
-`2019`, `2022`, `2025`; MySQL `5.7`, `8.0`, `8.4`; PostgreSQL `13` through
+`2019`, `2022`, `2025`; MySQL `5.7`, `8.0`, `8.4`; PostgreSQL `14` through
 `18`; and Oracle `11gr2`, `12c`, `18c`, `19c`, `21c`, `23ai`, `26ai`.
 
 The field is optional during migration. `dba validate` stays offline, accepts
@@ -149,7 +149,7 @@ real servers unless separately recorded.
 | SQL Server 2025 | UNKNOWN | No executable profile | Fail closed |
 | MySQL 5.7 | SUPPORTED | `expire_logs_days` variant and bounded size queries | Unit/Fake integration; no live legacy instance |
 | MySQL 8.0 / 8.4 | SUPPORTED | Current binlog configuration and size queries | Unit/Fake integration; MySQL 8.4 E2E verified 2026-10-18 against 8.4.11 |
-| PostgreSQL 13–16 | SUPPORTED | Shared database/relation/slot/archive profile | Unit/Fake integration; PG16 E2E verified 2026-10-18 against 16.15 |
+| PostgreSQL 14–16 | SUPPORTED | Shared database/relation/slot/archive profile | Unit/Fake integration; PG16 E2E verified 2026-10-18 against 16.15 |
 | PostgreSQL 17–18 | SUPPORTED | Slot query includes `wal_status` and `safe_wal_size` | Unit/Fake integration; no live major-version matrix |
 | Oracle 11gR2 | SUPPORTED | Tablespace/data/temp core with legacy-compatible views | Unit/Fake integration; no live legacy instance |
 | Oracle 12c–23ai | SUPPORTED | Tablespace/data/temp core; optional FRA/archive/redo | Unit/Fake integration; no live instance in this run |
@@ -180,7 +180,7 @@ metadata. It does not infer privileges from arbitrary SQL or documentation.
 | MySQL 5.7 | SUPPORTED | `SHOW SLAVE STATUS` | Static and Fake Adapter integration tested; not E2E verified in Phase B |
 | MySQL 8.0 < 8.0.22 | SUPPORTED | `SHOW SLAVE STATUS`, legacy aliases | Boundary and Fake Adapter tested; not E2E verified in Phase B |
 | MySQL 8.0 >= 8.0.22 / 8.4 | SUPPORTED | `SHOW REPLICA STATUS`, modern aliases | Boundary and Fake Adapter tested; not E2E verified in Phase B |
-| PostgreSQL 13–18 | SUPPORTED | Shared explicit `pg13_18_replication` profile | Resolver family and Fake Adapter tested; not E2E verified in Phase B |
+| PostgreSQL 14–18 | SUPPORTED | Shared explicit `pg13_18_replication` profile | Resolver family and Fake Adapter tested; not E2E verified in Phase B |
 | Oracle 11gR2 | SUPPORTED | `V_$MANAGED_STANDBY` legacy Data Guard profile | SQL/grant/parser Fake Adapter integration tested; NOT E2E VERIFIED |
 | Oracle 12c 12.1 | SUPPORTED | Legacy `V_$MANAGED_STANDBY` profile | Static and Fake Adapter tested; NOT E2E VERIFIED |
 | Oracle 12c 12.2+ and 18c/19c/21c/23ai/26ai | SUPPORTED | Modern `V_$DATAGUARD_PROCESS` profile | Static and Fake Adapter tested; not E2E verified in Phase B |
@@ -213,7 +213,7 @@ the version detector's `V_$VERSION` grant. It does not reference
 | SQL Server 2025 | UNKNOWN | No executable profile | Fail closed pending review |
 | MySQL 5.7 | SUPPORTED | PROCESSLIST + legacy InnoDB lock views | Static SQL and Fake Adapter regression; not live-verified |
 | MySQL 8.0, 8.4 | SUPPORTED | Performance Schema and 8.x lock views | Historical 8.0.46 evidence plus current-HEAD MySQL 8.4 `PARTIAL`; see Acceptance ledger |
-| PostgreSQL 13–18 | SUPPORTED | Shared `pg_stat_activity` / lock bundle | Current-HEAD PG16 Slow/Blocking E2E verified; other majors not live-verified |
+| PostgreSQL 14–18 | SUPPORTED | Shared `pg_stat_activity` / lock bundle | Current-HEAD PG16 Slow/Blocking E2E verified; other majors not live-verified |
 | Oracle 11gR2 | SUPPORTED | Legacy-compatible `V$SESSION`/`V$SQL` bundle | Static SQL and Fake Adapter regression; NOT E2E VERIFIED |
 | Oracle 12c 12.1, 12.2+ | SUPPORTED | Explicit 12c runtime variants | Static SQL and Fake Adapter regression; not live-verified |
 | Oracle 18c, 19c, 21c, 23ai, 26ai | SUPPORTED | Shared modern-family bundle | Oracle Free 26ai P0.2 scenario verified; broader Slow regression is `PARTIAL` due to optional-view gaps; older families unverified |
@@ -233,7 +233,7 @@ the absence of live old-version servers in the current test environment.
 | SQL Server 2025 | UNKNOWN | No inherited route | Fail closed |
 | MySQL 5.7 | SUPPORTED | `expire_logs_days`; schema totals; optional Top-N, FILES, InnoDB, binlog | Unit/Registry tested; no live 5.7 E2E |
 | MySQL 8.0 / 8.4 | SUPPORTED | `binlog_expire_logs_seconds`; optional Top-N, FILES, InnoDB, binlog | Current-HEAD 8.4 collection exercised; overall regression `PARTIAL` due to driver provenance mismatch |
-| PostgreSQL 13–16 | SUPPORTED | Shared database-size, slot, archive bundle | Current-HEAD PG16 Disk-Growth collection verified 2026-10-20 |
+| PostgreSQL 14–16 | SUPPORTED | Shared database-size, slot, archive bundle | Current-HEAD PG16 Disk-Growth collection verified 2026-10-20 |
 | PostgreSQL 17–18 | SUPPORTED | Slot query includes `wal_status` and `safe_wal_size` | Unit/Registry tested; no live PG17/18 E2E |
 | Oracle 11gR2, 12c, 18c–26ai | SUPPORTED | Tablespace/datafile/temp core; FRA/archive/redo optional | Current-HEAD Oracle Free 26ai route exercised but `PARTIAL`; optional recovery/archive permissions remain absent; older families unverified |
 

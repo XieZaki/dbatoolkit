@@ -306,12 +306,64 @@ def test_preflight_failure_preserves_sanitized_vendor_error() -> None:
     assert driver.connection.closed
 
 
+@pytest.mark.parametrize("rows", [
+    [], [{"kind": "UNRECOGNIZED", "privilege_name": "ALTER SYSTEM"}],
+    [{"kind": "SYSTEM", "privilege_name": None}],
+])
+def test_incomplete_oracle_grant_inventory_stops_preflight(rows: list[dict[str, object]]) -> None:
+    adapter, driver = adapter_for_test()
+    driver.connection.data["preflight_privileges"] = rows
+    with pytest.raises(ToolkitError) as caught:
+        adapter.connect()
+    assert caught.value.error_type == "PreflightFailed"
+    assert driver.connection.closed
+
+
+@pytest.mark.parametrize("kind,reason", [
+    ("DELEGATION", "CREATE SESSION"), ("OBJECT_RISK", "PARTIAL_WRITE_OR_DELEGATION"),
+    ("OBJECT_RISK", "SEQUENCE_ACCESS"),
+])
+def test_preflight_rejects_oracle_indirect_write_risks(kind: str, reason: str) -> None:
+    adapter, driver = adapter_for_test()
+    driver.connection.data["preflight_privileges"].append(
+        {"kind": kind, "privilege_name": reason})
+    with pytest.raises(ToolkitError) as caught:
+        adapter.connect()
+    assert caught.value.error_type == "PrivilegedAccount"
+    assert caught.value.trigger_reason == {"type": kind.lower(), "name": reason}
+    assert driver.connection.closed
+
+
 def test_preflight_rejects_privileged_role() -> None:
     adapter, driver = adapter_for_test()
     driver.connection.data["preflight_privileges"] = [{"kind": "ROLE", "privilege_name": "DBA"}]
     with pytest.raises(ToolkitError, match="unreviewed role"):
         adapter.connect()
     assert driver.connection.closed
+
+
+@pytest.mark.parametrize("privilege,grantable", [
+    ("EXECUTE", "NO"), ("ALTER", "NO"), ("SELECT", "YES"),
+])
+def test_preflight_rejects_operational_or_delegable_object_grants(
+    privilege: str, grantable: str,
+) -> None:
+    adapter, driver = adapter_for_test()
+    driver.connection.data["preflight_object_grants"].append(
+        {"owner": "APP", "table_name": "T", "privilege": privilege, "grantable": grantable})
+    with pytest.raises(ToolkitError, match="non-read-only"):
+        adapter.connect()
+    assert driver.connection.closed
+
+
+def test_preflight_allows_non_delegable_monitor_view_reads() -> None:
+    adapter, driver = adapter_for_test()
+    driver.connection.data["preflight_object_grants"].extend([
+        {"owner": "SYS", "table_name": "V_$SESSTAT", "privilege": "READ", "grantable": "NO"},
+        {"owner": "SYS", "table_name": "V_$STATNAME", "privilege": "SELECT", "grantable": "NO"},
+    ])
+    with adapter:
+        assert adapter.preflight_checks["least_privilege"]
 
 
 def test_preflight_rejects_write_grant_and_does_not_probe_feature_views() -> None:
@@ -1142,6 +1194,7 @@ def test_rc6_oracle_native_lock_identity_and_report(
     assert root["event"] == "SQL*Net message from client"
     assert len(report.details["oracle_lock_resources"]) == 1
     assert report.details["oracle_lock_resources"][0]["object_resolution"] == resolution
+    assert report.details["oracle_lock_resources"][0]["object_id"] == object_id
     assert report.details["oracle_longest_lock_wait_us"] == 1250500
     assert {row["sid"]: row["lock_wait_us"] for row in report.details["blocked_victims"]} == {
         46: None, 58: 1250500,
@@ -1168,6 +1221,7 @@ def test_rc6_oracle_optional_lock_permission_failure_preserves_base_graph() -> N
         assert report.details["incomplete"] is False
         assert report.details["data_visibility"] == "PARTIAL"
         assert report.details["oracle_lock_evidence_reason"] == "optional lock query failed"
+        assert "V$LOCK 锁明细不可用，阻塞关系以 V$SESSION 已采集记录为准。" in report.details["quality"]
         _assert_oracle_query_error(next(row for row in report.details["samples"]
                                         if row["collector"] == "blocking_locks"))
         assert driver.connection.closed

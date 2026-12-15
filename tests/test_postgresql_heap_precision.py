@@ -26,6 +26,7 @@ class QueryTimeout(RuntimeError):
 @pytest.mark.parametrize(("variant", "status"), [
     ("default", None), ("normal", "AVAILABLE"), ("extension_missing", "EXTENSION_MISSING"),
     ("function_missing", "FUNCTION_MISSING"), ("denied", "PERMISSION_DENIED"),
+    ("schema_denied", "PERMISSION_DENIED"),
     ("oversize", "PARTIAL"), ("recreated", "PARTIAL"), ("size_changed", "PARTIAL"),
     ("timeout", "PARTIAL"), ("guard_changed", "PARTIAL"), ("counts_invalid", "PARTIAL"),
 ])
@@ -51,6 +52,8 @@ def test_postgresql_precision_reports_and_bounds(
         db.results[CAPABILITY].clear()
     elif variant == "function_missing":
         db.results[CAPABILITY][0]["function_oid"] = None
+    elif variant == "schema_denied":
+        db.results[CAPABILITY][0]["schema_usage"] = False
     elif variant == "denied":
         db.results[CAPABILITY][0]["function_execute"] = False
     elif variant == "oversize":
@@ -95,7 +98,7 @@ def test_postgresql_precision_reports_and_bounds(
         assert params == (9901, 5, 2200, 9902, 1663, INSTANCE.database, "public", "orders", 9111, schema,
                           16 * MIB, HEAP_BYTE_LIMIT)
         assert db.executed.count(IDENTITY) == 2 and db.executed.count(SCAN) == 1
-    elif variant in {"extension_missing", "function_missing", "denied", "oversize", "recreated"}:
+    elif variant in {"extension_missing", "function_missing", "denied", "schema_denied", "oversize", "recreated"}:
         assert SCAN not in db.executed
     elif variant == "timeout":
         target = evidence["objects"][0]

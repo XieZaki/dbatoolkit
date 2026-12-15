@@ -445,8 +445,8 @@ def build_slow_report(instance: DatabaseInstance, results: tuple[CollectorResult
     incomplete = incomplete or (rac_enabled and not rac_global_snapshot)
     if rac_enabled and not rac_global_snapshot:
         quality.append("RAC global snapshot unavailable; remote blockers may be missing")
-    if not lock_evidence:
-        quality.append("V$LOCK/V$LOCKED_OBJECT evidence unavailable; blocking uses V$SESSION only")
+    if not lock_evidence or (lock_sample is not None and not lock_sample.success):
+        quality.append("V$LOCK 锁明细不可用，阻塞关系以 V$SESSION 已采集记录为准。")
     shared = shared_graph(
         instance, results,
         ((key, row) for row in sessions if (key := _key(row.get("inst_id"), row.get("sid"))) is not None),

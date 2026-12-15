@@ -326,6 +326,28 @@ def normalize_postgresql_error(exc: Exception, secrets: tuple[str, ...] = ()) ->
                                error_category=category)
 
 
+_ORACLE_IDENTIFIER = r'(?:"(?:[^"\r\n]|"")+"|[A-Za-z][A-Za-z0-9_$#]*)'
+_ORACLE_MISSING_OBJECT = re.compile(
+    rf'(?:ORA-00942:\s*)?table or view\s+(?:({_ORACLE_IDENTIFIER})\s*\.\s*)?'
+    rf'({_ORACLE_IDENTIFIER})\s+does not exist\.?',
+    re.IGNORECASE | re.ASCII,
+)
+
+
+def _oracle_missing_object(message: str) -> str | None:
+    match = _ORACLE_MISSING_OBJECT.fullmatch(message.partition("\n")[0].strip())
+    if not match:
+        return None
+
+    def identifier(value: str) -> str:
+        return value[1:-1].replace('""', '"') if value.startswith('"') else value.upper()
+
+    owner, name = match.groups()
+    if owner and identifier(owner) != "SYS":
+        return None
+    return re.sub(r"^V\$", "V_$", identifier(name))
+
+
 def normalize_oracle_error(exc: Exception, secrets: tuple[str, ...] = ()) -> DatabaseErrorDetail:
     args = exc.args
     vendor = args[0] if args else None
@@ -370,18 +392,19 @@ def normalize_oracle_error(exc: Exception, secrets: tuple[str, ...] = ()) -> Dat
             "V_$INSTANCE", "V_$VERSION", "V_$DATABASE", "V_$SESSION", "V_$SQL",
             "V_$TRANSACTION", "V_$DATAGUARD_STATS", "V_$MANAGED_STANDBY",
             "V_$DATAGUARD_PROCESS", "V_$ARCHIVE_DEST_STATUS", "V_$LOCK",
-            "V_$LOCKED_OBJECT", "V_$PROCESS", "V_$SESSION_WAIT",
+            "V_$RESOURCE_LIMIT", "V_$SESSTAT", "V_$STATNAME", "V_$SQL_PLAN",
+            "V_$UNDOSTAT", "V_$TEMPSEG_USAGE", "ALL_OBJECTS", "DBA_SEGMENTS",
+            "DBA_TABLESPACE_USAGE_METRICS", "DBA_TABLESPACES", "DBA_DATA_FILES",
+            "DBA_TEMP_FREE_SPACE", "DBA_EXTENTS", "DBA_FREE_SPACE",
             "V_$RECOVERY_FILE_DEST", "V_$RECOVERY_AREA_USAGE", "V_$ARCHIVED_LOG",
             "V_$LOG_HISTORY",
         }
-        normalized = message.replace('"', "").replace("'", "").upper()
-        if any(re.search(rf"(?<![A-Z0-9_$.])(?:SYS\.)?{re.escape(name)}(?![A-Z0-9_$])", normalized)
-               for name in known_monitoring_objects):
+        if _oracle_missing_object(str(raw_message)) in known_monitoring_objects:
             classification = "MONITORING_OBJECT_UNAVAILABLE"
             category = "SQL_EXECUTION_ERROR"
             guidance = (
-                "Ask the DBA to verify that the named Toolkit monitoring view exists for this "
-                "Oracle version and that the monitor account has direct SELECT on its SYS.V_$ object."
+                "请 DBA 核对当前 Oracle 版本和连接容器中该对象是否存在、名称解析及监控账号的有效查询权限。"
+                "对象不可见的原因尚未确定，详见 docs/DATABASE_PERMISSIONS.md。"
             )
     if code is None and isinstance(exc, (TimeoutError, socket.timeout)):
         category = "TIMEOUT"

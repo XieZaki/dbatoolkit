@@ -170,7 +170,7 @@ def _driver_error(
     if number == 942:
         return ToolkitError(
             "CapabilityUnavailable",
-            f"{detail.message} Review docs/DATABASE_PERMISSIONS.md for this Oracle version and denied operation.",
+            f"{detail.message} {detail.guidance}" if detail.guidance else detail.message,
             database_error=detail,
         )
     if number == 904:
@@ -305,14 +305,21 @@ class OracleAdapter(Adapter):
         if not privileges.success:
             raise ToolkitError("PreflightFailed", "Oracle role and privilege inventory is incomplete.",
                                database_error=privileges.database_error)
-        if privileges.truncated:
+        if privileges.truncated or not privileges.rows:
             raise ToolkitError("PreflightFailed", "Oracle role and privilege inventory is incomplete.")
         allowed_system = {"CREATE SESSION"}
         for grant in privileges.rows:
             kind, name = grant.get("kind"), grant.get("privilege_name")
             if kind == "ROLE":
                 raise ToolkitError("PrivilegedAccount", "Oracle monitoring account has an unreviewed role.")
-            if kind == "SYSTEM" and name not in allowed_system:
+            if kind in {"DELEGATION", "OBJECT_RISK"}:
+                raise ToolkitError(
+                    "PrivilegedAccount", "Oracle monitoring account has an unsafe grant.",
+                    trigger_reason={"type": str(kind).lower(), "name": str(name)},
+                )
+            if kind != "SYSTEM" or not name:
+                raise ToolkitError("PreflightFailed", "Invalid Oracle system privilege evidence.")
+            if name not in allowed_system:
                 raise ToolkitError("PrivilegedAccount", "Oracle monitoring account has a non-monitor system privilege.")
         object_grants = self._run(self.registry.get("preflight_object_grants", DatabaseType.ORACLE))
         if not object_grants.success:

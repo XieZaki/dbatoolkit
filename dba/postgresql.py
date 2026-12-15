@@ -228,6 +228,7 @@ class PostgreSQLAdapter(Adapter):
         self._version = ""
         self._server_statement_timeout_ms: int | None = None
         self.preflight_checks: dict[str, bool] = {}
+        self.privilege_classification: dict[str, object] = {}
 
     def _audit(self, script: str, started: float, error: ToolkitError | None,
                details: dict[str, Any] | None = None) -> None:
@@ -297,7 +298,8 @@ class PostgreSQLAdapter(Adapter):
             raise error from None
 
     def _preflight(self) -> None:
-        result = self._run(self.registry.get("preflight", DatabaseType.POSTGRESQL))
+        # The parameter names a pg_has_role access check. No role change is issued.
+        result = self._run(self.registry.get("preflight", DatabaseType.POSTGRESQL), ("SET",))
         if not result.success or result.truncated or len(result.rows) != 1:
             raise ToolkitError(
                 result.error_type or "PreflightFailed",
@@ -306,16 +308,67 @@ class PostgreSQLAdapter(Adapter):
             )
         row = result.rows[0]
         version_num = row.get("server_version_num")
-        if type(version_num) is not int or version_num < 120000:
-            raise ToolkitError("UnsupportedVersion", "PostgreSQL 12 or newer is required.")
+        if type(version_num) is not int or not 140000 <= version_num < 190000:
+            raise ToolkitError("UnsupportedVersion", "PostgreSQL 14 through 18 is required.")
         self._version = str(version_num)
         if row.get("default_transaction_read_only") != "on" or row.get("transaction_read_only") != "on":
             raise ToolkitError("ReadOnlyRequired", "PostgreSQL session is not read-only.")
+        monitor = row.get("monitor_user")
+        if not isinstance(monitor, str) or not monitor.strip():
+            raise ToolkitError("PreflightFailed", "PostgreSQL monitoring identity is unavailable.")
         privileged = ("rolsuper", "rolcreatedb", "rolcreaterole", "rolreplication", "rolbypassrls")
         if any(row.get(name) is not False for name in privileged):
             raise ToolkitError("PrivilegedAccount", "Dedicated non-privileged monitoring account required.")
+        risk = row.get("unsafe_capability")
+        public_temp = row.get("public_temp")
+        broad_read = row.get("broad_read_member")
+        if (not isinstance(risk, str) or not risk or not isinstance(public_temp, bool)
+                or not isinstance(broad_read, bool)):
+            raise ToolkitError("PreflightFailed", "PostgreSQL permission evidence is incomplete.")
+        if risk != "NONE":
+            reason = {"type": "postgresql_permission", "name": risk}
+            if risk == "ROLE_RISK":
+                for field in ("direct_member", "inherited_now", "can_switch"):
+                    flag = row.get(field)
+                    reason[field] = str(flag) if type(flag) is bool else "UNKNOWN"
+            raise ToolkitError(
+                "PrivilegedAccount", "PostgreSQL monitoring account has an unsafe permission.",
+                trigger_reason=reason,
+            )
+        if version_num >= 150000:
+            self._check_parameter_permissions(version_num // 10000)
+        self.privilege_classification = {
+            "classification": "NON_PRIVILEGED",
+            "public_temp": public_temp, "broad_read_member": broad_read,
+        }
         # Feature visibility is not preflighted here. The selected reviewed
         # collector query reports its vendor access error when invoked.
+
+    def _check_parameter_permissions(self, major: int) -> None:
+        script = self.registry.get("preflight_parameters", DatabaseType.POSTGRESQL)
+        if str(major) not in script.metadata.version_families:
+            raise ToolkitError("RegistryRejected", "PostgreSQL parameter ACL route is unavailable.")
+        result = self._run(script)
+        if not result.success or result.truncated:
+            raise ToolkitError(
+                result.error_type or "PreflightFailed",
+                result.error_message or "PostgreSQL parameter privilege inventory is incomplete.",
+                database_error=result.database_error,
+            )
+        for row in result.rows:
+            source = row.get("grant_source")
+            privilege = row.get("privilege_type")
+            grantable = row.get("is_grantable")
+            if (source not in ("DIRECT", "MEMBER", "PUBLIC") or type(grantable) is not bool
+                    or privilege not in ("SET", "ALTER SYSTEM")):
+                raise ToolkitError("PreflightFailed", "Unverified PostgreSQL parameter privilege.")
+            if grantable or privilege == "ALTER SYSTEM" or row.get("context") != "user":
+                risk = ("PARAMETER_DELEGATION" if grantable else
+                        "ALTER_SYSTEM" if privilege == "ALTER SYSTEM" else "RESTRICTED_SET")
+                raise ToolkitError(
+                    "PrivilegedAccount", "Unsafe or unverified PostgreSQL parameter permission.",
+                    trigger_reason={"type": "parameter_permission", "name": risk, "source": str(source)},
+                )
 
     def _close(self) -> bool:
         connection, self._connection = self._connection, None
@@ -443,7 +496,9 @@ class PostgreSQLAdapter(Adapter):
             setattr(self._connection, "_dba_sql_deadline", deadline)
             execution_phase = "SessionSetup"
             if parameters is not None and not (
-                (script.metadata.name == "top_sql" and script.metadata.feature == "top-sql" and len(parameters) == 2)
+                (script.metadata.name == "preflight" and script.metadata.feature == "preflight"
+                 and parameters == ("SET",))
+                or (script.metadata.name == "top_sql" and script.metadata.feature == "top-sql" and len(parameters) == 2)
                 or (script.metadata.name in {"blocking_locks", "blocking_locks_pg13"}
                     and script.metadata.feature == "slow" and len(parameters) == 1)
                 or (budget is not None and script.metadata.name in {

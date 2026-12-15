@@ -58,7 +58,7 @@ def collect_blocking_locks(adapter: PostgreSQLAdapter, blocking: CollectorResult
     version = adapter.get_server_version()
     major = int(version) // 10000 if version.isdecimal() and int(version) >= 10000 else 0
     if major not in {13, 14, 15, 16, 17, 18}:
-        raise ToolkitError("UNSUPPORTED_VERSION", "Scoped PostgreSQL lock evidence supports existing routes 13–18.")
+        raise ToolkitError("UNSUPPORTED_VERSION", "PostgreSQL 14 through 18 is required.")
     name = "blocking_locks_pg13" if major == 13 else "blocking_locks"
     script = adapter.registry.get(name, DatabaseType.POSTGRESQL)
     limit = script.metadata.max_rows

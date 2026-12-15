@@ -54,7 +54,8 @@ ROOT = Path(__file__).resolve().parents[1]
     (DatabaseType.MYSQL, "8.4.1", "8.4", None),
     (DatabaseType.MYSQL, "9.0.0", None, None),
     (DatabaseType.MYSQL, "10.11.2-MariaDB", None, None),
-    (DatabaseType.POSTGRESQL, "13.12 (Debian)", "13", None),
+    (DatabaseType.POSTGRESQL, "13.12 (Debian)", None, None),
+    (DatabaseType.POSTGRESQL, "14.12 (Debian)", "14", None),
     (DatabaseType.POSTGRESQL, "18.0", "18", None),
     (DatabaseType.POSTGRESQL, "19.0", None, None),
     (DatabaseType.ORACLE, "Oracle Database 12c Release 12.1.0.2.0", "12c", "12_1"),
@@ -84,6 +85,9 @@ def test_normalization_preserves_raw_and_fails_closed(
 def test_postgresql_version_number_precedes_banner_parsing() -> None:
     detected = normalize_version(DatabaseType.POSTGRESQL, "PostgreSQL 16.4", server_version_num=160004)
     assert detected.normalized_family == "16"
+    assert CANONICAL_VERSION_FAMILIES[DatabaseType.POSTGRESQL] == ("14", "15", "16", "17", "18")
+    for unsupported in (120012, 130012, 190000):
+        assert normalize_version(DatabaseType.POSTGRESQL, "16.4", server_version_num=unsupported).normalized_family is None
     assert normalize_version(DatabaseType.POSTGRESQL, "19.0", server_version_num=190000).normalized_family is None
 
 

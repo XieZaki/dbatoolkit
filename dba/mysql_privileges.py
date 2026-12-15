@@ -6,18 +6,33 @@ import re
 from collections.abc import Iterable
 from dataclasses import dataclass
 
+# Recognized reads are not a recommendation to grant every one of them.
+READ_PRIVILEGES = frozenset({
+    "USAGE", "SELECT", "SHOW VIEW", "SHOW DATABASES", "PROCESS", "REPLICATION CLIENT",
+    "SHOW_ROUTINE", "SENSITIVE_VARIABLES_OBSERVER",
+})
 HIGH_RISK_PRIVILEGES = frozenset({
-    "ALL PRIVILEGES", "SUPER", "SYSTEM_USER", "CONNECTION_ADMIN", "CREATE USER",
+    "ALL", "ALL PRIVILEGES", "SUPER", "SYSTEM_USER", "CONNECTION_ADMIN", "CREATE USER",
     "GRANT OPTION", "SHUTDOWN", "FILE", "RELOAD", "SYSTEM_VARIABLES_ADMIN",
     "SESSION_VARIABLES_ADMIN", "ROLE_ADMIN", "BACKUP_ADMIN", "BINLOG_ADMIN",
     "CLONE_ADMIN", "ENCRYPTION_KEY_ADMIN", "PERSIST_RO_VARIABLES_ADMIN",
     "REPLICATION_SLAVE_ADMIN", "RESOURCE_GROUP_ADMIN", "SET_USER_ID",
     "XA_RECOVER_ADMIN", "APPLICATION_PASSWORD_ADMIN", "AUTHENTICATION_POLICY_ADMIN",
     "GROUP_REPLICATION_ADMIN", "TABLE_ENCRYPTION_ADMIN", "TELEMETRY_LOG_ADMIN",
+    "LOCK TABLES", "PROXY", "CREATE ROLE", "DROP ROLE", "CREATE TABLESPACE",
+    "REPLICATION SLAVE", "REPLICATION_APPLIER", "GROUP_REPLICATION_STREAM",
+    "INNODB_REDO_LOG_ARCHIVE", "INNODB_REDO_LOG_ENABLE", "BINLOG_ENCRYPTION_ADMIN",
+    "FLUSH_OPTIMIZER_COSTS", "FLUSH_PRIVILEGES", "FLUSH_STATUS", "FLUSH_TABLES",
+    "FLUSH_USER_RESOURCES", "OPTIMIZE_LOCAL_TABLE", "RESOURCE_GROUP_USER",
+    "AUDIT_ADMIN", "AUDIT_ABORT_EXEMPT", "FIREWALL_ADMIN", "FIREWALL_EXEMPT",
+    "FIREWALL_USER", "MASKING_DICTIONARIES_ADMIN", "PASSWORDLESS_USER_ADMIN",
+    "SET_ANY_DEFINER", "ALLOW_NONEXISTENT_DEFINER", "NDB_STORED_USER",
+    "TP_CONNECTION_ADMIN", "VERSION_TOKEN_ADMIN", "TRANSACTION_GTID_TAG", "SKIP_QUERY_REWRITE",
 })
 WRITE_PRIVILEGES = frozenset({
     "INSERT", "UPDATE", "DELETE", "CREATE", "DROP", "ALTER", "EXECUTE", "TRIGGER",
     "INDEX", "CREATE ROUTINE", "ALTER ROUTINE", "EVENT", "CREATE TEMPORARY TABLES",
+    "CREATE VIEW",
 })
 
 
@@ -33,67 +48,103 @@ class MySQLGrant:
     object: str | None = None
 
 
-def _scope_parts(scope: str) -> tuple[str, str | None, str | None]:
-    """Parse GLOBAL, DATABASE, or TABLE scope, respecting quoted identifiers."""
-    parts: list[str] = []
-    current: list[str] = []
-    quoted = False
-    index = 0
-    while index < len(scope):
-        char = scope[index]
-        if char == "`":
-            if quoted and index + 1 < len(scope) and scope[index + 1] == "`":
-                current.append("`")
-                index += 2
-                continue
-            quoted = not quoted
-        elif char == "." and not quoted:
-            parts.append("".join(current))
-            current = []
-        else:
-            current.append(char)
-        index += 1
-    if quoted:
-        return "UNKNOWN", None, None
-    parts.append("".join(current))
-    if len(parts) != 2 or not all(parts):
-        return "UNKNOWN", None, None
-    database, object_name = parts
-    if database == "*" and object_name == "*":
-        return "GLOBAL", "*", "*"
-    if object_name == "*":
-        return "DATABASE", database, "*"
-    if database == "*":
-        return "UNKNOWN", None, None
-    return "TABLE", database, object_name
+# SHOW GRANTS quotes identifiers independently. Never split inside a quoted
+# identifier, account or column list (including names containing ON and TO).
+_IDENTIFIER = r'(?:`(?:``|[^`])+`|"(?:""|[^"])+"|(?![0-9]+\b)[\w$]+)'
+_ACCOUNT_PART = rf"""(?:{_IDENTIFIER}|'(?:''|\\.|[^'\\])+')"""
+_ACCOUNT = rf"{_ACCOUNT_PART}(?:\s*@\s*{_ACCOUNT_PART})?"
+_ITEM = re.compile(
+    rf"(?P<name>[A-Z][A-Z_0-9]*(?:\s+(?!ON\b|TO\b)[A-Z][A-Z_0-9]*)*)"
+    rf"(?:\s*\(\s*(?P<columns>{_IDENTIFIER}(?:\s*,\s*{_IDENTIFIER})*)\s*\))?"
+    r"(?:\s*(?P<more>,)\s*|\s+(?P<end>ON|TO)\s+)", re.I,
+)
+_TARGET = re.compile(
+    rf"(?:(?P<kind>TABLE|PROCEDURE|FUNCTION)\s+)?"
+    rf"(?P<scope>(?P<db>{_IDENTIFIER}|\*)\s*\.\s*(?P<obj>{_IDENTIFIER}|\*))\s+TO\s+",
+    re.I,
+)
+_RECIPIENT = re.compile(rf"(?P<user>{_ACCOUNT})(?P<option>\s+WITH\s+GRANT\s+OPTION)?", re.I)
+_ROLE = re.compile(
+    rf"{_ACCOUNT}(?:\s*,\s*{_ACCOUNT})*\s+TO\s+{_ACCOUNT}(?:\s+WITH\s+ADMIN\s+OPTION)?", re.I,
+)
+_RESTRICTION = re.compile(
+    rf"REVOKE\s+[A-Z_]+(?:\s+[A-Z_]+)*(?:\s*,\s*[A-Z_]+(?:\s+[A-Z_]+)*)*"
+    rf"\s+ON\s+{_IDENTIFIER}\s*\.\s*\*\s+FROM\s+{_ACCOUNT}\s*;?", re.I,
+)
+_INVALID_GRANT = MySQLGrant((), "unknown", False, False)
+
+
+def _identifier_value(token: str) -> str:
+    if token[0] in '`"':
+        return token[1:-1].replace(token[0] * 2, token[0])
+    return token
 
 
 def parse_mysql_grant(statement: str) -> MySQLGrant:
-    """Parse a single fixed-server SHOW GRANTS line into its privilege and scope."""
-    normalized = " ".join(statement.strip().rstrip(";").split())
-    if not normalized.upper().startswith("GRANT "):
-        return MySQLGrant((), "unknown", False, False)
-    role_match = re.match(r"(?is)^GRANT\s+(['`].+?['`])\s+TO\s+", normalized)
-    if role_match and " ON " not in normalized.upper():
-        return MySQLGrant((), "role", False, True)
-    body = re.sub(r"(?is)^GRANT\s+", "", normalized, count=1)
-    grant_option = bool(re.search(r"(?i)\bWITH\s+GRANT\s+OPTION\b", body))
-    body = re.sub(r"(?i)\s+WITH\s+GRANT\s+OPTION\s*$", "", body)
-    match = re.match(r"(?is)^(.*?)\s+ON\s+(.+?)\s+TO\s+", body)
-    if match:
-        raw_privileges, scope = match.group(1), match.group(2)
+    """Consume exactly one server grant. Unsupported syntax is not read evidence."""
+    line = statement.strip().removesuffix(";").rstrip()
+    start = re.match(r"GRANT\s+", line, re.I)
+    if not start or "\x00" in line:
+        return _INVALID_GRANT
+    pos = start.end()
+    names: list[str] = []
+    columns = False
+    while True:
+        item = _ITEM.match(line, pos)
+        if not item:
+            if not names and _ROLE.fullmatch(line, pos):
+                return MySQLGrant((), "role", False, True)
+            return _INVALID_GRANT
+        name = " ".join(item["name"].upper().split())
+        if item["columns"]:
+            if name not in {"SELECT", "UPDATE", "INSERT", "REFERENCES"}:
+                return _INVALID_GRANT
+            columns = True
+        names.append(name)
+        pos = item.end()
+        if not item["more"]:
+            break
+
+    dynamic = item["end"].upper() == "TO"
+    database = object_name = None
+    if dynamic:
+        scope, scope_type = "global", "UNKNOWN"
+    elif names == ["PROXY"]:
+        proxy = re.match(rf"({_ACCOUNT})\s+TO\s+", line[pos:], re.I)
+        if not proxy:
+            return _INVALID_GRANT
+        scope, scope_type = proxy[1], "PROXY"
+        pos += proxy.end()
     else:
-        # MySQL dynamic privileges may be granted without an ON scope.
-        raw_privileges = re.split(r"(?i)\s+TO\s+", body, maxsplit=1)[0]
-        scope = "global"
-    privileges = tuple(dict.fromkeys(
-        " ".join(part.strip(" `'\t").upper().split())
-        for part in raw_privileges.split(",") if part.strip()
-    ))
-    raw_scope = scope.strip()
-    scope_type, database, object_name = _scope_parts(raw_scope)
-    return MySQLGrant(privileges, raw_scope, grant_option, False, match is None,
-                      scope_type, database, object_name)
+        target = _TARGET.match(line, pos)
+        if not target:
+            return _INVALID_GRANT
+        scope = target["scope"]
+        database = _identifier_value(target["db"])
+        object_name = _identifier_value(target["obj"])
+        pos = target.end()
+        if target["db"] == "*":
+            if target["obj"] != "*":
+                return _INVALID_GRANT
+            scope_type = "GLOBAL"
+        elif target["obj"] == "*":
+            scope_type = "DATABASE"
+        else:
+            scope_type = "TABLE"
+        if columns:
+            if scope_type != "TABLE":
+                return _INVALID_GRANT
+            scope_type = "COLUMN"
+        if (target["kind"] or "").upper() in {"FUNCTION", "PROCEDURE"}:
+            if scope_type != "TABLE" or not set(names) <= {"ALTER ROUTINE", "EXECUTE"}:
+                return _INVALID_GRANT
+            scope_type = "ROUTINE"
+
+    recipient = _RECIPIENT.fullmatch(line, pos)
+    if not recipient:
+        return _INVALID_GRANT
+    return MySQLGrant(tuple(dict.fromkeys(names)), scope, bool(recipient["option"]), False,
+                      dynamic, scope_type, database, object_name)
 
 
 def classify_mysql_grants(
@@ -104,27 +155,37 @@ def classify_mysql_grants(
     write_grants: list[dict[str, str]] = []
     has_role = False
     unknown_dynamic: list[str] = []
+    inspected = False
     for statement in statements:
+        # MySQL partial revokes only restrict a global grant. Never subtract a
+        # write privilege from the account's risk outside the restricted schema.
+        if _RESTRICTION.fullmatch(statement.strip()):
+            continue
+        inspected = True
         grant = parse_mysql_grant(statement)
         if grant.role_grant:
             has_role = True
             continue
-        if grant.dynamic_privilege:
-            for privilege in grant.privileges:
-                if privilege not in HIGH_RISK_PRIVILEGES:
-                    unknown_dynamic.append(privilege)
+        if grant.scope_type == "UNKNOWN":
+            unknown_dynamic.extend(grant.privileges or ("UNPARSED_GRANT",))
+            continue
         for privilege in grant.privileges:
             if privilege in HIGH_RISK_PRIVILEGES:
                 high_risk.append({"privilege": privilege, "scope": grant.scope,
                                   "source": "explicit", "principal": current_user})
-            if privilege in WRITE_PRIVILEGES:
+            elif privilege in WRITE_PRIVILEGES:
                 write_grants.append({"privilege": privilege, "scope": grant.scope,
                                      "source": "explicit", "principal": current_user})
+            elif privilege not in READ_PRIVILEGES:
+                # SHOW GRANTS can also return dynamic privileges with ON *.*.
+                unknown_dynamic.append(privilege)
 
         if grant.grant_option:
             high_risk.append({"privilege": "GRANT OPTION", "scope": grant.scope,
                               "source": "explicit", "principal": current_user})
 
+    if not inspected:
+        unknown_dynamic.append("NO_GRANT_EVIDENCE")
     active = (active_roles or "NONE").strip().upper()
     unknown_roles = has_role or active not in {"", "NONE"}
     classification = ("PRIVILEGED" if high_risk else "UNKNOWN"
@@ -139,10 +200,14 @@ def classify_mysql_grants(
 
 
 def mysql_grant_risk(grant: MySQLGrant) -> str | None:
+    if grant.scope_type == "UNKNOWN":
+        return "UNKNOWN"
     if grant.grant_option or any(privilege in HIGH_RISK_PRIVILEGES for privilege in grant.privileges):
         return "PRIVILEGED"
     if any(privilege in WRITE_PRIVILEGES for privilege in grant.privileges):
         return "WRITE_CAPABILITY"
+    if not grant.privileges or not READ_PRIVILEGES.issuperset(grant.privileges):
+        return "UNKNOWN"
     return None
 
 

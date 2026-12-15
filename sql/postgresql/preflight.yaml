@@ -5,3 +5,5 @@ timeout_seconds: 5
 max_rows: 2
 reviewed: true
 description: Reviewed PostgreSQL preflight monitoring snapshot.
+feature: preflight
+version_families: ['14', '15', '16', '17', '18']
