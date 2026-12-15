@@ -94,7 +94,8 @@ def adapt(registry: SqlScriptRegistry, driver: Driver) -> PostgreSQLAdapter:
 def test_fixture_safety_and_digest(tmp_path: Path) -> None:
     root = tmp_path / "sql"
     registry = harness.stage_registry(root, 321)
-    assert len(registry.validate()) == len(PostgreSQLAdapter.REQUIRED) + 4
+    assert len(registry.validate()) == len(PostgreSQLAdapter.REQUIRED) + 5
+    assert "16" in registry.get("preflight_parameters", harness.ENGINE).metadata.version_families
     script = registry.get("timeout_observe", harness.ENGINE)
     assert "WHERE pid = 321" in script.text
     assert "query" not in script.text

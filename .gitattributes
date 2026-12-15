@@ -1,0 +1,3 @@
+# Registry hashes cover the exact bytes committed for each SQL and metadata file.
+/sql/*/*.sql -text
+/sql/*/*.yaml -text

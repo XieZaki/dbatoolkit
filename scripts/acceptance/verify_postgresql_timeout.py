@@ -122,7 +122,7 @@ def resolve_provider(asset: DatabaseInstance, backend: str,
 def stage_registry(root: Path, pid: int | None = None) -> SqlScriptRegistry:
     dest = root / ENGINE.value
     dest.mkdir(parents=True, exist_ok=False)
-    for name in PostgreSQLAdapter.REQUIRED:
+    for name in (*PostgreSQLAdapter.REQUIRED, "preflight_parameters"):
         for suffix in ("sql", "yaml"):
             filename = f"{name}.{suffix}"
             shutil.copyfile(ROOT / "sql" / ENGINE.value / filename, dest / filename)
