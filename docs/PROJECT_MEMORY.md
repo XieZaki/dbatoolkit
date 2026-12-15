@@ -89,7 +89,7 @@ DBA Toolkit 是面向 DBA 的跨数据库、离线、只读诊断和性能分析
 - 生产只使用专用最小权限监控账号；不得使用 sa、root、SYS、SYSTEM、postgres 超级用户或其他最高权限账号。
 - SQL 只能来自经过审查的 SQL Registry；Registry SQL 必须 READ_ONLY、reviewed、设置 timeout_seconds 和 max_rows。
 - 采集必须有超时、行数、结果大小、SQL 文本长度和清理边界。
-- 权限由 DBA 按 docs/DATABASE_PERMISSIONS.md 提前准备。Toolkit 不运行 GRANT/REVOKE、不生成授权 SQL、不做运行时逐功能权限 readiness 推断。
+- 权限由 DBA 按[权限指南](DATABASE_PERMISSIONS.md)提前准备。四库工具与诊断脚本只读，新增授权限于必要连接和只读监控。已核实的数据库原生默认权限按现状保留，不单独阻断，不恢复已收紧的权限。追加授权与来源不明的风险按[项目规则](PROJECT_RULES.md)核查。Toolkit 不运行 GRANT/REVOKE、不生成授权 SQL、不做运行时逐功能权限 readiness 推断。
 - 数据库拒绝受审查的只读 SQL 时，保留脱敏后的原始厂商错误，提示检查权限文档；不能把权限不可见伪装为空数据或健康。
 - 任何 KILL、cancel、terminate 或修复语句只允许在证据充分时作为纯文本供人工审核，Toolkit 永远不执行。缺少根会话、身份冲突、循环、截断或关键证据失败时不得生成参考终止命令。
 - SQL 文本、执行计划、客户端、主机和对象信息可能包含内部敏感数据；报告和 SQLPLAN 必须按内部敏感资料管理。

@@ -19,6 +19,8 @@
 - 仅针对用户确认且身份核实的本机 Docker SQL Server 实验室，允许保留实例级 `Encrypt=no` / `TrustServerCertificate=yes` 临时例外以推进核心诊断验收。该例外不得改变产品/生产 TLS 默认值、不得复制到生产 Inventory，也不得描述为符合生产 TLS 标准；实验室 TLS 证书加固单独跟踪。凭据加密、最小权限和 Toolkit 只读边界不受此例外影响。
 - Inventory 仅存 credential_alias，不保存 password/pwd/secret/token。日志禁止凭据与带密码连接串。
 - 生产只使用专用最小权限监控账号；禁止 sa/root/SYS/SYSTEM/postgres 超级用户及其他最高权限账号。
+- 四库权限原则（2026-12-15 确认）：工具及配套诊断、核查脚本只读。部署说明和授权模板仅申请诊断必需的连接及只读监控权限，不额外申请或授予写入、修改、删除、建对象、管理、转授等权限，不以试写验证。
+- 预检按引擎和版本区分原生默认权限与追加授权。对可核实的原生默认权限沿用现状，不因其单独拒绝，不要求撤销、重授或恢复已被收紧的默认值。工具不利用默认能力执行写操作。内置名称、公共角色或既有授权本身不能证明来源。对追加的写入或管理权限继续拒绝，来源不明的风险项保留证据并交 DBA 核实。
 - Credential Provider 优先从 Windows Credential Manager 或 Linux 安全系统 Keyring/Secret Service 读取 credential_alias；已验证不存在时允许统一 CredentialResolver 做 JIT 隐藏输入并明确征求安全保存同意。拒绝保存只限本次进程使用；不得自动初始化 Encrypted Store。现有加密 Store 解锁、认证、格式或权限失败必须 fail closed，不能回退到 JIT。
 - Credential Store 优先使用 OS 安全密钥环；允许明确初始化的 AES-256-GCM + Argon2id 用户级加密 Store；禁止明文/自制加密持久化和 CLI 密码参数。`credentials list/show/test/delete/set` 不显示密码、hash 或密文；删除和覆盖必须交互确认。生产拒绝 Mock，包括开发中创建后传给生产 Adapter 的情况。
 - Credential Store 可继续扩展企业 Vault/PAM Provider；适配器不直接依赖凭据存储实现。

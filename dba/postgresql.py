@@ -43,6 +43,7 @@ POSTGRESQL_TOP_SQL_METRICS = frozenset({
     "total_exec_time", "mean_exec_time", "calls", "shared_blks_read",
     "shared_blks_hit", "temp_blks_written", "wal_bytes",
 })
+_PREFLIGHT_RIGHTS = ("SET", "UPDATE")
 _SESSION_SETUP_RESERVE_MS = 250
 _SERVER_RESPONSE_MARGIN_MS = 250
 
@@ -298,8 +299,10 @@ class PostgreSQLAdapter(Adapter):
             raise error from None
 
     def _preflight(self) -> None:
-        # The parameter names a pg_has_role access check. No role change is issued.
-        result = self._run(self.registry.get("preflight", DatabaseType.POSTGRESQL), ("SET",))
+        # Both values are permission names used only in read-only catalog checks.
+        result = self._run(
+            self.registry.get("preflight", DatabaseType.POSTGRESQL), _PREFLIGHT_RIGHTS
+        )
         if not result.success or result.truncated or len(result.rows) != 1:
             raise ToolkitError(
                 result.error_type or "PreflightFailed",
@@ -497,7 +500,7 @@ class PostgreSQLAdapter(Adapter):
             execution_phase = "SessionSetup"
             if parameters is not None and not (
                 (script.metadata.name == "preflight" and script.metadata.feature == "preflight"
-                 and parameters == ("SET",))
+                 and parameters == _PREFLIGHT_RIGHTS)
                 or (script.metadata.name == "top_sql" and script.metadata.feature == "top-sql" and len(parameters) == 2)
                 or (script.metadata.name in {"blocking_locks", "blocking_locks_pg13"}
                     and script.metadata.feature == "slow" and len(parameters) == 1)

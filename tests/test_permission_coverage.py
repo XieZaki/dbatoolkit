@@ -3,6 +3,8 @@
 import csv
 import hashlib
 import re
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -260,6 +262,55 @@ def test_oracle_942_confirmed_monitor_identifiers(name: str) -> None:
     assert detail.classification == "MONITORING_OBJECT_UNAVAILABLE"
     assert detail.error_category == "SQL_EXECUTION_ERROR"
     assert detail.guidance and all(x in detail.guidance for x in ("版本", "容器", "存在", "权限"))
+
+
+def test_pg_preflight_settings_exception_is_bound_to_the_initial_public_acl() -> None:
+    sql = (ROOT / "sql/postgresql/preflight.sql").read_text(encoding="utf-8")
+    initial, rest = sql.split("settings_default AS MATERIALIZED (")[1].split("), grantees AS (")
+    assert "JOIN pg_catalog.pg_init_privs i ON i.objoid = c.oid" in initial
+    assert "i.classoid = 'pg_catalog.pg_class'::pg_catalog.regclass" in initial
+    assert "i.objsubid = 0 AND i.privtype = 'i'" in initial
+    assert "pg_catalog.aclexplode(i.initprivs)" in initial
+    assert "c.oid = 'pg_catalog.pg_settings'::pg_catalog.regclass AND c.relkind = 'v'" in initial
+    assert "a.grantee = 0 AND a.grantor = c.relowner" in initial
+    assert "a.privilege_type = %s::text AND NOT a.is_grantable" in initial
+    assert "w.ev_class = c.oid AND w.ev_type = '2'" in initial
+    assert "count(*) = 2 AND bool_and(w.ev_enabled = 'O')" in initial
+    assert "bool_or(w.rulename = 'pg_settings_n' AND w.is_instead)" in initial
+    assert "bool_or(w.rulename = 'pg_settings_u' AND NOT w.is_instead)" in initial
+    relation, columns = rest.split("THEN 'RELATION_RISK'")
+    assert "AND NOT EXISTS (" in relation and "FROM settings_default d" in relation
+    assert "settings_default" not in columns and "PARTIAL_WRITE_OR_DELEGATION" in columns
+
+
+@pytest.mark.parametrize("oid,grantor,grantee,right,grantable,has_default,risk", [
+    (1, 10, 0, "UPDATE", False, True, False),
+    (1, 10, 0, "UPDATE", False, False, True),
+    (2, 10, 0, "UPDATE", False, True, True),
+    (1, 11, 0, "UPDATE", False, True, True),
+    (1, 10, 42, "UPDATE", False, True, True),
+    (1, 10, 0, "UPDATE", True, True, True),
+    (1, 10, 0, "DELETE", False, True, True),
+    (1, 10, 0, "SELECT", True, True, True),
+    (1, 10, 42, "SELECT", False, True, False),
+])
+def test_pg_preflight_relation_acl_predicate(
+    oid: int, grantor: int, grantee: int, right: str, grantable: bool, has_default: bool, risk: bool,
+) -> None:
+    # Run the actual portable predicate, with one synthetic row per input catalog.
+    sql = (ROOT / "sql/postgresql/preflight.sql").read_text(encoding="utf-8")
+    relation = sql.split("pg_catalog.aclexplode(c.relacl) a")[1].split("THEN 'RELATION_RISK'")[0]
+    predicate = relation.split("WHERE a.grantee IN (SELECT oid FROM grantees)")[1]
+    predicate = re.sub(r"(?:\s*\)){4}\s*$", "", predicate)
+    query = """
+        WITH settings_default(oid, grantor, privilege_type) AS (SELECT 1, 10, 'UPDATE' WHERE ?),
+             c(oid) AS (VALUES (?)),
+             a(grantor, grantee, privilege_type, is_grantable) AS (VALUES (?, ?, ?, ?))
+        SELECT EXISTS (SELECT 1 FROM c CROSS JOIN a WHERE 1
+    """ + predicate + ")"
+    with closing(sqlite3.connect(":memory:")) as db:
+        row = db.execute(query, (has_default, oid, grantor, grantee, right, grantable)).fetchone()
+    assert row == (int(risk),)
 
 
 def test_pg_preflight_roles_and_parameter_registry_routes() -> None:

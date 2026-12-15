@@ -226,6 +226,14 @@ def _account_security(adapter: Any) -> dict[str, Any]:
     classification = evidence.get("classification") if isinstance(evidence, dict) else None
     if classification in {"NON_PRIVILEGED", "PRIVILEGED", "UNKNOWN"}:
         return {"classification": classification, "evidence": evidence}
+    if isinstance(adapter, SQLServerAdapter) and evidence.get("master_guest_warning"):
+        return {
+            "classification": "NON_PRIVILEGED",
+            "evidence_source": "monitor_preflight",
+            "warning": True,
+            "master_guest_warning": evidence["master_guest_warning"],
+            "master_guest_rights": evidence["master_guest_rights"],
+        }
     # A successful connection means the database-specific, fail-closed
     # monitoring-account preflight completed for adapters with legacy output.
     return {"classification": "NON_PRIVILEGED", "evidence_source": "monitor_preflight"}
@@ -1178,6 +1186,10 @@ def main(
                 adapter_instance.provider = _CachedCredentialProvider(account_security_credential)
             output: dict[str, Any] = {}
             with adapter_instance as adapter:
+                if isinstance(adapter, SQLServerAdapter):
+                    guest_warning = adapter.privilege_classification.get("master_guest_warning")
+                    if guest_warning:
+                        print(f"权限警告：{guest_warning}", file=sys.stderr)
                 if args.command == "check":
                     detection = DEFAULT_VERSION_DETECTOR.detect(
                         instance.db_type, adapter.registry, adapter

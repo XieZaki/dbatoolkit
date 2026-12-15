@@ -454,6 +454,94 @@ def test_preflight_denies_confirmed_non_monitor_rights(
     assert driver.connection.closed
 
 
+def _guest_right(permission: str) -> dict[str, Any]:
+    return {
+        "scope": "SCHEMA", "permission_name": permission, "source_type": "EFFECTIVE",
+        "source_name": "schema effective permissions", "object_name": "[guest]",
+        "object_type": None, "execute_as_principal_id": None, "empty_master_guest_owner": 1,
+    }
+
+
+def _database_connect() -> dict[str, Any]:
+    return {
+        "scope": "DATABASE", "permission_name": "CONNECT", "source_type": "EFFECTIVE",
+        "empty_master_guest_owner": 0,
+    }
+
+
+def test_empty_master_guest_owner_keeps_normal_preflight(
+    adapter: SQLServerAdapter, driver: FakeDriver,
+) -> None:
+    rights = ("INSERT", "DELETE", "UPDATE", "ALTER", "CONTROL", "TAKE OWNERSHIP")
+    driver.connection.results["monitor_permissions"] = [
+        *(_guest_right(name) for name in rights), _database_connect(),
+    ]
+    with adapter:
+        assert adapter.privilege_classification["classification"] == "MONITORING_ACCOUNT"
+        assert driver.connection.executed.count("monitor_permissions") == 1
+        assert "server_info" in driver.connection.executed
+
+
+@pytest.mark.parametrize("other", [
+    {"empty_master_guest_owner": 0}, {"empty_master_guest_owner": None},
+    {"object_name": "[dbo]"}, {"object_name": None}, {"object_name": "[guest].[T]"},
+    {"source_type": "EXPLICIT"}, {"source_type": "INHERITED", "source_name": "public"},
+    {"scope": "OBJECT"}, {"scope": "DATABASE"}, {"permission_name": "DELEGATION"},
+    {"scope": "DATABASE", "permission_name": "CREATE TABLE"},
+    {"scope": "SERVER", "permission_name": "CONTROL SERVER"},
+    {"permission_name": "CREATE VIEW"},
+    {"permission_name": "CREATE SEQUENCE", "source_type": "EXPLICIT"},
+    {"permission_name": "CREATE SEQUENCE", "source_type": "INHERITED"},
+    {"permission_name": "CREATE SEQUENCE", "empty_master_guest_owner": 0},
+    {"permission_name": "CREATE SEQUENCE", "object_name": "[dbo]"},
+])
+def test_master_guest_exception_does_not_mask_other_rights(
+    adapter: SQLServerAdapter, driver: FakeDriver, other: dict[str, Any],
+) -> None:
+    risk = {**_guest_right("DELETE"), **other}
+    driver.connection.results["monitor_permissions"] = [
+        _guest_right("DELETE"), risk, _database_connect(),
+    ]
+    with pytest.raises(ToolkitError) as caught:
+        adapter.connect()
+    assert caught.value.error_type == "PrivilegedAccount"
+    reason = caught.value.trigger_reason
+    assert reason and reason["name"] == risk["permission_name"]
+    assert reason["source"] == risk["source_type"].lower()
+    assert reason["scope"] == risk["scope"]
+    assert driver.connection.closed and "server_info" not in driver.connection.executed
+
+
+@pytest.mark.parametrize("unknown_role", [True, False])
+def test_master_guest_requires_known_roles_and_database_evidence(
+    adapter: SQLServerAdapter, driver: FakeDriver, unknown_role: bool,
+) -> None:
+    rows = [_guest_right("UPDATE")]
+    if unknown_role:
+        driver.connection.results["monitor_capabilities"][0]["is_sysadmin"] = None
+        rows.append(_database_connect())
+    driver.connection.results["monitor_permissions"] = rows
+    with pytest.raises(ToolkitError) as caught:
+        adapter.connect()
+    assert caught.value.error_type == "PrivilegedAccount"
+
+
+def test_master_guest_evidence_is_bound_to_one_empty_builtin_schema() -> None:
+    sql = (ROOT / "sql/sqlserver/monitor_permissions.sql").read_text(encoding="utf-8")
+    schema = sql.split("UNION")[2]
+    assert "DB_ID() = 1 AND DB_NAME() = N'master'" in schema
+    assert "USER_ID() = 2 AND USER_NAME() = N'guest'" in schema
+    assert "s.schema_id = 2 AND s.name = N'guest' AND s.principal_id = USER_ID()" in schema
+    assert "sys.fn_my_permissions(NULL, 'DATABASE')" in sql
+    for catalog, alias in (("objects", "obj"), ("types", "ty"), ("xml_schema_collections", "xc")):
+        assert (
+            f"AND NOT EXISTS (SELECT 1 FROM sys.{catalog} AS {alias} "
+            f"WHERE {alias}.schema_id = s.schema_id)"
+        ) in schema
+    assert "THEN 1 ELSE 0 END AS empty_master_guest_owner" in schema
+    assert sql.count("0 AS empty_master_guest_owner") == 5
+
+
 def test_preflight_prefers_known_grant_source(adapter: SQLServerAdapter, driver: FakeDriver) -> None:
     driver.connection.results["monitor_permissions"].extend([
         {"scope": "OBJECT", "permission_name": "UPDATE", "source_type": "EFFECTIVE"},
@@ -941,6 +1029,31 @@ def test_cli_commands(
             "trust_server_certificate": False,
         }
     assert driver.connection.closed
+
+
+@pytest.mark.parametrize("command", ["test-connection", "check"])
+def test_cli_master_guest_warning_is_visible_and_keeps_json_valid(
+    instance: DatabaseInstance, driver: FakeDriver, tmp_path: Path,
+    capsys: pytest.CaptureFixture[str], command: str,
+) -> None:
+    path = tmp_path / "inventory.yaml"
+    path.write_text(yaml.safe_dump({"databases": [{**asdict(instance), "db_type": "sqlserver"}]}),
+                    encoding="utf-8")
+    driver.connection.results["monitor_permissions"] = [
+        _guest_right("DELETE"), _guest_right("CREATE SEQUENCE"), _database_connect(),
+    ]
+    assert main(
+        ["--inventory", str(path), "--sql-root", str(ROOT / "sql"), command, "test", "--json"],
+        provider=MemoryCredentialProvider(), driver=driver,
+    ) == 0
+    captured = capsys.readouterr()
+    result = json.loads(captured.out)
+    evidence = result["account_security"]
+    assert result["success"] and evidence["warning"] is True
+    assert evidence["master_guest_rights"] == ["CREATE SEQUENCE", "DELETE"]
+    warning = evidence["master_guest_warning"]
+    assert "master" in warning and "[guest]" in warning and "持久序列" in warning
+    assert captured.err.count(warning) == 1
 
 
 def test_cli_privileged_account_outputs_trigger_reason(

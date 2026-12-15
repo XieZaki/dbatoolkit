@@ -6336,3 +6336,25 @@ Stage 2 保持 **PARTIAL**，P0-06 保持 **CODE_COMPLETE**，P0-07 为 **NOT_ST
 - 11 条已执行查询与计划前缀、哈希、行数限制及生效预算一致。未超时或截断，最高单条占比 15%。两次拒绝的成功路径匹配标记为 false，保留原始记录并按实际执行前缀复核。核对脚本初版未处理 Oracle 无独立 query_timeout 的情况，修正离线核对后只重算留存数据。单次采样不证明大目录、并发或生产开销。
 - PostgreSQL 须核查实际关系所有权、非 SELECT 或可转授 ACL，包括[上游 pg_settings 默认公共授权](https://github.com/postgres/postgres/blob/REL_16_STABLE/src/backend/catalog/system_views.sql#L569-L577)。未确认现场拒绝对象。SQL Server 须核实有效权限的对象、授权范围和来源。未取得独立权限快照，未补连、试写、授权、撤销或放宽准入。整对象覆盖、功能完整性及服务端资源影响未验。
 - 受控清单 V0.9.1/PERMISSIONS/V091-PERMISSION-COVERAGE-001/20261215-fc3679c956da-01/manifest.json，SHA-256 为 75507c37aa5637e2811ec2fc0814d3e354d9d12031a30f7829c673897a960e73。22 份同卷副本逐项核验。原件索引 files/reports/perm232/ 下的 result.md、summary.json、time.csv、环境记录、分库事件及离线核对脚本。保留 §§227–231。正式版本未变。
+
+## 233. V091-PERMISSION-COVERAGE-001 — PostgreSQL 与 SQL Server 拒绝归因 — 2026-12-15
+
+- WINDOWS_LOCAL_REAL_E2E，两个目标仍拒绝准入。2026-12-15T21:37:33.366925+08:00 至 21:37:34.276457+08:00，基线 0e54c0f03b885d2ed8c9394391ff37356a2147df。核对 §232 的 22 份副本及两份指定 Inventory 摘要。Windows PowerShell 5.1、项目 Python 3.12.14，两个原 Docker 测试目标各连接一次。原预检命中风险后，在同一连接补查一次只读目录，原结果交回准入检查。单条补查上限 5 秒、101 行、256 KiB。均未超时或截断，两条连接均已释放。
+- PostgreSQL 16.15，postgres 库只读会话。preflight 16 ms，补查 421 ms。RELATION_RISK 唯一命中 pg_catalog.pg_settings 对 PUBLIC 的不可转授 UPDATE，完整 ACL 与 pg_init_privs 一致，观察到 pg_settings_n、pg_settings_u 规则。[原生语义](https://www.postgresql.org/docs/16/view-pg-settings.html)为受参数权限约束的会话级 SET，不能据此推断业务表可写。参数 ACL 尚未检查，保留拒绝结果。
+- SQL Server 2022 16.0.4305.5，master 库。monitor_permissions 94 ms、2632 行，补查 94 ms、3 行。数据库用户 guest 拥有 [guest] 架构，DELETE、INSERT、UPDATE 的有效权限均经 HAS_PERMS_BY_NAME 确认。首报 DELETE。两项角色 db_owner、db_datawriter 均未命中，当前目录未见对应直接或角色授权，未证明全库或业务表可写。登录与专用数据库用户的 SID 映射待核对。
+- 查询顺序执行，未锁定目录快照。仅核查可见元数据，无试写、授权、撤销或产品改动。未复跑另外两库。本次定位不替代完整准入验收。
+- 受控清单 V0.9.1/PERMISSIONS/V091-PERMISSION-COVERAGE-001/20261215-0e54c0f03b88-01/manifest.json，SHA-256 为 1cc3d0692845db25b4aa8fb0d71bd2c54fbace3496e7d5a51f7aa2623cc42780。12 份副本与原件逐项核对大小和摘要。files/reports/perm233/ 下保留 result.md、分库记录、环境记录、补查 SQL 及脚本。保留 §§227–232。
+
+## 234. V091-PERMISSION-COVERAGE-001 — SQL Server 内置 guest 空架构例外 — 2026-12-15
+
+- 用户批准 master 的内置 guest 共享身份在自有空架构上的默认有效权限，含 CREATE SEQUENCE，必须明确警示。仅限确认身份、架构、所有权、目录为空、角色核验明确及数据库有效 CONNECT 的场景。保留对 CREATE TABLE、其他写入、管理及转授权的拦截。未变更数据库权限。共享身份可创建持久序列，当前空架构不保证未来安全。
+- ISOLATED_OFFLINE_TEST。初版 SQL 字面量触发 Registry 拒绝，另遇临时路径 WinError 3，72 通过、129 失败。仓库内 basetemp 被拒，退出码 4。复用原有数据库级有效权限结果，独立短路径初版 202 通过。批准序列例外后，21:55:08 +08:00 起最终定向 142 通过，0 失败、错误或跳过，67 未选，含 23 个 guest 节点。153 项 Registry、Ruff、严格 MyPy、Git 差异检查通过。各轮结果单列。
+- WINDOWS_LOCAL_REAL_E2E。Windows PowerShell 5.1、项目 Python 3.12.14、本机 SQL Server 2022 Docker 16.0.4305.5。21:53:18 +08:00 初版命中架构级 CREATE SEQUENCE 拒绝。21:55:57.778973 至 21:55:58.013220 +08:00 经批准后使用 CLI test-connection --json 复验通过，退出码 0，3 项 SQL 无超时或截断。monitor_permissions 2632 行、109 ms。stderr 警示一次，JSON 保留 7 项例外和持久序列警示。仅验证该测试资产准入，未授权、试写或操作业务对象，未验其他版本或生产库。PostgreSQL 仍按 §233 拒绝。
+- 代码基线 0e54c0f03b885d2ed8c9394391ff37356a2147df，最终六文件补丁 SHA-256 为 5e5916e2f458e2afa27fe1d485911b8adc9059ef5b62df652fcdf1ff7e6ef2c4。受控清单 V0.9.1/PERMISSIONS/V091-PERMISSION-COVERAGE-001/20261215-5e5916e2f458-01/manifest.json，SHA-256 为 59f8940d95b4a3801d444d9e495f1c9f2f4caec40f6f4c68b97d19342d55af08。41 份副本核验一致。files/reports/perm234/ 保留初次拒绝、失败记录及 result.md，approved/ 下为最终补丁、命令、JUnit 和实机结果。保留 §§227–233。
+
+## 235. V091-PERMISSION-COVERAGE-001 — PostgreSQL 系统视图默认授权与参数预检 — 2026-12-15
+
+- 仅匹配 pg_catalog.pg_settings 所有者对 PUBLIC 的初始不可转授 UPDATE，核对视图 OID、initdb 关系级初始授权及两条原生更新规则的名称、事件、启用状态和替代标志。未校验规则体。授权名称作为固定参数绑定，不执行更新。保留其他关系、所有权、角色、列级写入、转授及 15–18 参数 ACL 检查。
+- ISOLATED_OFFLINE_TEST。初轮 122 通过、1 失败，新测试的 SQL 文本断言遗漏外层括号。改用合成输入对实际授权判断条件做 9 组内存对照。22:04:08 +08:00 起最终定向 132 通过、0 失败、0 错误、0 跳过、188 未选，退出码 0。153 个 Registry 脚本、Ruff、严格 MyPy 和敏感信息扫描通过。默认 Git 空白检查仅报告 CRLF 行尾，保留既有行尾，使用 cr-at-eol 检查通过。
+- WINDOWS_LOCAL_REAL_E2E。22:04:57.483169 至 22:04:57.808046 +08:00，Windows PowerShell 5.1、项目 Python 3.12.14、获准本机 PostgreSQL 16.15 Docker 监控资产。一次 CLI test-connection --json 通过，退出码 0。preflight 94 ms、1 行，preflight_parameters 15 ms、0 行，均未超时或截断。PUBLIC TEMP 存在，未命中 pg_read_all_data。无授权、撤权或试写。MySQL、Oracle 沿用 §232，SQL Server 沿用 §234。四项为分批准入验证，不代表生产或所有版本、目录规模和采集模块通过。
+- 基线 0e54c0f03b885d2ed8c9394391ff37356a2147df，12 文件补丁 SHA-256 为 2356e6413006d6942ff1a3a3be79f454850866340a33412cd64a24b1ef030a96。受控清单 V0.9.1/PERMISSIONS/V091-PERMISSION-COVERAGE-001/20261215-2356e6413006-01/manifest.json，SHA-256 为 65b3db99f82ff12b77b353565f3ba515392a62d7053e4464234cc3f0c44f0b61。29 份副本逐一核验一致。files/reports/perm235/ 下 run01 保留初轮失败，final 保留输入清单、补丁、命令、JUnit、脚本摘要和实机结果。保留 §§227–234。

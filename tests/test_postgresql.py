@@ -298,7 +298,7 @@ def test_postgresql_preflight_does_not_depend_on_a_fast_timeout_set(
     assert attempts == [5]
     assert connection.bound_parameters == (
         ([("set_config", ("4125ms",))] if cursor_setup_ms else [])
-        + [("preflight", ("SET",))]
+        + [("preflight", ("SET", "UPDATE"))]
         + ([("set_config", ("4500ms",))] if cursor_setup_ms else [])
         + [("preflight_parameters", None)]
     )
@@ -441,6 +441,16 @@ def test_preflight_rejects_unsafe_postgresql_acl(risk: str) -> None:
     assert driver.connection.closed
 
 
+@pytest.mark.parametrize("rights", [("SET",), ("SET", "DELETE"), ("UPDATE", "SET")])
+def test_preflight_permission_names_cannot_be_substituted(rights: tuple[str, ...]) -> None:
+    target, driver = adapter()
+    with target:
+        before = list(driver.connection.executed)
+        result = target._run(target.registry.get("preflight", DatabaseType.POSTGRESQL), rights)
+        assert not result.success and result.error_type == "InvalidParameters"
+        assert driver.connection.executed == before
+
+
 @pytest.mark.parametrize("public_temp", [False, True])
 def test_preflight_distinguishes_public_temp_from_schema_rights(public_temp: bool) -> None:
     target, driver = adapter()
@@ -459,7 +469,7 @@ def test_preflight_versioned_parameters_and_monitor_access(major: int) -> None:
     with target:
         assert target.privilege_classification["broad_read_member"] is True
         assert driver.connection.executed == ["preflight"] + (["preflight_parameters"] if major >= 15 else [])
-        assert driver.connection.bound_parameters[0] == ("preflight", ("SET",))
+        assert driver.connection.bound_parameters[0] == ("preflight", ("SET", "UPDATE"))
 
 
 @pytest.mark.parametrize("direct,usage,switch", [

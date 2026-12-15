@@ -19,6 +19,23 @@ WITH identities AS MATERIALIZED (
                             'pg_signal_autovacuum_worker', 'pg_checkpoint', 'pg_maintain',
                             'pg_create_subscription', 'pg_use_reserved_connections'))
     ORDER BY r.oid LIMIT 1
+), settings_default AS MATERIALIZED (
+    SELECT c.oid, a.grantor, a.privilege_type
+    FROM pg_catalog.pg_class c
+    JOIN pg_catalog.pg_init_privs i ON i.objoid = c.oid
+        AND i.classoid = 'pg_catalog.pg_class'::pg_catalog.regclass
+        AND i.objsubid = 0 AND i.privtype = 'i'
+    CROSS JOIN LATERAL pg_catalog.aclexplode(i.initprivs) a
+    WHERE c.oid = 'pg_catalog.pg_settings'::pg_catalog.regclass AND c.relkind = 'v'
+      AND a.grantee = 0 AND a.grantor = c.relowner
+      AND a.privilege_type = %s::text AND NOT a.is_grantable
+      AND EXISTS (
+          SELECT 1 FROM pg_catalog.pg_rewrite w
+          WHERE w.ev_class = c.oid AND w.ev_type = '2'
+          HAVING count(*) = 2 AND bool_and(w.ev_enabled = 'O')
+             AND bool_or(w.rulename = 'pg_settings_n' AND w.is_instead)
+             AND bool_or(w.rulename = 'pg_settings_u' AND NOT w.is_instead)
+      )
 ), grantees AS (
     SELECT oid FROM identities
     UNION ALL SELECT 0::oid
@@ -66,6 +83,12 @@ SELECT current_setting('server_version_num')::integer AS server_version_num,
                        SELECT 1 FROM pg_catalog.aclexplode(c.relacl) a
                        WHERE a.grantee IN (SELECT oid FROM grantees)
                          AND (a.privilege_type <> 'SELECT' OR a.is_grantable)
+                         AND NOT EXISTS (
+                             SELECT 1 FROM settings_default d
+                             WHERE d.oid = c.oid AND d.grantor = a.grantor
+                               AND a.grantee = 0 AND NOT a.is_grantable
+                               AND a.privilege_type = d.privilege_type
+                         )
                    )))
         ) THEN 'RELATION_RISK'
         WHEN EXISTS (

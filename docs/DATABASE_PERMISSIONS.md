@@ -14,7 +14,11 @@
 
 **表和视图的最小授权单位是整个对象。** 仅授予诊断所需的整表、整视图读取权限，不提供按列授权方案。已有局部读取能力不能证明整表可读。只读探针能执行也不能代替授权范围核对。不要为满足这一要求授予整库业务数据读取权限。
 
-**写权限零容忍。** 核查登录账号在每个可访问库的直接、继承、公共、可切换和间接权限。任何范围的写入、建对象、序列推进、管理操作、转授或借例程写入均不准入。局部写入同样拒绝。存在此类能力或无法核实的账号不得上线，交 DBA 隔离复核。不要用只读会话开关、额外读授权或更换高权限账号解决。
+**新增授权只满足只读诊断。** 工具及配套诊断、核查脚本只执行只读操作。除连接和必要的只读监控权限外，不要求授予数据写入、对象变更、序列推进、参数修改、管理或转授权限。不得通过角色或例程间接取得这些能力，不试写。
+
+**数据库默认权限沿用现状。** 按实际引擎、版本、对象身份及初始授权核对来源。已确认的原生默认权限不单独阻断准入，无需为工具撤销公共权限，也无需恢复已收紧的默认权限。保留默认权限不代表工具会使用其中的写能力。
+
+**单独核查追加授权。** 核对直授、角色继承、公共授权、可切换身份和间接授权。后续追加的写入、管理或转授权限仍拒绝。权限授予了内置角色或早已存在，都不足以证明它是出厂默认值。风险来源不明时保留证据，交 DBA 复核。
 
 连接、目录访问、状态查看和只读监控函数按场景核对。优先复用有效且范围已获批的监控角色，单独确认角色没有附带写入或管理能力。
 
@@ -48,6 +52,10 @@ SELECT HAS_PERMS_BY_NAME(NULL, NULL, 'VIEW ANY DATABASE') AS can_list_databases;
 ```
 
 `monitor_capabilities` 通过登录令牌和当前库用户令牌检查高风险固定角色，忽略仅用于拒绝或身份验证的令牌项。`monitor_permissions` 空清单、权限名、范围或来源缺失时停止预检。在目标库及实际访问的资源库内分别核对[数据库角色](https://learn.microsoft.com/zh-cn/sql/relational-databases/security/authentication-access/database-level-roles?view=sql-server-ver16)。固定角色的能力不能只靠直授记录判断。以下结果出现风险角色，或有效权限包括 DML、DDL、控制、备份等能力时停止准入。逐库核对业务架构、用户对象、public 授权及模块执行身份。仅允许获批监控对象的整表或整视图读取，例如 msdb 的 `dbo.backupset`。
+
+**master 的内置 guest**。部分监控登录在 master 中使用共享的 [guest 身份](https://learn.microsoft.com/zh-cn/sql/relational-databases/security/authentication-access/principals-database-engine?view=sql-server-ver16)。预检仅在内置 guest 拥有同名内置架构、目录未见该架构下的对象、类型或 XML 架构集合、确认数据库级有效 `CONNECT`、无 `CREATE TABLE` 权限且角色核验明确时，接受该架构因所有权产生的有效 `INSERT`、`UPDATE`、`DELETE`、`ALTER`、`CONTROL`、`TAKE OWNERSHIP` 和 `CREATE SEQUENCE`。其他库、其他架构、对象权限以及直接或继承的写入和管理授权仍按原规则检查。
+
+**风险提示**　[架构级 ALTER 隐含 CREATE SEQUENCE](https://learn.microsoft.com/zh-cn/sql/t-sql/statements/grant-schema-permissions-transact-sql?view=sql-server-ver16)，即使不能建表也可能创建持久序列。工具不执行这些操作。命中例外时命令行向标准错误输出警告，`check` 和 `test-connection` 的 JSON 在 `account_security` 中保留警告与例外权限。此时 `NON_PRIVILEGED` 只表示符合当前准入规则，不保证账号没有写能力。不同登录可共享同一个 guest 身份。空架构只反映预检时的可见目录，后续放入该架构的永久对象可能被其他 guest 会话操作。请保持该架构为空，并在对象或权限变化后重新预检。无需为此新增授权。
 
 ```sql
 SELECT name FROM sys.login_token
@@ -892,6 +900,8 @@ REVOKE SELECT ON performance_schema.setup_instruments FROM '<monitor_user>'@'<to
 ### 连接、统计与目录
 
 最低版本为 PostgreSQL 14，当前支持 14–18。预检要求当前事务及默认事务均只读，拒绝超级用户及建库、建角色、复制或绕过 RLS 等属性。连接成功不代表每个版本支持全部场景。先由 DBA 核对目标库 CONNECT 和角色继承，登录后用实际监控身份检查有效权限。
+
+**系统视图的默认权限。** [pg_settings](https://www.postgresql.org/docs/16/view-pg-settings.html) 的原生更新入口对应会话级参数设置。工具不调用该入口。预检只对 `pg_catalog.pg_settings` 视图核对[初始化授权](https://www.postgresql.org/docs/16/catalog-pg-init-privs.html)和两条更新规则的名称、启用状态及替代标志。仅接受与 initdb 记录同一对象、同一所有者授权给 `PUBLIC` 且不可转授的默认 `UPDATE`。缺少匹配证据时仍按风险处理。另查所有权、账号和角色写授权、其他对象及参数权限。无需撤销公共授权或补授写权限。
 
 工具只读系统目录，不建表，不建视图，不创建临时对象，也不通过试写验证权限。`preflight` 按当前库的目录记录核查登录身份、成员关系、公共授权、所有权和访问控制列表。保留 `pg_monitor` 等已核准的监控角色。高风险结果按以下顺序报告第一项，后续风险仍须核对。
 

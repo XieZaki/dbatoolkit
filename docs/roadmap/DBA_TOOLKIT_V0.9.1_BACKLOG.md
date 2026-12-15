@@ -93,10 +93,10 @@ All task details use these fields: goal; database/module scope; input evidence; 
 
 ### V091-PERMISSION-COVERAGE-001 — 四库监控权限核查
 
-- 状态 `CODE_COMPLETE`，updated_at 2026-12-15。§231 离线整改后已完成 §232 首轮实机采样，验收未全部通过，等待独立复审。保留 §§227–231。
-- 正式版基线 152 对 SQL/YAML、44 个 SQL Profile。本轮 PostgreSQL 14–18，15 起拆分参数权限核查。现有 153 对脚本、43 个活动 Profile。交付[中文权限指南](../DATABASE_PERMISSIONS.md)、[依赖矩阵](../PERMISSION_MATRIX.csv)、Oracle 提示修正和定向证据。MySQL、Oracle 准入通过。PostgreSQL 关系风险及 SQL Server 有效 DELETE 的来源待复核。未授权或撤权，未开展真实写入验证。
+- 状态 `CODE_COMPLETE`，updated_at 2026-12-15。四个指定本机测试资产均有准入通过证据，等待独立复审。首次拒绝及后续定点复验分别见 §§232–235。
+- 正式版基线 152 对 SQL/YAML、44 个 SQL Profile。本轮 PostgreSQL 14–18，15 起拆分参数权限核查。现有 153 对脚本、43 个活动 Profile。交付[中文权限指南](../DATABASE_PERMISSIONS.md)、[依赖矩阵](../PERMISSION_MATRIX.csv)、Oracle 提示修正和定向证据。MySQL、Oracle 准入通过。§233 已定位 PostgreSQL 系统视图初始公共授权与 SQL Server 的 guest 架构所有权。§234 SQL Server 经用户批准接受 master 内置 guest 自有空架构例外并提示风险，2022 本机复验通过。§235 PostgreSQL 已按[原生默认权限原则](../PROJECT_RULES.md)核验 pg_settings 初始公共授权，16.15 基础及参数 ACL 预检通过。未授权或撤权，未开展真实写入验证。
 - 优先复用有效只读监控角色。MySQL Performance Schema 按获批范围二选一，单库 SELECT 或指定表。Oracle 预检仍拒绝角色。MySQL 已拦截 LOCK TABLES、列级写入与已识别的管理权限。SQL Server 已检查有效写权限与已确认的操作能力。
-- 表或视图读取以完整对象为下限，不提供按列授权，不准入写权限。补充 PostgreSQL 角色及 ACL、Oracle 间接写入和转授、SQL Server 固定角色、MySQL 未知权限识别。公共 TEMP 单列，不单独阻断。补核高风险角色及参数 ACL，严格解析 MySQL 授权范围和尾部，保留 Oracle 引用标识符，分开授权与回撤示例。待审范围包括两库大目录开销、跨库及特权例程、实际版本兼容、PostgreSQL Top SQL 非 public 模式适配和来源状态细分。MySQL 五表观察说明随下次获批发行同步，既有制品保留。
+- 表或视图读取以完整对象为下限，不提供按列授权，不额外授予写权限。可核实的原生默认权限不单独阻断。补充 PostgreSQL 角色及 ACL、Oracle 间接写入和转授、SQL Server 固定角色、MySQL 未知权限识别。公共 TEMP 单列，不单独阻断。补核高风险角色及参数 ACL，严格解析 MySQL 授权范围和尾部，保留 Oracle 引用标识符，分开授权与回撤示例。待审范围包括两库大目录开销、跨库及特权例程、实际版本兼容、PostgreSQL Top SQL 非 public 模式适配和来源状态细分。MySQL 五表观察说明随下次获批发行同步，既有制品保留。
 
 ### V091-SLOW-WORKBENCH-PRODUCTION-FEEDBACK-001 — Slow Workbench 生产反馈
 
