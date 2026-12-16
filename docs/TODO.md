@@ -12,19 +12,19 @@
 
 # 1. 当前优先事项
 
-- [0.9.1 正式发行](https://github.com/XieZaki/dbatoolkit/releases/tag/dbatoolkit-0.9.1-permissions-dbd318cded65) 已完成远端下载核验。四库测试资产预检见 §§232–235，保留其他版本、生产和独立物理断网验收缺口，等待发布后独立验收。构建可重现性优化仅登记。
+- [0.9.1 正式发行](https://github.com/XieZaki/dbatoolkit/releases/tag/dbatoolkit-0.9.1-permissions-dbd318cded65) 已完成远端下载核验。四库测试资产预检见 §§232–235，保留其他版本、生产和独立物理断网验收缺口，等待发布后独立验收。
 - 执行计划后续仅展示当前 TOP 5 SQL 的原生计划查询语句，支持实际运行统计时优先提供对应查询语句，交由 DBA 在原生客户端判断与执行。保持现有功能边界，无新增分析器、计划树、自动获取或解析计划。
-- 历史磁盘诊断基线见 `V091-DISK-GROWTH-MYSQL-001` 与 [四库 disk-growth 审核](audits/disk-growth-baseline-20261206.md)。
+- 后续从 GitHub main 的干净副本开始，基线核对见 §237。先完成权限专项独立复审。大目录性能、跨库与特权例程、其他版本和 PostgreSQL 非 public 模式 Top SQL 仍待评估。
+- 四库 Disk-Growth、空间回收 P1/P2 和 Slow Workbench 已交付。后续优先核对缺失场景，不重跑已通过的专项。历史范围见 §§157、201、205–215、218、226。
+- Oracle 12c 内网复验、DBA_EXTENTS 可见性与尾部段正例分开记录。PostgreSQL 目录估算与原生精细检测均缺实机正例。MySQL 尚有 11 条表空间身份未核验。
+- 浏览器已覆盖部分采样、归档重放和合成报告。§218 的 Chrome 交互、剪贴板及打印仅适用于所列样本。正式交付环境的真实报告操作仍需独立核验。
+- 构建可重现性仅登记，保留 Portable Update 历史 WinError 5 根因未知记录。
 
-Phase 5 已于 2026-11-24 经用户正式关闭。认可范围见 Acceptance §157。
+### RC6 历史边界
 
-RC6-P0-06-FIX2 的 P2-1、P2-2 已按 Backlog 登记为 VERIFIED，证据见 Acceptance §179，移出当前待办。Stage 2 保持 PARTIAL，P0-06 保持 CODE_COMPLETE，P0-07 保持 NOT_STARTED，等待单独指示。
+Phase 5 按 §157 关闭。RC6-P0-06-FIX2 的 P2-1、P2-2 见 §179。PostgreSQL pg_sleep 三项实机边界与清理在 §180 通过。§184 两库并发定点复验已完成，MySQL 2,000 行上限仍限制完整性。
 
-- Oracle TM 为 BLOCKED / ROOT_CAUSE_UNKNOWN。Oracle 多层链为 BLOCKED，等待第二条获准夹具记录。
-- SQL Server 新长当前语句为 NOT_EXECUTED。浏览器与剪贴板为 BLOCKED / NOT_EXECUTED。
-- PostgreSQL `pg_sleep` 分类问题单独待审。
-
-历史审查仍见 `reports/rc6-p0-05-fix7-independent-review.md`（第八轮 PASS）、`reports/rc6-p0-06-fix1-independent-review.md`（第十轮 FAIL）及 `reports/rc6-p0-06-fix2-independent-review.md`（第十一轮 FAIL）。Acceptance §§166–176 保留当时的实现和验收范围。P0-04 Oracle Free、PostgreSQL 16.15 和 MySQL 8.4.11 的限定实机记录分别见 §§165、163、162。MySQL 5.7 仍待实机验收。
+Stage 2 仍为 PARTIAL，P0-06 保持 CODE_COMPLETE，P0-07 未启动。Oracle TM 原因未知、多层链缺少夹具，SQL Server 长当前语句及 MySQL 5.7 实机覆盖不足。保留 §§162–186 的原始审核及失败记录。
 
 ## 已批准延期的验收事项
 
@@ -39,7 +39,7 @@ RC6-P0-06-FIX2 的 P2-1、P2-2 已按 Backlog 登记为 VERIFIED，证据见 Acc
 
 - Acceptance §125：AdventureWorks2022 与 AdventureWorksDW2022 同时阻塞，仅从 master 执行一次 Slow，26 条锁/18 个资源及 18 行 JSON/HTML 一致性通过。四个 sa 会话自行 ROLLBACK，残留事务/锁/测试会话均为 0；§124 当时保留的多库缺口已补齐。其他资源与旧版本继续待办。
 
-- Acceptance §124：保持 master 的双会话 KEY 锁实机解析、原生 ID 对照、地址关联、JSON/HTML 和自然回滚已通过两轮。零行根因为旧谓词比较两个 NULL 锁分区；新实例级采集已移除此依赖。多库同时阻塞及 PAGE/RID/HOBT/ALLOCATION_UNIT 等其他资源的实机矩阵仍待验证，不关闭 P5 或锁对象子任务。
+- §124 记录 master 双会话 KEY 锁实机解析、原生 ID 对照、地址关联及自然回滚。多库同时阻塞已由 §125 补齐。其他资源按 §157 最终清单核对。
 
 - Acceptance §123：脚本 Scenario A 高并发归档（81 请求）的完整离线复验通过，状态为可运行 68、运行中 13、挂起/未知 0。使用 `-Scenario A -ReplayDirectory <归档目录>` 可重放全部 A 断言，无需重跑压测；原始报告不改写，其他场景和清理验收仍保留。
 
@@ -48,9 +48,11 @@ RC6-P0-06-FIX2 的 P2-1、P2-2 已按 Backlog 登记为 VERIFIED，证据见 Acc
 - Acceptance §57：四数据库合成 JSON/HTML parity。
 - Acceptance §66：SQL Server Slow session query 与数据库原始错误传播离线证据。
 - Acceptance §§67、69、75、83：已完成 WAITFOR 分类、界面回归、SQL 文本边界和锁对象离线检查。§63 的旧 SQL Server 实机结果只适用于其记录的范围。
-- SQL Server A 的首份 Baseline 保留 JSON 解析失败记录，见 Acceptance §113。新一组实机归档的空闲 Baseline 已通过修复后的 JSON/HTML 离线比较，见 §114。该归档缺少 `verification.json`，完整 Baseline 验收、B/C/D、锁对象及四库真实报告一致性仍待执行。§112 的宿主机 1892 项通过属于离线回归。
+- §113–114 历史样本仅说明当时的覆盖。后续范围以 §157 的最终交付清单为准。原始清理及同帧关联缺口继续保留。
 
-### P5 实机续跑计划
+### P5 历史操作参考
+
+以下命令仅供回查，执行前须重新核对当前入口、授权及缺失场景。已通过的项目不重复执行。
 
 以下命令供人工审核后在授权 Windows 宿主机执行。使用 PowerShell Desktop 和项目 `.venv`；核验实际 HEAD 后，逐次显式选择一个获批且启用的 `environment=test` 资产。先核对主机、端口、数据库或服务、实际版本、驱动和凭据可用性；监控与负载账号分离。检查失败时保留脱敏原因。报告和日志只存本地。
 
@@ -149,14 +151,14 @@ $null = Get-Content -Raw -Encoding UTF8 -LiteralPath $jsonPath | ConvertFrom-Jso
 
 ## PORTABLE-UPDATE-001 — E2E_PENDING
 
-开发机 RC5 已完成真实 0.9.0 → 0.9.1 跨版本及 RC4 → RC5 同版本候选更新，均已手动回退验证。两项发布任务的剩余实机操作见[RC5 独立环境验收](RELEASE_NOTES_0.9.1_P5_RC5.md)，证据见 Acceptance §161。RC3 和 RC4 原证据见 §§159–160。
+开发机既有验收见 §§159、177–178、207、224、236。历史 0.9.0 升级、正式 0.9.1 同版本升级与手工回滚均有记录。下列事项限于独立交付环境。
 
 
 - [x] 在已核验的 Windows 用户 TEMP 目录完成 PS7 C 类三种跨版本升级、自动回滚和手动回滚定向测试，5 项通过。见 Acceptance §177。
 - [x] 在普通 Windows Terminal 完成 PS5.1 x64 四项定向复测及受控证据登记。见 Acceptance §178。Codex 隔离会话的策略读取限制另行保留。
 
-- [ ] 在符合要求的 Windows 环境完成正式跨版本 Update 验收。
-- [ ] 核对 Full/Update 包、驱动替换、用户数据保留、失败回滚和哈希。
+- [ ] 仅在独立宿主补齐尚缺的正式升级、回滚和驱动替换证据，沿用已通过的开发机记录。
+- [ ] 在独立物理断网主机核对受验包的哈希、离线启动和用户文件保全。
 - [ ] 不覆盖真实 Inventory、Credential Store、报告和用户自定义驱动。
 - [ ] 验收证据更新到 Acceptance，状态以 Backlog 为准。
 
@@ -180,18 +182,13 @@ P5 已关闭，以下任务等待另行安排。具体依赖、进入条件和�
 - [ ] 资源上下文契约通过并获得后续授权后，才逐个选择数据库资源源；不批量启动四库实现。
 - [ ] 不因 Top SQL 集成 DONE 就推导所有资源归因或根因诊断已完成。
 
-## Slow HTML 工作台中显示「待开发」的能力
+## Slow Workbench 已交付范围与保留项
 
-2026-11-12 Slow HTML 按 V1 Demo 回归后，以下内容在报告对应位置显示为「待开发」；高并发诊断例外，报告目前只在数据库侧证据充分时给出简短提示。这些内容尚未建立 Backlog 任务 ID，也未获授权；如需实施，先在 Backlog 登记并取得用户授权。已有任务覆盖的内容只引用，不重复登记。
-
-- [ ] 高并发无主导慢 SQL 的资源诊断：目标是在没有单一慢 SQL 时，依据数据库内部的并发与等待分布给出结论；依赖 V091-P2-RESOURCE-CONTEXT-CONTRACT-001 及区间增量，不在 HTML 内实现根因逻辑。
-- [ ] Sleeping/非根会话的上一条 SQL：目标是让 SQL Server 非根会话（most_recent_sql_handle）、Oracle 非根会话（PREV_SQL_ID）和 MySQL（events_statements_history）提供可靠的上一条 SQL；依赖新增只读 Registry SQL 与字段契约。当前仅 SQL Server/Oracle 根阻塞者和 PostgreSQL 非 active 会话有可靠来源。
-- [ ] PostgreSQL（pg_locks）、MySQL（performance_schema.data_locks）、Oracle（V$LOCK）的锁对象与锁模式展示仍待开发。SQL Server 已实现部分的实机缺口见 §1。
-- [ ] Slow 报告内嵌 TOP 5 当前 SQL 的真实执行计划：目标是在报告中展示与当前请求按原生标识关联的计划树；依赖现有独立 `plan` 命令的结果契约，不重新执行 SQL，不使用模拟计划。PostgreSQL/MySQL 当前无可关联的计划标识，标记为不支持。
-- [ ] 执行计划运行时统计：目标是展示实际行数、执行次数等算子运行统计（如 SQL Server 实际计划/查询分析、Oracle ALLSTATS LAST）；依赖内嵌计划能力及额外只读权限评估。
-- [x] §136 在 SQL Server 2022 Docker Desktop 上核验一条新探针的转发链及数据库侧 TCP 对端。§135 原探针保持 `NOT_VERIFIED`。
-- [ ] Oracle 客户端源端口（V$SESSION）仍需单独确认数据源与采集范围。
-- [ ] Oracle 与 MySQL 当前执行的 CPU/读取计数：Oracle 需单次执行级统计（V$SQL 子游标累计值不可替代），MySQL 需 events_statements_current CPU_TIME（8.0.28+）；依赖 Registry 字段契约和版本门槛。
+- 四库已有锁对象及关系证据展示。可见性、原生权限、身份匹配和截断决定证据范围，见 §§162–186、217–226。
+- 仅在有来源证据时区分当前 SQL、历史语句与最近批处理。缺失历史语句不推断为事务起始 SQL。会话累计 CPU、读取和采样时内存不替代单次执行统计。
+- TOP 5 原生查看语句沿用现有边界。旧版原型中的内嵌计划树、自动获取及运行统计解析不列为待开发事项。
+- SQL Server 转发链按 §136 已验证的范围保留，§135 原探针仍未核验。其他源端口和单次执行级计数如需扩展，须单独评估。
+- 无主导慢 SQL 时的资源归因依赖上方共享契约及可比较指标。
 
 **资源指标边界（2026-11-12 确认）。** Slow 报告只展示数据库内部资源证据，包括 CPU 调度等待、内存授予等待、I/O 等待和并发。主机 CPU、MEM、IO 不在 Toolkit 范围：不开发 Zabbix API、操作系统 Agent 或主机资源采集，报告中也不将其显示为待开发。数据库侧存在明确资源竞争证据时，报告提示 DBA 结合 Zabbix 或主机监控人工核实；证据不足时不给出资源瓶颈结论，也不建议扩容。
 
@@ -200,17 +197,17 @@ P5 已关闭，以下任务等待另行安排。具体依赖、进入条件和�
 2026-11-12 完成规则落地与架构审查（只读代码审查，未连接数据库，未改 Collector/驱动）。规则见 AGENTS.md 与 PROJECT_RULES「全局诊断 SQL 执行超时与故障隔离原则」，设计与测试方案见 `docs/design/diagnostic-sql-timeout-and-fault-isolation-v0.9.1.md`。任务状态以 Backlog 为准；每项需单独授权，不随 P5 自动启动。
 
 已验收的 CONFIG-002、CLASSIFY-003 和已接受的 DEADLINE-004 部分交付见 Acceptance §§84–87。已批准的 C-11～C-13 见 Backlog §6。
-- [ ] SQL-TIMEOUT-MYSQL-005：MySQL 8.4.11 SELECT SESSION、Hint、SSCursor Fetch 实机结果已记录于 Acceptance §93；SHOW 自动取消身份竞态仍 BLOCKED，没有执行 KILL QUERY。按 Backlog 状态保持 BLOCKED，不扩大权限。
-- [ ] SQL-TIMEOUT-ISOLATION-006：统一 TIMEOUT/依赖失败/未执行状态和「重连一次」规则，不改变分阶段采集结构。依赖 003。
-- [ ] SQL-TIMEOUT-REPORT-007：HTML/JSON/CLI 一致展示超时证据，增加查询超时文案。依赖 003、006。
-- [ ] SQL-TIMEOUT-TESTS-008：故障隔离与报告完整性离线测试（设计 §6 T-01～T-14），随 002～007 增量交付。
+- [ ] SQL-TIMEOUT-MYSQL-005：§§93–94 已确认 MySQL 8.4.11 SELECT 的原生 3024。SHOW 自动取消仍受目标身份竞态阻断。会话消失不证明服务端取消。
+- [ ] SQL-TIMEOUT-ISOLATION-006：先对照各采集链路已有实现和异常证据，确认依赖失败、独立采集与重连的剩余缺口。
+- [ ] SQL-TIMEOUT-REPORT-007：核对三端超时证据一致性，沿用已有错误、取消状态及采集限制。
+- [ ] SQL-TIMEOUT-TESTS-008：按设计矩阵 T-01～T-14 对照已有离线记录，只列缺失项。
 - [ ] SQL-TIMEOUT-CANCEL-VERIFY-009：四库超时证据与缺口见 Acceptance §112，任务状态见 Backlog。SQL Server 服务端停止未验证，MySQL SHOW 自动取消和 PostgreSQL 网络 Fetch 保留既有阻塞边界。Oracle 基础客户端超时与连接恢复已在指定实验环境验证，服务端停止仍为 NOT_CONFIRMED。
 - [ ] Oracle Net 非阻塞研究：历史 DPY-4011 的驱动分支、A2.2 的后续 PING 错误归因与连接复用、A2.3 恢复再次超时。仅维护 acceptance 实验，不影响 V0.9.1 主线。
 
 ## 基础兼容、运行时与实验室
 
 - [ ] VP-E-001 — IN_PROGRESS：剩余迁移、文档对齐和代表性验证；Backlog 仍有该状态，但它不是 Progress 当前开发指针。P5 完成后先核对其实际剩余范围，不要直接并行开工。
-- [ ] MYSQL-DRIVER-PROVENANCE-001 — BACKLOG：复现并解释导入模块版本 2.2.8 与发行包元数据 1.1.3 的不一致；先查清包来源，不要盲目重装或升级。
+- [x] MYSQL-DRIVER-PROVENANCE-001 已核实 1.1.3 的发行身份和 2.2.8 的兼容标识。沿用 2026-11-02 独立运行时证据，见 §237。
 - [ ] VP-OLDVERSIONS-001 — BACKLOG：在安全环境存在时逐个补充正式目标旧版本的代表性真实兼容验证。
 - [ ] LINUX-DRIVER-COMPAT-001 — BACKLOG：验证 Linux 原生部署/IPC、旧驱动和 TLS/补丁互通。
 - [ ] LAB-SQLSERVER-TLS-001 — BACKLOG：为本地 SQL Server Docker 实验室建立可信服务端证书和主机名验证；不得改变生产 TLS 默认值。
@@ -226,7 +223,7 @@ P5 已关闭，以下任务等待另行安排。具体依赖、进入条件和�
 
 # 5. 暂不启动 / 明确禁止的事项
 
-- [ ] 不在 P5 尚未验收时跳到新 Phase 或擅自启动 Top SQL Delta。
+- P5 已按限定范围关闭。不得据此自行启动 Top SQL Delta 或新阶段。
 - [ ] 不重复实现已经 DONE/VERIFIED 的 Top SQL Collector、SQL Registry 安全路径或报告框架。
 - [ ] 不把真实 HTML、JSON、SQLPLAN、数据库日志、Inventory、凭据配置或压测输出提交 Git。
 - [ ] 不在 Codex 隔离环境尝试真实数据库 E2E；Windows 宿主机上下文无法确认时必须停止。
@@ -247,7 +244,7 @@ P5 已关闭，以下任务等待另行安排。具体依赖、进入条件和�
 6. 完成任务不等于自动启动下一项；必须满足 Roadmap 依赖和用户授权。
 7. 发现本文件与 Backlog 冲突时，以 Backlog 为准并修正本文件。
 
-文档结束。
+以下为历史交接附录。按原批次阅读，当前待办见第 1–4 节。
 
 
 ## P5 report optimization handoff — 2026-11-19

@@ -10,15 +10,23 @@ CURRENT_TASK: V091-PERMISSION-COVERAGE-001
 CURRENT_TASK_STATUS_SOURCE: docs/roadmap/DBA_TOOLKIT_V0.9.1_BACKLOG.md
 LAST_VERIFIED_BUG: RC6-P0-06-FIX2 / P2-1 and P2-2 — scoped acceptance recorded in §179.
 CURRENT_VERSION: 0.9.1
-BASE_HEAD_FOR_CURRENT_CHECKPOINT: 3955af3e13d76b55b7c864980d2c313fd22f7101（§236 发布标签）
-CURRENT_TASK_DELIVERY: 权限指南、153 项矩阵、43 个活动 SQL Profile、分批准入与本次发行。见 §§227–236。
-LAST_COMPLETED_TASK: V091-P5-WORKBENCH-001 — scoped closure approved in §157.
-CURRENT_SUBTASK_DELIVERY: §232 MySQL、Oracle 通过。§233 两库拒绝归因。§234 SQL Server 2022 空 master.guest 例外复验通过并提示风险。§235 PostgreSQL 16.15 系统视图初始权限及参数 ACL 预检通过。前版见 §226，本次发行见 §236。
+BASE_HEAD_FOR_CURRENT_CHECKPOINT: 6df437bc2a6f2764f0f2ccec1f5db182209aedbb（GitHub main，§237）
+CURRENT_TASK_DELIVERY: 发行标签 3955af3，权限预检与远端下载见 §§232–236。基线对照与历史成果保全见 §237。
+LAST_COMPLETED_TASK: V091-P5-WORKBENCH-001 — §157 按限定范围关闭。后续发行见 §§208、226、236。
+CURRENT_SUBTASK_DELIVERY: 133 条 Git 状态展开为 143 个文件，均与 §226 留存摘要一致。旧工作区只作历史对照。
 NEXT_READY_TASK: 等待发布后独立复审。保留跨库授权、特权例程、其他版本和大目录性能覆盖限制。
 WAITING_FOR_USER_REVIEW: 不启动新开发或额外实机验收。
 WAITING_FOR_USER_ACTION: 保留独立权限证据、未覆盖版本与大目录开销缺口，以及 Oracle 生产证据、PostgreSQL 正例、独立物理断网等历史限制。
-FOLLOWING_ORDER: Keep Backlog as the status authority. SQL-TIMEOUT-CANCEL-VERIFY-009 remains E2E_PENDING and does not block Phase 5. Oracle Net recovery remains optional research. OFFLINE-RUNTIME-001 and PORTABLE-UPDATE-001 retain their separate acceptance gaps.
+FOLLOWING_ORDER: Keep Backlog as the status authority. SQL-TIMEOUT-CANCEL-VERIFY-009 remains E2E_PENDING. Phase 5 closed within the scope recorded in §157. Oracle Net recovery remains optional research. OFFLINE-RUNTIME-001 and PORTABLE-UPDATE-001 retain their separate acceptance gaps.
 ```
+
+## 2026-12-16 开发交接
+
+后续开发从 GitHub main 的干净副本开始。先核对提交和本地修改，再按获准范围工作。不要将旧工作区、历史夹具包或已封存候选整目录覆盖到当前分支。离线样本生成器保留在独立分支 codex/offline-samples-b3079ec24faf。
+
+## 历史交接记录
+
+下文的待审批、阻断、待执行和版本号对应各批次。最近的统一发行见 §§226、236，按任务查 Backlog 与后续验收记录。
 
 ### V091-P0-ORACLE-VERSION-001 — Oracle 12c P0 与候选固化 — 2026-12-08
 

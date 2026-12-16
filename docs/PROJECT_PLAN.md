@@ -1,6 +1,7 @@
 # DBA Toolkit 项目规划书
 
-2026-12-13 正式发布。§214 与 §§220–221 保留失败现场。后续门禁、制品独立审核与发布验证见 §§215–216、§§222–226。0.9.1 以 `dbatoolkit-0.9.1-slow-wb-int-b3079ec24faf` 发布，未重建制品。
+2026-12-16 开发基线为 GitHub main [6df437b](https://github.com/XieZaki/dbatoolkit/commit/6df437bc2a6f2764f0f2ccec1f5db182209aedbb)，含发行后文档。当前 0.9.1 发行标签指向 3955af3，下载与验证见 [Acceptance §§236–237](roadmap/DBA_TOOLKIT_V0.9.1_ACCEPTANCE.md)。
+
 ## Product & Engineering Master Plan
 
 | 项目 | 内容 |
@@ -21,15 +22,19 @@
 
 ## 正式发布后优先级
 
-2026-12-09 用户批准四库空间回收分析 P1。暂停 Disk-Growth 发布，保留 `dg-closeout-918f5bd64158` 及配套 Full／Update。P1 在 Disk-Growth 总览后展示各库可证实的空间回收指标。Oracle 按容器和文件核验 HWM 与尾部连续空闲，SQL Server 按目标库保留逐文件证据，MySQL 独立统计并区分独立与共享表空间，PostgreSQL 展示目录统计估算及其适用边界。原始证据进入 JSON。采集有界、只读，权限及处置由人工管理。
+当前等待四库权限专项发布后独立复审。先区分已验证的测试资产、未覆盖版本及大目录性能边界。独立 Windows 物理断网验收、Oracle 12c 内网与空间回收实机正例继续单列。尚未确定新开发任务或 1.0 发布门槛。
+
+### 历史交付节点
+
+2026-12-09 用户批准四库空间回收分析 P1，当时暂停 Disk-Growth 发布，保留 `dg-closeout-918f5bd64158` 及配套 Full／Update。P1 在 Disk-Growth 总览后展示各库可证实的空间回收指标。Oracle 按容器和文件核验 HWM 与尾部连续空闲，SQL Server 按目标库保留逐文件证据，MySQL 独立统计并区分独立与共享表空间，PostgreSQL 展示目录统计估算及其适用边界。原始证据进入 JSON。采集有界、只读，权限及处置由人工管理。
 
 2026-12-09 四库空间回收 P1 独立源码及报告复审通过，冻结 `dg-reclaim-final-66fb38198527`。四库 Disk-Growth 功能、HTML 布局、CLI 和 JSON 契约进入发布门禁。实机覆盖限制独立登记于 Acceptance。该候选通过本地 Windows x64 制品验收并以 [`dbatoolkit-0.9.1-dg-reclaim-final-66fb38198527`](https://github.com/XieZaki/dbatoolkit/releases/tag/dbatoolkit-0.9.1-dg-reclaim-final-66fb38198527) 正式发布。
 
 P2 第一阶段 SQL Server 日志尾部估算与第二阶段 Oracle 尾部段定位均通过独立复审，分别冻结 `sqlserver-vlf-p2-9d00fa52639c` 和 `oracle-tail-p2-641341d104d8`。第三阶段已获批，PostgreSQL 保留默认目录估算，显式开关启用基于已安装 `pgstattuple` 的表堆精细检测。索引分析和执行计划维持既有范围。
 
-2026-12-11 PostgreSQL 候选 `pg-heap-p2-c80d97ce601f` 通过独立审核并冻结。三阶段统一候选 `p2-final-345ea10c7a3a` 进入发布验收。完整离线门禁的 8 项 Oracle 测试失败阻断构建。核查和覆盖限制见 Acceptance §214。
+2026-12-11 PostgreSQL 候选 `pg-heap-p2-c80d97ce601f` 通过独立审核并冻结。三阶段统一候选 `p2-final-345ea10c7a3a` 进入发布验收。首轮 8 项失败保留于 §214。修正 Oracle 测试夹具和列定位后，统一候选在 §§215–216 通过离线门禁和制品校验。P2 与 Slow Workbench 随 12 月 13 日统一版发行（§226），历史失败证据保留。
 
-V0.9.1 当前正式下载基线为 `permissions-dbd318cded65`。见 §236。保留 `slow-wb-int-b3079ec24faf`、`dg-reclaim-final-66fb38198527` 与 `rc6-ab1cf3017128` 的标签及历史证据。继续收集生产反馈，独立物理断网和现有实机缺口单独跟踪。
+V0.9.1 当前正式下载基线为 `permissions-dbd318cded65`（§236）。保留 `slow-wb-int-b3079ec24faf`、`dg-reclaim-final-66fb38198527` 与 `rc6-ab1cf3017128` 的标签及历史证据。继续收集生产反馈，独立物理断网和现有实机缺口单独跟踪。
 
 执行计划后续仅展示当前 TOP 5 SQL 的原生计划查询语句，支持实际运行统计时优先提供对应查询语句，交由 DBA 在原生客户端判断与执行。保持现有功能边界，无新增分析器、计划树、自动获取或解析计划。
 
@@ -126,7 +131,7 @@ DBA Toolkit 是一款跨数据库的只读诊断与性能分析工具，不是�
 | 数据库 | 产品目标 | 当前开发优先级 | 当前状态解释 |
 |---|---|---|---|
 | MySQL | 5.7、8.0+ | 当前主线 | 具体功能按 Profile 和验收证据确认 |
-| PostgreSQL | 14+ | 当前主线 | PG12/13 不属于当前正式目标；保留代码不等于正式支持 |
+| PostgreSQL | 14+ | 当前主线 | 本版连接预检接受 14–18，12/13 无法通过预检。更高版本需独立评审 |
 | SQL Server | 2008 R2+ | 当前主线 | 旧版本 DMV、Showplan、驱动和 TLS 兼容性需独立验证 |
 | Oracle | 11gR2+ | 当前主线 | 各版本视图、字段、权限和计划语义需独立验证 |
 | MongoDB | 4.0+ | 长期目标 | 当前不宣称已有诊断实现 |
@@ -681,16 +686,9 @@ GUI 不属于当前 1.0 的强制目标。待核心诊断和报告稳定后，�
 
 ## 12.2 当前 0.9.1 阶段
 
-当前重点是完成已登记的核心诊断和统一 HTML Incident Workbench 工作，包括：
+当前版本已交付四库核心诊断、Top SQL、Disk-Growth、空间回收 P1/P2、统一 Slow Workbench 和只读监控账号预检。Phase 5 已按 §157 限定范围关闭。RC6 Stage 2 与后续实机缺口仍按各自证据跟踪。
 
-- SQL Server WAITFOR 独立等待与持有未提交事务时的混合阻塞场景。
-- 正常等待不得误报；真实持锁 WAITFOR 不得被误判为无害等待。
-- 根阻塞、被阻塞会话、事务、SQL 来源和采样完整性关联。
-- CLI、JSON、HTML 结论一致。
-- 四数据库报告及真实 E2E 的实际证据边界。
-- 报告可读性、数据库原始错误和技术证据完整性。
-
-以 Progress 当前指针和 Backlog 状态为准；用户提供的 HTML、日志和真实测试结果应按 Acceptance 规则登记，不能仅凭聊天结论自动改变任务状态。
+日常工作从 [Progress](roadmap/DBA_TOOLKIT_V0.9.1_PROGRESS.md) 进入。任务状态只查 [Backlog](roadmap/DBA_TOOLKIT_V0.9.1_BACKLOG.md)。下列版本方向仅用于规划。
 
 ## 12.3 1.0：核心诊断稳定与可交付
 

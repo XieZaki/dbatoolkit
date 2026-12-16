@@ -8,6 +8,8 @@ The user explicitly approved the product version change and release of `0.9.1` o
 
 ## V0.9.1 正式发布后开发顺序
 
+2026-12-16 已发布 0.9.1 四库只读权限预检版。开发基线见 §237，发布证据见 §236。权限复审、独立断网及未覆盖版本分别跟踪。以下阶段顺序记录原有依赖，不自动启动后续开发。
+
 2026-12-13 以 `slow-wb-int-b3079ec24faf` 正式发布四库磁盘增长、空间回收与 Slow Workbench 统一版本。保留 `dg-reclaim-final-66fb38198527` 和 `rc6-ab1cf3017128`。实际覆盖及限制见 Acceptance §226。
 
 执行计划后续仅展示当前 TOP 5 SQL 的原生计划查询语句，支持实际运行统计时优先提供对应查询语句，交由 DBA 在原生客户端判断与执行。保持现有功能边界，无新增分析器、计划树、自动获取或解析计划。
@@ -30,7 +32,7 @@ The user confirmed these product targets on 2026-10-19. They supersede older PG1
 |---|---|---|---|
 | MySQL | 5.7 and 8.0+ | Current mainline | Existing 5.7/8.0/8.4 Profiles are implementation evidence; each later family still requires Profile review and acceptance. |
 | Oracle | 11gR2+ | Current mainline | Existing 11gR2 through listed modern families are not a blanket real-E2E claim. |
-| PostgreSQL | 14+ | Current mainline | PG12/13 are outside the current product target. Existing PG13 compatibility code is retained but is not a formal support claim. |
+| PostgreSQL | 14+ | Current mainline | The current connection preflight accepts 14–18 only. Historical PG13 scripts do not enable PG13 connections. |
 | SQL Server | 2008 R2+ | Current mainline | Existing 2008 R2–2022 routes do not automatically support an unprofiled later release such as SQL Server 2025. |
 | MongoDB | 4.0+ | Long-term Backlog | Product target only; Toolkit diagnostic features are not implemented. |
 | Redis | 4.0+ | Long-term Backlog | Product target only; Toolkit diagnostic features are not implemented. |
@@ -90,7 +92,7 @@ Phase 0 Evidence Baseline
   -> Phase 5 Unified HTML Incident Workbench
 ```
 
-Later phases may refine their own database order when entered. Phase 2 does not yet select its first database.
+The four Top SQL collectors and their integration have shipped. Interval deltas and the resource context contract remain separate proposals. Phase 5 closed within the scope of §157.
 
 ## 6. Phase 0 — Evidence baseline and current-HEAD closure
 
@@ -187,16 +189,18 @@ At least one explicitly supported database distinguishes a long current request,
 
 1. `V091-P2-TOPSQL-CONTRACT-001`: shared metric/evidence contract, quality states, and serialization fixtures; no database SQL.
 2. Implement and verify the four independent engine collectors (`V091-P2-TOPSQL-SQLSERVER-001`, `...-POSTGRESQL-001`, `...-MYSQL-001`, `...-ORACLE-001`) one at a time; the sequence remains SQL Server, PostgreSQL, MySQL, then Oracle. Backlog is the sole source of task state; sequence position does not imply live verification outside the exact version/scope recorded in Acceptance.
-3. Only after all four engine collectors are verified, define and approve the separate `V091-P2-TOPSQL-INTEGRATION-001` task to integrate them into the comprehensive diagnosis flow. Per-engine collector tasks do not modify that flow.
+3. All four collector tasks preceded the comprehensive diagnosis integration. The accepted integration scope is recorded in §63 under `V091-P2-TOPSQL-INTEGRATION-001`.
 4. After Top SQL integration is accepted, separately authorize `V091-P2-RESOURCE-CONTEXT-CONTRACT-001` for the shared database/instance resource-observation and evidence-graded finding contract plus fixtures; no engine SQL is included in this task.
 5. Only after the shared resource contract is accepted, select one engine-specific resource source at a time based on safe test availability and operational value. Do not start a four-engine batch or duplicate existing collectors.
 6. `V091-P2-TOPSQL-DELTA-001`: opt-in bounded two-sample deltas only after at least one cumulative engine source is verified; this does not authorize a daemon or default double-sampling.
 
-The user's sequencing decision is explicit: complete all four Top SQL collectors before comprehensive-diagnosis integration. Do not create a duplicate integration Task ID before that gate is met.
+Do not duplicate the accepted integration work. Resource attribution and interval deltas remain outside that acceptance.
 
 Every engine task must include version-family field routing, least-privilege review, preflight/visibility states, bounds, automated tests, and scoped real E2E before that feature is called verified. Task lifecycle state is maintained only in Backlog.
 
 ## 9. Phase 3 — Deep SQL and execution-plan diagnosis
+
+本节保留历史设计。现行主报告只提供 TOP 5 SQL 的原生查看语句，不新增计划树、自动采集或解析。
 
 ### Objective
 
