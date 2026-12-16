@@ -1,7 +1,7 @@
 # DBA Toolkit TODO
 ## 当前待办与行动入口
 
-> 更新日期：2026-12-13
+> 更新日期：2026-12-16
 >
 > **状态权威来源：** [V0.9.1 Backlog](roadmap/DBA_TOOLKIT_V0.9.1_BACKLOG.md)。本文件是面向日常工作的精简待办视图，不创建第二套任务状态。若本文件与 Backlog 不一致，以 Backlog 为准，并在下次维护时同步。
 >
@@ -12,7 +12,7 @@
 
 # 1. 当前优先事项
 
-- [0.9.1 正式发行](https://github.com/XieZaki/dbatoolkit/releases/tag/dbatoolkit-0.9.1-slow-wb-int-b3079ec24faf) 已完成远端下载核验。保留真实数据库和独立物理断网验收缺口，等待发布后独立验收。构建可重现性优化仅登记。
+- [0.9.1 正式发行](https://github.com/XieZaki/dbatoolkit/releases/tag/dbatoolkit-0.9.1-permissions-dbd318cded65) 已完成远端下载核验。四库测试资产预检见 §§232–235，保留其他版本、生产和独立物理断网验收缺口，等待发布后独立验收。构建可重现性优化仅登记。
 - 执行计划后续仅展示当前 TOP 5 SQL 的原生计划查询语句，支持实际运行统计时优先提供对应查询语句，交由 DBA 在原生客户端判断与执行。保持现有功能边界，无新增分析器、计划树、自动获取或解析计划。
 - 历史磁盘诊断基线见 `V091-DISK-GROWTH-MYSQL-001` 与 [四库 disk-growth 审核](audits/disk-growth-baseline-20261206.md)。
 

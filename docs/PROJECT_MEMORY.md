@@ -1,5 +1,9 @@
 # DBA Toolkit 项目记忆与会话恢复指南
 
+## 2026-12-16 权限预检发行
+
+0.9.1 [permissions-dbd318cded65](https://github.com/XieZaki/dbatoolkit/releases/tag/dbatoolkit-0.9.1-permissions-dbd318cded65) 的标签指向 3955af3e13d76b55b7c864980d2c313fd22f7101。产品输入 dbd318c，后续两个提交仅涉及开发依赖、检出规则和离线验收夹具。见 [§236](roadmap/DBA_TOOLKIT_V0.9.1_ACCEPTANCE.md)。四库准入验证限于已登记资产，预检不代表具备所有采集权限。工具及配套脚本不额外授予写权限，已核实的默认权限按原状保留。
+
 ## 2026-12-13 发布交接
 
 0.9.1 [正式发行](https://github.com/XieZaki/dbatoolkit/releases/tag/dbatoolkit-0.9.1-slow-wb-int-b3079ec24faf)，Build ID `slow-wb-int-b3079ec24faf`，源码 `d884a50a0fe24a4ddb5b59ab2a6af1892b97d058`。2026-12-13 核验 Latest、标签及七项远端下载，见 [验收台账 §226](roadmap/DBA_TOOLKIT_V0.9.1_ACCEPTANCE.md)。标签保留发布时源码，后续文档提交不改变已发布制品。

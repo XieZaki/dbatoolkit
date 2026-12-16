@@ -5,16 +5,16 @@
 ## Current position
 
 ```text
-CURRENT_PHASE: V0.9.1 发布后四库监控权限核查
+CURRENT_PHASE: V0.9.1 四库权限预检发布后核验
 CURRENT_TASK: V091-PERMISSION-COVERAGE-001
 CURRENT_TASK_STATUS_SOURCE: docs/roadmap/DBA_TOOLKIT_V0.9.1_BACKLOG.md
 LAST_VERIFIED_BUG: RC6-P0-06-FIX2 / P2-1 and P2-2 — scoped acceptance recorded in §179.
 CURRENT_VERSION: 0.9.1
-BASE_HEAD_FOR_CURRENT_CHECKPOINT: 0e54c0f03b885d2ed8c9394391ff37356a2147df（§235 工作区补丁 2356e6413006）
-CURRENT_TASK_DELIVERY: 四库权限指南、153 项矩阵、43 个活动 SQL Profile、定向回归与四库分批准入验证，Acceptance §§227–235。
+BASE_HEAD_FOR_CURRENT_CHECKPOINT: 3955af3e13d76b55b7c864980d2c313fd22f7101（§236 发布标签）
+CURRENT_TASK_DELIVERY: 权限指南、153 项矩阵、43 个活动 SQL Profile、分批准入与本次发行。见 §§227–236。
 LAST_COMPLETED_TASK: V091-P5-WORKBENCH-001 — scoped closure approved in §157.
-CURRENT_SUBTASK_DELIVERY: §232 MySQL、Oracle 通过。§233 两库拒绝归因。§234 SQL Server 2022 空 master.guest 例外复验通过并提示风险。§235 PostgreSQL 16.15 系统视图初始权限及参数 ACL 预检通过。正式发行见 §226。
-NEXT_READY_TASK: 等待权限专项独立复审。保留跨库授权、特权例程、其他版本和大目录性能覆盖限制。
+CURRENT_SUBTASK_DELIVERY: §232 MySQL、Oracle 通过。§233 两库拒绝归因。§234 SQL Server 2022 空 master.guest 例外复验通过并提示风险。§235 PostgreSQL 16.15 系统视图初始权限及参数 ACL 预检通过。前版见 §226，本次发行见 §236。
+NEXT_READY_TASK: 等待发布后独立复审。保留跨库授权、特权例程、其他版本和大目录性能覆盖限制。
 WAITING_FOR_USER_REVIEW: 不启动新开发或额外实机验收。
 WAITING_FOR_USER_ACTION: 保留独立权限证据、未覆盖版本与大目录开销缺口，以及 Oracle 生产证据、PostgreSQL 正例、独立物理断网等历史限制。
 FOLLOWING_ORDER: Keep Backlog as the status authority. SQL-TIMEOUT-CANCEL-VERIFY-009 remains E2E_PENDING and does not block Phase 5. Oracle Net recovery remains optional research. OFFLINE-RUNTIME-001 and PORTABLE-UPDATE-001 retain their separate acceptance gaps.

@@ -1,6 +1,6 @@
 # dba-toolkit 0.9.1
 
-**V0.9.1 正式下载**　[Windows x64 Full、Update、校验文件及中文手册](https://github.com/XieZaki/dbatoolkit/releases/tag/dbatoolkit-0.9.1-slow-wb-int-b3079ec24faf)。Build ID `slow-wb-int-b3079ec24faf`。全新部署选 Full，从 0.9.0 或前一正式 0.9.1 升级选 Update。见 [版本变更与已知限制](docs/releases/slow-wb-int-b3079ec24faf/DBAToolkit-0.9.1-Release-Notes-zh.md)。
+**V0.9.1 正式下载**　[Windows x64 Full、Update、校验文件及中文手册](https://github.com/XieZaki/dbatoolkit/releases/tag/dbatoolkit-0.9.1-permissions-dbd318cded65)。Build ID `permissions-dbd318cded65`。全新部署选 Full，从 0.9.0 或前一正式 0.9.1 升级选 Update。见 [版本变更与已知限制](docs/releases/permissions-dbd318cded65/DBAToolkit-0.9.1-Release-Notes-zh.md)。
 
 企业内部运维机器上的跨数据库只读诊断基础框架。**工具负责查清楚，DBA 负责做决定。**
 
@@ -10,7 +10,7 @@
 V0.7 历史版本摘要：当时保留 SQL Server、PostgreSQL 和 MySQL 诊断，并新增 Oracle 12c+ 连接、基础采集和 Slow Diagnose。该历史句不代表当前 Oracle 最低版本；当前正式目标见上方版本范围。运行不依赖 Internet。
 V0.7.1 已在隔离 Oracle Free 23 容器使用 python-oracledb Thin 及专用监控账号完成真实 CLI 端到端验证；结果见 [验证记录](docs/VERIFICATION_V0_7_1.md)。
 V0.8 增加四库 `diagnose <database_id> disk-growth` 当前空间与日志保留诊断，Docker 实测结果见 [V0.8 验证记录](docs/VERIFICATION_V0_8.md)。
-首次运行前由 DBA 按目标数据库和版本准备只读监控账号，见 [Database Permissions](docs/DATABASE_PERMISSIONS.md)。Toolkit 不提供程序内权限预检或 GRANT/REVOKE 生成功能。
+首次运行前由 DBA 按目标数据库和版本准备只读监控账号，见 [Database Permissions](docs/DATABASE_PERMISSIONS.md)。Toolkit 连接时检查账号风险，具体采集权限以数据库响应为准。工具不生成或执行授权、撤权语句。PostgreSQL 本版支持 14–18。
 V0.8.2 增加 Windows/Linux 可重复离线部署、六库 Runtime Manifest、SQL Server ODBC 18→17 回退、`doctor` 和 `runtime-info`。部署和升级流程见 [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)。
 Windows x64 绿色便携版与独立数据库驱动替换流程见 [docs/DRIVER_SETUP.md](docs/DRIVER_SETUP.md)。Full/Update 包、升级、回滚和发布验收流程见 [便携版升级手册](docs/PORTABLE_UPDATES.md)。目标机器不需要安装 Python 或 pip；SQL Server 的 Microsoft ODBC Driver 仍由管理员单独安装。
 便携版中文快速入门见 [使用说明.md](使用说明.md)，完整操作手册见 [docs/用户操作手册.md](docs/用户操作手册.md)。
