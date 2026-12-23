@@ -110,9 +110,9 @@ def _shared_tree(details: dict[str, Any]) -> ReportSection | None:
         return None
     summary = ""
     if not complete:
-        summary = "阻塞拓扑不完整，未观测关系无法确认。"
+        summary = "阻塞关系不完整，还有部分链路未采全。"
     if graph.get("truncated"):
-        summary += " 采样已截断，不能把候选根当成已确认的全库根因。"
+        summary += " 采样已截断，候选根会话不一定是全库真正的根因。"
     unbound = set(details.get("oracle_unbound_blocker_keys") or [])
     if graph.get("engine") == "oracle":
         unbound.update(graph.get("unresolved_nodes") or [])
@@ -325,7 +325,12 @@ def _oracle_locks(details: dict[str, Any]) -> list[tuple[str, ...]]:
     for lock in locks:
         if not isinstance(lock, dict):
             continue
-        table = lock.get("object_name") or ""
+        candidate = lock.get("object_resolution") == "SQL_CANDIDATE_UNVERIFIED"
+        schema = lock.get("candidate_schema") if candidate else lock.get("object_schema")
+        table = lock.get("candidate_table") if candidate else lock.get("object_name")
+        resolution = "等待 SQL 候选（未核验）" if candidate else (
+            "对象不可见或未匹配" if lock.get("object_resolution") == "NOT_VISIBLE_OR_UNRESOLVED"
+            else _cell(lock.get("object_resolution")))
         native = f"{lock.get('lock_type')} ({lock.get('lock_id1')}, {lock.get('lock_id2')})"
         if lock.get("object_id_source"):
             native += f" · {lock['object_id_source']}={lock['object_id']}"
@@ -336,12 +341,13 @@ def _oracle_locks(details: dict[str, Any]) -> list[tuple[str, ...]]:
                            if lock.get(field) is not None)
         rows.append((
             f"{inst}:{blocker}", f"{inst}:{blocked}",
-            _cell(lock.get("database_name")), _cell(lock.get("object_schema")), _cell(table),
+            _cell(lock.get("database_name")), _cell(schema) or "未解析",
+            f"{table}（候选）" if candidate else _cell(table) or "未解析",
             _cell(lock.get("held_mode")), _cell(lock.get("request_mode")), _cell(lock.get("lock_type")),
-            f"{lock['current_wait_us'] / 1000:,.3f} ms" if type(lock.get("current_wait_us")) is int else "", native,
+            f"{lock['current_wait_us'] / 1000:,.3f} ms" if type(lock.get("current_wait_us")) is int else "未核验", native,
             _lock_statuses("已授予" if lock.get("held_mode") else None,
                            "等待授予" if lock.get("request_mode") and lock.get("state") == "WAITING" else None),
-            "原生锁对已关联", _cell(lock.get("object_resolution")),
+            "原生锁对已关联", resolution,
         ))
     return rows
 

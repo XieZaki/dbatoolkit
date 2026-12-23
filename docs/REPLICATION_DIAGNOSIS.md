@@ -41,3 +41,12 @@ dba diagnose oraclefree replication
 ```
 
 Replace these example IDs with the actual IDs in the local Inventory. Ordinary unit tests use Fake Drivers and do not connect to a database.
+
+
+## Slow 中的 PostgreSQL 同步复制确认等待
+
+仅对 IPC · SyncRep 补采。会话与复制状态按顺序读取，期间事务可能已结束。确认条件由目标事务决定。off 和 local 不等远端，remote_write 等写入操作系统，on 等远端刷盘，remote_apply 等回放。工具会话的 synchronous_commit 不能代表业务事务。同步等待与锁等待独立，只按已确认的阻塞图计算影响。
+
+在主库核查 synchronous_standby_names 和发送端。FIRST 为优先级，ANY 为仲裁。候选角色以服务端 sync_state 为准。仅在可识别配置、完整采集、角色可见且策略一致时提示 streaming 的 sync 或 quorum 数量可能不足。catchup 不计为已具备确认条件。无法识别的配置保留原文。无发送端仅说明当前未观测到连接。
+
+按当前、发送、写入、刷盘、回放 LSN 依次计算相邻字节差。负差标记顺序不一致。恢复节点不判断主库积压。NULL 保持未知。延迟及最近反馈时间用于交叉核对，无法推算等待时间、追赶时间或故障根因。[PostgreSQL 14 统计视图](https://www.postgresql.org/docs/14/monitoring-stats.html) · [同步策略](https://www.postgresql.org/docs/14/runtime-config-replication.html)

@@ -4,6 +4,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import uuid
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -316,8 +317,11 @@ def test_no_test_script_or_config_points_temp_into_project_dirs() -> None:
 def test_conftest_redirects_in_repo_temp_env_for_current_process_only(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    in_repo_tmp = str(ROOT / ".tmp" / "forbidden-pytest-temp")
-    in_repo_venv = str(ROOT / ".venv" / "forbidden-test-tmp")
+    token = uuid.uuid4().hex
+    in_repo_tmp = str(ROOT / ".tmp" / f"forbidden-pytest-{token}")
+    in_repo_venv = str(ROOT / ".venv" / f"forbidden-test-{token}")
+    assert not Path(in_repo_tmp).exists()
+    assert not Path(in_repo_venv).exists()
     monkeypatch.setenv("TEMP", in_repo_tmp)
     monkeypatch.setenv("TMP", in_repo_venv)
     monkeypatch.setenv("TMPDIR", in_repo_tmp)
@@ -331,8 +335,9 @@ def test_conftest_redirects_in_repo_temp_env_for_current_process_only(
     assert not _is_relative_to(Path(os.environ["TEMP"]), ROOT)
     assert not _is_relative_to(Path(os.environ["TMP"]), ROOT)
     assert not _is_relative_to(Path(tempfile.gettempdir()), ROOT)
-    assert not (ROOT / ".tmp" / "forbidden-pytest-temp").exists()
-    assert not (ROOT / ".venv" / "forbidden-test-tmp").exists()
+    assert not _is_relative_to(Path(os.environ["TMPDIR"]), ROOT)
+    assert not Path(in_repo_tmp).exists()
+    assert not Path(in_repo_venv).exists()
 
 
 def test_pass_clean_fail_retain_cleanup_contract(tmp_path: Path) -> None:

@@ -272,3 +272,8 @@ E2E 证据必须明确标注 WINDOWS_LOCAL_REAL_E2E、ISOLATED_OFFLINE_TEST 或 
 - 该检查点的离线结果见 Acceptance §69。新版本报告的 `WINDOWS_LOCAL_REAL_E2E` 为 `NOT_EXECUTED`，原始混合 WAITFOR 报告保持不变。
 
 项目记忆文档结束。
+
+
+## 2026-12-18 · V091-PG-SSL-SYNCREP-001
+
+失败报告曾以 MySQL 的 ssl_disabled 推导所有数据库的 SSL 字段。PostgreSQL 显式传递 sslmode，连接是否使用 SSL 另取自驱动。IPC 与 SyncRep 同时成立才触发专项。事务可能已在主库提交，禁止把取消当成回滚。原 §242 工作区及交付证据独立保留。

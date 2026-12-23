@@ -2,7 +2,7 @@
 
 from typing import Any
 
-PLAN_REFERENCE_SKIP_REASON = "SQL 完整性无法确认，已跳过执行计划参考生成。"
+PLAN_REFERENCE_SKIP_REASON = "SQL 文本是否完整无法确认，已跳过生成执行计划参考命令。"
 
 
 def plan_reference_skip_reason(row: dict[str, Any]) -> str | None:
@@ -49,11 +49,11 @@ def sql_text_evidence_label(row: dict[str, Any]) -> str | None:
     evidence = row.get("sql_text_evidence")
     if not isinstance(evidence, dict):
         return None
-    source = {"TRUNCATED": "数据库源端已截断", "LIMIT_REACHED": "达到数据库源端限制，可能截断",
-              "NOT_TRUNCATED": "数据库源端确认未截断"}.get(str(evidence.get("source_status")),
-                                                         "数据库源端文本完整性无法确认")
-    toolkit = {"TRUNCATED": "Toolkit 采集时二次裁剪", "NOT_TRUNCATED": "Toolkit 采集时未二次裁剪"}.get(
-        str(evidence.get("toolkit_status")), "Toolkit 采集裁剪状态未知")
+    source = {"TRUNCATED": "数据库返回时已截断", "LIMIT_REACHED": "已达到数据库返回长度上限，可能截断",
+              "NOT_TRUNCATED": "数据库返回时未截断"}.get(str(evidence.get("source_status")),
+                                                         "无法确认数据库返回时是否截断")
+    toolkit = {"TRUNCATED": "工具采集时已截断", "NOT_TRUNCATED": "工具采集时未再截断"}.get(
+        str(evidence.get("toolkit_status")), "无法确认工具采集时是否截断")
     parts = [source, toolkit]
     if view := evidence.get("source"):
         parts.append(f"来源 {view}")

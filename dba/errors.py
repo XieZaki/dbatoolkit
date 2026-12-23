@@ -1,4 +1,5 @@
-from typing import Any
+from dataclasses import replace
+from typing import TYPE_CHECKING, Any
 
 from dba.database_errors import (
     DatabaseErrorDetail,
@@ -6,6 +7,9 @@ from dba.database_errors import (
     with_connection_status,
     with_timeout_evidence,
 )
+
+if TYPE_CHECKING:
+    from dba.sql_timeout import InterruptOutcome
 
 
 class ToolkitError(RuntimeError):
@@ -17,7 +21,14 @@ class ToolkitError(RuntimeError):
     ) -> None:
         super().__init__(message)
         self.error_type = error_type
+        self.cleanup: dict[str, str] = {}
         self.trigger_reason = trigger_reason
+        if (error_type in {"ConnectionFailed", "ConnectionTLSFailed"}
+                and isinstance(database_error, DatabaseErrorDetail)
+                and database_error.error_category == "SQL_EXECUTION_ERROR"):
+            database_error = replace(database_error, error_category="CONNECTION_FAILED",
+                                     classification=("CONNECTION_FAILED" if database_error.classification == "UNKNOWN"
+                                                     else database_error.classification))
         self.database_error = database_error
         detail = database_error
         self.error_category: str | None
@@ -31,12 +42,14 @@ class ToolkitError(RuntimeError):
     def database_error_payload(self) -> dict[str, Any] | None:
         detail = self.database_error
         if isinstance(detail, DatabaseErrorDetail):
-            return {"error_type": self.error_type, **detail.to_dict()}
+            return {"error_type": self.error_type, **detail.to_dict(), **self.cleanup}
         if isinstance(detail, dict):
-            payload = {"error_type": self.error_type, **detail}
+            payload = {"error_type": self.error_type, **detail, **self.cleanup}
             if self.error_category is not None:
                 payload.setdefault("error_category", self.error_category)
             return payload
+        if self.cleanup:
+            return {"error_type": self.error_type, "message": str(self), **self.cleanup}
         return None
 
 
@@ -103,11 +116,14 @@ def database_error_log_fields(detail: dict[str, Any] | None) -> dict[str, Any]:
     fields = {key: detail.get(key) for key in (
         "database_type", "driver", "vendor_code", "sqlstate", "classification", "error_category",
     )}
+    fields.update({key: detail[key] for key in ("cursor_cleanup_status", "connection_cleanup_status")
+                   if key in detail})
     timeout = detail.get("timeout")
     if isinstance(timeout, dict):
         fields.update({key: timeout.get(key) for key in (
             "execution_phase", "timeout_seconds", "effective_timeout_seconds",
-            "cancellation_status", "connection_status", "script_path",
+            "cancellation_status", "connection_status", "script_path", "script_timeout_seconds",
+            "mechanism", "cancellation_reason", "elapsed_ms",
         )})
     return {**fields, "sanitized_message": detail.get("message")}
 
@@ -159,6 +175,29 @@ def driver_error(
         f"{phase} failed; vendor error details are available below.",
         database_error=detail,
     )
+
+
+def deadline_interrupt_error(error: ToolkitError, outcome: "InterruptOutcome") -> ToolkitError:
+    """Retain a racing driver error, including native codes. Local interruption proves no server stop."""
+    detail = error.database_error
+    if not isinstance(detail, DatabaseErrorDetail) or detail.timeout is None:
+        return error
+    if detail.timeout.cancellation_status == "CANCELLED_CONFIRMED":
+        return error
+    timeout = replace(detail.timeout, mechanism=outcome.mechanism,
+                      cancellation_status="CANCEL_FAILED" if outcome.failed else "CANCEL_STATUS_UNKNOWN",
+                      cancellation_reason=outcome.reason)
+    return ToolkitError(f"{timeout.execution_phase}Timeout",
+                        "SQL deadline expired. Database-side stop is unconfirmed.",
+                        database_error=replace(detail, error_category="TIMEOUT", timeout=timeout))
+
+
+def record_query_cleanup(error: ToolkitError, cursor_status: str, closed: bool) -> None:
+    """Keep the primary failure and expose secondary cleanup faults without driver text."""
+    set_database_error_connection_status(error, "DISCARDED" if closed else "UNKNOWN")
+    if cursor_status == "FAILED" or not closed:
+        error.cleanup = {"cursor_cleanup_status": cursor_status,
+                         "connection_cleanup_status": "SUCCESS" if closed else "FAILED"}
 
 
 def set_database_error_connection_status(error: ToolkitError, status: str) -> None:

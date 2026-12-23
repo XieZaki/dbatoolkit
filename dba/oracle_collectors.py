@@ -51,6 +51,10 @@ class SessionCapacityCollector(OracleCollector):
         return replace(super().collect(instance), collector_name=self.script_name)
 
 
+class PdbSessionLimitCollector(OracleCollector):
+    script_name = "pdb_session_limit"
+
+
 class SessionMetricsCollector(OracleCollector):
     script_name = "session_metrics"
 

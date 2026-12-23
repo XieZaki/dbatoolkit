@@ -108,7 +108,7 @@ def test_unknown_config_is_explicit_and_html_escaped_without_json_changes():
 
 
 @pytest.mark.parametrize("value,expected", [
-    ("Session", "会话 ID"), ("Schema", "架构"), ("Evidence limitation", "证据限制"),
+    ("Session", "会话 ID"), ("Schema", "架构"), ("Evidence limitation", "限制说明"),
     ("Slow", "慢 SQL 诊断"), ("Top SQL Delta", "Top SQL 增量分析"),
     ("INCIDENT WORKBENCH", "数据库故障诊断工作台"),
 ])

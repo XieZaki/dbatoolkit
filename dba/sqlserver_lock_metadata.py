@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 from dba.collectors import CollectorResult
 from dba.errors import ToolkitError
 from dba.inventory import ValidationError
+from dba.logging import redact
 
 if TYPE_CHECKING:
     from dba.sqlserver import SQLServerAdapter
@@ -35,7 +36,12 @@ def enrich_lock_rows(adapter: SQLServerAdapter, raw: CollectorResult) -> Collect
             else:
                 row["metadata_status"] = "DATABASE_ID_UNAVAILABLE"
     reconnect = False
+    stopped = False
     for number, (database_id, members) in enumerate(groups.items()):
+        if stopped:
+            for row in members:
+                row["metadata_status"] = "NOT_EXECUTED_RECONNECT_FAILED"
+            continue
         names = {row.get("resource_database_name") for row in members}
         pairs = sorted({(row["resource_type"], row["resource_associated_entity_id"])
                         for row in members if type(row.get("resource_associated_entity_id")) is int
@@ -59,10 +65,11 @@ def enrich_lock_rows(adapter: SQLServerAdapter, raw: CollectorResult) -> Collect
                 adapter.registry.get("lock_metadata"), database_id=database_id,
                 database_name=database_name, resources=tuple(pairs))
         except ToolkitError as exc:
+            stopped = reconnect
             for row in members:
-                row.update(metadata_status="FAILED", metadata_error={
-                    "error_type": exc.error_type, "message": str(exc),
-                    "database_error": exc.database_error_payload()})
+                row.update(metadata_status="RECONNECT_FAILED" if stopped else "FAILED", metadata_error={
+                    "error_type": exc.error_type, "message": redact(str(exc)),
+                    "database_error": redact(exc.database_error_payload())})
             reconnect = True
             continue
         except (ValidationError, OSError):

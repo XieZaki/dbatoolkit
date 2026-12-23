@@ -104,7 +104,9 @@ def test_production_topology_and_overview_do_not_count_middle_blocker_twice():
         "total_sessions": 100, "active_sessions": 56, "active_sql_sessions": 56, "waiting_sessions": 51,
         "blocked_sessions": 51, "open_transactions": 5, "idle_transaction_sessions": 3,
     }
-    assert dict(sections["wb-session-capacity"].fields) == {"总会话数": "130", "数据库最大会话数": "600"}
+    assert dict(sections["wb-session-capacity"].fields) == {
+        "总会话数": "130", "数据库最大会话数": "600", "已观测用户会话数": "100",
+    }
     priorities = table_rows(sections, "wb-top-impact")
     assert [row["Session"] for row in priorities] == ["1:75", "1:32"]
     assert priorities[0]["影响"] == "直接 31 · 间接 20 · 总影响 51"

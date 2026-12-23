@@ -788,8 +788,9 @@ def test_suppressed_postgres_decision_is_identical_across_cli_html_and_json() ->
     payload = render_json({"report": report, "incident_summary": summary,
                            "manual_action_decisions": decisions})
     reason = "session xact_start is unavailable"
+    display_reason = "缺少事务开始时间或 PID 无效"
     assert decisions[0]["status"] == "SUPPRESSED"
-    assert reason in cli and reason in html and reason in payload
+    assert reason in cli and display_reason in html and reason in payload
     assert "pg_terminate_backend(80)" not in cli + html + payload
     assert "KILL <" not in cli + html + payload
 

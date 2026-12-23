@@ -363,10 +363,10 @@ def test_slow_workbench_explains_mixed_waitfor_and_keeps_technical_evidence_sepa
     problems = [section.title for section in model.sections if section.section_id.startswith("diagnosis-problem-")]
     assert problems == ["锁与阻塞"]
     assert 'data-blocking-parent="51" data-blocking-child="55"' in main
-    assert "根会话当前语句为 WAITFOR，事务内获取锁的具体语句暂无法确认。" in main
+    assert "根会话当前在执行 WAITFOR，暂时看不出之前是哪条语句拿的锁。" in main
     assert "未结束事务已核验" in main and "发生原因" not in main
     assert "会话 51 已确认处于阻塞链根节点，并关联到已核验的未结束事务 510。" in main
-    assert "事务内实际取得锁的具体语句尚无法确认" in main
+    assert "暂时看不出事务里具体是哪条语句拿的锁" in main
     blocking_page = main.split('id="page-blocking"', 1)[1].split('id="page-plans"', 1)[0]
     assert "00:00:11" in main and "KEY: synthetic" in blocking_page and "KEY: synthetic" in appendix
     assert "锁对象（库 / 表 / 索引）" not in blocking_page and "本次未采集锁 DMV。" in appendix
@@ -389,14 +389,14 @@ def test_slow_workbench_explains_mixed_waitfor_and_keeps_technical_evidence_sepa
 @pytest.mark.parametrize(("waits", "truncated", "values", "judgement"), [
     (("PAGEIOLATCH_SH", "PAGEIOLATCH_EX", "RESOURCE_SEMAPHORE"), False,
      {"CPU 调度等待": "0 个请求", "内存授予等待": "1 个请求", "I/O 等待": "2 个请求"},
-     "数据库侧观测到资源竞争迹象：I/O 等待 2 个请求。请结合 Zabbix 或主机 CPU、MEM、IO 监控人工核实；"
-     "单次采样不能确认容量瓶颈。"),
+     "看到资源竞争迹象：I/O 等待 2 个请求。请结合主机 CPU、内存、IO 监控再核实，"
+     "单次快照判断不了是否为容量瓶颈。"),
     (("PAGEIOLATCH_SH", None, "RESOURCE_SEMAPHORE"), False,
      {"CPU 调度等待": "0 个请求", "内存授予等待": "1 个请求", "I/O 等待": "1 个请求"},
-     "数据库侧未观测到足以判断资源瓶颈的竞争证据。"),
+     "当前没看到明显的资源竞争。"),
     (("PAGEIOLATCH_SH", "PAGEIOLATCH_EX", None), True,
      {"CPU 调度等待": "未采集", "内存授予等待": "未采集", "I/O 等待": "未采集"},
-     "活动请求采样不完整，不给出数据库侧资源判断。"),
+     "活动请求采样不完整，暂不判断数据库资源压力。"),
 ])
 def test_slow_workbench_database_resource_evidence_without_host_metrics(
     waits: tuple[str | None, ...], truncated: bool, values: dict[str, str], judgement: str,
@@ -413,7 +413,7 @@ def test_slow_workbench_database_resource_evidence_without_host_metrics(
     overview = page.split('id="page-overview"', 1)[1].split('id="page-sql"', 1)[0]
     evidence = page.split('id="page-resources"', 1)[1].split('id="page-sessions"', 1)[0]
     assert f'<p class="note">{judgement}</p>' in overview and f'<p class="note">{judgement}</p>' in evidence
-    assert "主机 CPU、MEM、IO" in evidence and "扩容" not in page
+    assert "主机 CPU、内存、IO" in evidence and "扩容" not in page
     assert "主机 CPU</span>" not in page and "高并发无主导慢 SQL 诊断" not in page
 
 
@@ -536,7 +536,7 @@ def test_workbench_resources_and_activity_use_evidence_without_repeating_blockin
     summary_copy = re.search(r'id="copySummary"[^>]*data-copy="([^"]+)"', page)
     assert summary_copy is not None
     assert "阻塞请求数：1" in unescape(summary_copy[1]) and "blocked_requests" not in summary_copy[1]
-    assert "活动请求（active_requests）" in page and "尚未评估" in page
+    assert "活动请求（active_requests）" in page and "<td>未知</td>" in page
 
 
 @pytest.mark.parametrize(("event", "expected"), [
@@ -616,7 +616,7 @@ def test_sqlserver_resource_cards_show_observed_request_costs_and_keep_transacti
     assert metrics["51"]["资源判断"] == "主动等待；根阻塞事务已核验"
     root = next(section for section in model.sections if section.section_id == "wb-root-blocker-001")
     assert "51" in root.title
-    assert "不据此推断锁源头" in " ".join(value for _, value in root.fields)
+    assert "不一定就是拿锁的 SQL" in " ".join(value for _, value in root.fields)
     assert metrics["55"]["当前等待时长"] == "9,600,000 ms（02:40:00）"
     assert metrics["55"]["资源判断"].startswith("当前锁等待占已运行时间")
     assert metrics["55"]["阻塞者"] == "51"
@@ -843,8 +843,8 @@ def test_workbench_keeps_independent_io_and_cpu_evidence_separate_from_lock_chai
                 if section.section_id.startswith("diagnosis-problem-")}
     assert set(problems) == {"锁与阻塞", "需关注的请求等待", "CPU 压力"}
     assert "会话 61" in problems["需关注的请求等待"]["影响范围"]
-    assert "PAGEIOLATCH_SH（I/O 等待）" in problems["需关注的请求等待"]["诊断依据"]
-    assert "尚不能确定根因" in problems["需关注的请求等待"]["发生原因"]
+    assert "PAGEIOLATCH_SH（I/O 等待）" in problems["需关注的请求等待"]["依据"]
+    assert "还不能确定根因" in problems["需关注的请求等待"]["发生原因"]
     assert problems["CPU 压力"]["影响范围"] == "会话 62"
     plans = next(section for section in model.sections if section.section_id == "execution-plan-follow-up")
     assert plans.fields == (("会话 62", "dba diagnose test plan --session 62"),)

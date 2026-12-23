@@ -166,8 +166,8 @@ def test_postgresql_lock_waits_are_independent_of_blocking_edge_count(collected)
         assert "PostgreSQL 锁等待：3 个已观测会话" in render_emergency_triage(
             report, capture_started_at=report.diagnosed_at.isoformat(),
         )
-        assert html.count("数据库源端文本完整性无法确认；Toolkit 采集时未二次裁剪") == 1
-        assert "源端未核验 · 采集未裁剪" in html
+        assert html.count("无法确认数据库返回时是否截断；工具采集时未再截断") == 1
+        assert "源端完整性未知 · 采集未截断" in html
         assert "终止不等于立即恢复" not in html and "执行前复核会话身份、事务归属及回滚风险" not in html
     else:
         assert summary.primary_problem == "HIGH_CONCURRENCY" and summary.impact["blocked_requests"] == 0

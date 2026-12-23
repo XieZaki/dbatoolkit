@@ -26,9 +26,8 @@ def memory_grant_sections(value: Any) -> list[ReportSection]:
         ReportSection(
             "memory-grant-evidence",
             "证据完整性",
-            summary=("等待记录和已授予记录由两条顺序执行的只读查询分别采样，二者不是同一时刻的服务器快照。"
-                     "请求关联缺失时仍保留内存授予记录，并标明请求上下文不可用。本场景不评估数据库整体健康度。"
-                     "耗时为客户端端到端时间，包含驱动执行、网络读取和结果解析；不单独表示服务器端 SQL 执行耗时。"),
+            summary=("等待列表和已授予列表分两次查询拿到，不是同一时刻的快照；关联不到请求时仍会保留授予记录。"
+                     "本报告不评估数据库整体健康度。耗时包含客户端执行、传输和解析，不等同于数据库内部执行时间。"),
             fields=(
                 ("证据完整性", _display(data.get("completeness"))),
                 ("快照一致性", _display(data.get("snapshot_consistency"))),
@@ -74,6 +73,8 @@ def _sample_section(section_id: str, title: str, sample: dict[str, Any], *, wait
                 "已授予内存（KB）", "已用内存（KB）", "最大已用内存（KB）", "等待类型", "请求身份"))
     table = ReportTable(headers, tuple(rows)) if rows else None
     sample_label = "等待中" if waiting else "已授予"
+    if sample.get("elapsed_scope") == "NOT_EXECUTED":
+        return ReportSection(section_id, title, summary=_safe(sample["error_message"]))
     summary = (
         f"{sample_label}记录：{len(rows)}；查询返回：{sample.get('row_count', 0)}；"
         f"采样时间：{_safe(sample.get('started_at'))} 至 {_safe(sample.get('finished_at'))}；"
@@ -101,10 +102,13 @@ def render_memory_grant_human(value: Any, report_path: str | None = None) -> str
         f"采集状态：{_display(data.get('collection_status'))} | "
         f"证据完整性：{_display(data.get('completeness'))}",
         "数据库整体健康度：未评估",
-        "等待记录和已授予记录分别顺序采样，不构成原子快照。",
-        "耗时为客户端端到端时间，包含驱动执行、网络读取和结果解析；不单独表示服务器端 SQL 执行耗时。",
+        "等待列表和已授予列表分两次查询，不是同一时刻的快照。",
+        "耗时包含客户端执行、传输和解析，不等同于数据库内部执行时间。",
     ]
     for sample_name, sample, is_waiting in (("等待中", waiting, True), ("已授予", granted, False)):
+        if sample.get("elapsed_scope") == "NOT_EXECUTED":
+            lines.append(_safe(sample["error_message"]))
+            continue
         raw_rows = sample.get("rows", [])
         raw_rows = raw_rows if isinstance(raw_rows, list) else []
         lines.extend(("", f"{sample_name}记录：{len(raw_rows)} | "

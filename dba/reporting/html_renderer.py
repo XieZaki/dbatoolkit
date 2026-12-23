@@ -25,14 +25,14 @@ from dba.reporting.normalizers import (
 )
 from dba.sql_text_evidence import PLAN_REFERENCE_SKIP_REASON
 
-_COMMON_SQL_INTEGRITY = "数据库源端文本完整性无法确认；Toolkit 采集时未二次裁剪"
+_COMMON_SQL_INTEGRITY = "无法确认数据库返回时是否截断；工具采集时未再截断"
 _VLF_LABELS = {"active": "活动", "internal": "内部非活动", "tail": "连续非活动尾部"}
 _HEAP_LABELS = {"live": "活动元组（估算）", "dead": "死亡元组", "free": "内部空闲（估算）", "other": "其他开销（差额）"}
 
 
 def _compact_sql_integrity(value: str) -> str:
     if value.startswith(_COMMON_SQL_INTEGRITY):
-        return "源端未核验 · 采集未裁剪" + value.removeprefix(_COMMON_SQL_INTEGRITY)
+        return "源端完整性未知 · 采集未截断" + value.removeprefix(_COMMON_SQL_INTEGRITY)
     return value
 
 
@@ -118,9 +118,9 @@ class HtmlReportRenderer:
                  and re.fullmatch(r"#[a-z][a-z0-9_-]{0,100}", target)}
         state_labels = {
             "blocked": ("danger", "已确认参与阻塞"),
-            "observed-blocking": ("caution", "已观测阻塞，阻塞图不完整"),
-            "clear": ("clear", "完整采样确认未参与阻塞"),
-            "partial": ("unknown", "阻塞状态未能确认"),
+            "observed-blocking": ("caution", "有阻塞，关系可能不全"),
+            "clear": ("clear", "未参与阻塞"),
+            "partial": ("unknown", "无法确认是否阻塞"),
         }
         rendered_rows = []
         for row_index, row in enumerate(table.rows):
@@ -359,7 +359,7 @@ class HtmlReportRenderer:
 
         collection_status = value("Collection Status")
         completeness = value("Completeness", "Data Completeness")
-        summary_items = (
+        summary_items: tuple[tuple[str, str], ...] = (
             ("数据库类型", value("Database Engine", "Database Type")),
             ("数据库版本", value("Database Version", "Version")),
             ("采集状态", collection_status),
@@ -373,6 +373,8 @@ class HtmlReportRenderer:
             ("数据来源", value("Evidence Source")),
             ("采集时间", value("Collection Timestamp")),
         )
+        if "账号预检" in metadata:
+            summary_items = (*summary_items, ("账号预检", metadata["账号预检"]))
         status_class = ("collected" if collection_status == "COLLECTED" else
                         "failed" if collection_status in {"FAILED", "PERMISSION_DENIED"} else
                         "limited" if collection_status not in {"UNKNOWN", ""} else "unknown")
@@ -389,19 +391,25 @@ class HtmlReportRenderer:
             else:
                 display_value = (display_report_value("Metric Semantics", item)
                                  if label == "指标语义" else
+                                 display_report_value("Metric Unit", item)
+                                 if label == "指标单位" else
+                                 display_report_value("Metric Scope", item)
+                                 if label == "统计范围" else
+                                 display_report_value("Collection Scope", item)
+                                 if label == "采集范围" else
                                  display_database_type(item)
                                  if label == "数据库类型" else _label(item))
                 rendered = _escape(display_value)
             cards.append(f'<div class="summary-metric"><strong>{_escape(label)}</strong> '
                          f'<span>{rendered}</span></div>')
-        summary = ("Top SQL 展示数据库统计视图中的排序结果；累计统计不代表当前故障根因。"
+        summary = ("这里列出的是数据库统计视图里的资源消耗排名。累计值高，不一定是当前故障的原因。"
                    if collection_status == "COLLECTED" else
-                   "Top SQL 采集状态与证据完整性分别展示；失败或不可见不会伪装成完整结果。")
+                   "采集是否成功、数据是否完整分开展示；失败或无权限的数据不会算作完整结果。")
         summary_section = (
             '<section id="summary" class="top-sql-summary"><div class="section-heading">'
             f'<h2>Top SQL 统计摘要</h2><p>{_escape(summary)}</p></div>'
             f'<div class="summary-metrics">{"".join(cards)}</div></section>')
-        report_sections = [item for item in model.sections if item.section_id != "collection-quality"]
+        report_sections = model.sections
         rendered_sections = "".join(self._section(item) for item in report_sections)
         toc = ''.join(f'<a href="#{_escape(item.section_id)}">{_escape(_label(item.title))}</a>'
                       for item in (ReportSection("summary", "Top SQL Summary"), *report_sections))
@@ -506,7 +514,19 @@ class HtmlReportRenderer:
                     transaction_foot)
         if mysql_truncated:
             kpi_feet = ("InnoDB 事务证据", "已确认关系覆盖的会话", "阻塞采集达到行数上限", transaction_foot)
-        capacity = sections.get("wb-session-capacity")
+        native = sections.get("wb-session-capacity")
+        pdb = sections.get("wb-pdb-overview")
+        capacity = pdb or native
+        capacity_details = ""
+        if pdb and native:
+            notes = dict(native.detail_fields)
+            caption = "容量详情" + (f" · {pdb.summary}" if pdb.summary else "")
+            evidence = "".join(
+                f"<p>{_escape(label)}：{_escape(value)}（{_escape(notes[label])}）</p>"
+                for label, value in native.fields if label != "已观测用户会话数")
+            capacity_details = (
+                '<details class="card card-pad report-disclosure" data-expandable id="pdb-capacity-details">'
+                f"<summary>{_escape(caption)}</summary>{evidence}</details>")
         capacity_scope = dict(capacity.detail_fields) if capacity else {}
         capacity_metrics = capacity.fields if capacity else ()
         kpi_items = [*((label, value, foot) for (label, value), foot in zip(metrics[:4], kpi_feet, strict=True)),
@@ -537,6 +557,10 @@ class HtmlReportRenderer:
               if not (str(label).startswith("最长") and value in (None, ""))],
             *[f"{label}：{value} {capacity_scope.get(label, '')}".rstrip() for label, value in capacity_metrics],
         ]
+        if pdb and pdb.summary:
+            summary_lines.append(pdb.summary)
+        if "Toolkit" in metadata:
+            summary_lines.append(f"Toolkit {metadata['Toolkit']}")
         if innodb_waits:
             summary_lines.append(f"InnoDB LOCK WAIT 会话：{innodb_waits}；阻塞关系另计。")
         if pg_lock_waits:
@@ -561,8 +585,8 @@ class HtmlReportRenderer:
         # Overview: primary conclusion, evidence and impact ranking.
         problems = [section for section in model.sections
                     if section.section_id.startswith("diagnosis-") and section.section_id != "diagnosis-sql-concurrency"]
-        primary = problems[0] if problems else ReportSection("diagnosis-result", "本次诊断结论",
-                                                             summary="现有证据不足，无法确认当前性能问题。")
+        primary = problems[0] if problems else ReportSection("diagnosis-result", "诊断结论",
+                                                             summary="当前信息不足，暂时判断不了问题原因。")
         primary_fields = dict(primary.fields)
         cause = next((value for label, value in primary.fields if label in {"根阻塞关联证据", "发生原因"}), "")
         conclusion = primary_fields.get("诊断结论") or primary.summary
@@ -604,6 +628,8 @@ class HtmlReportRenderer:
         top_html = "".join(priority_item(row) for row in (top_table.rows if top_table else ()))
         top_html = top_html or '<p class="empty">暂无可排序的会话。</p>'
 
+        if sync := sections.get("wb-sync-overview"):
+            top_html += f'<p class="note"><a href="#evidence">{_escape(sync.summary)}</a></p>'
         resources = sections.get("wb-resources")
         resource_notes = dict(resources.detail_fields) if resources else {}
         resource_judgement = (f'<p class="note">{_escape(resources.summary)}</p>'
@@ -618,6 +644,10 @@ class HtmlReportRenderer:
             if _evidence_value(value) and key not in {"实例", "数据库 ID", "连接地址", "数据库类型", "版本",
                                                      "Instance", "Database ID", "Endpoint", "Database Type", "Version",
                                                      "快照一致性", "Snapshot Consistency"})
+
+        if ssl := sections.get("wb-ssl"):
+            report_info += "".join(f'<div class="detail-cell"><span class="detail-label">{_escape(key)}</span>'
+                                   f'<strong>{_escape(value)}</strong></div>' for key, value in ssl.fields)
 
         # Current SQL: actual runtime order and one detail panel per current request.
         sql_table = table_of("wb-sql-list")
@@ -667,7 +697,7 @@ class HtmlReportRenderer:
                 f'{self._section(replace(resource, collapsed=False), slow=True) if resource else ""}</div></div>')
         current_requests = "".join(detail_panels) if detail_panels else render_section("request-runtime")
         if shared_integrity_count:
-            sql_summary += f" {shared_integrity_count} 条请求的 SQL 口径：{_COMMON_SQL_INTEGRITY}。"
+            sql_summary += f" {shared_integrity_count} 条请求的 SQL 完整性说明：{_COMMON_SQL_INTEGRITY}。"
 
         # Blocking: banner, chain visualization, manual reference, root details and victims.
         roots = [section for section in model.sections if section.section_id.startswith("wb-root-blocker-")]
@@ -931,6 +961,8 @@ class HtmlReportRenderer:
         chips = [("engine", f"{engine_name} {display_slow_label(version_text)}" if version_known
                   else engine_name),
                  ("", f"{meta_value('Instance', '实例')} / {meta_value('Database ID', '数据库 ID')}")]
+        if "Toolkit" in metadata:
+            chips.append(("", f"Toolkit {metadata['Toolkit']}"))
         if endpoint:
             chips.append(("endpoint", endpoint))
         instance_chips = "".join(f'<span class="instance-chip {kind}"'
@@ -965,7 +997,8 @@ class HtmlReportRenderer:
             "STATUS_NOTE": '<p class="note">判断范围：当前采样。</p>' if clear_snapshot else "",
             "COMPLETENESS": _escape(display_slow_value("采集完整性", incident.data_completeness)),
             "CAPTURE_TIME": _escape(display_slow_label(meta_value("Capture Finished", "采集结束", default="未知"))),
-            "KPIS": kpi_html, "DIAGNOSIS_CLASS": diagnosis_class, "DIAGNOSIS": diagnosis_html,
+            "KPIS": kpi_html, "CAPACITY_DETAILS": capacity_details,
+            "DIAGNOSIS_CLASS": diagnosis_class, "DIAGNOSIS": diagnosis_html,
             "TOP_IMPACT": top_html, "OVERVIEW_RESOURCES": overview_resources, "REPORT_INFO": report_info,
             "SQL_CONCURRENCY": render_section("diagnosis-sql-concurrency"),
             "SQL_SUMMARY": limited_summary(sql_summary), "SQL_LIST": sql_list, "CURRENT_REQUESTS": current_requests,
@@ -978,7 +1011,7 @@ class HtmlReportRenderer:
             "BLOCKING_LOCKS": render_section("wb-lock-board"),
             "ROOT_DETAILS": root_details,
             "TRANSACTIONS": render_section("transaction-analysis"),
-            "PLANS": plan_html, "RESOURCE_JUDGEMENT": resource_judgement,
+            "PLANS": plan_html, "RESOURCE_JUDGEMENT": resource_judgement + render_section("wb-sync-rep"),
             "RESOURCE_CARDS": resource_cards,
             "ENGINE_SIGNALS": (f'<section class="card card-pad"><h2 class="section-title">引擎信号</h2>'
                                f'<div class="signal-grid">{signal_html}</div></section>' if signals and signals.fields else ""),
@@ -994,7 +1027,7 @@ class HtmlReportRenderer:
                 "阻塞关系（阻塞者 → 等待者）：" + ("；".join(copied_edges) if copied_edges else "未取得"),
                 f"诊断结论：{conclusion}",
                 "限制：" + " ".join(dict.fromkeys(filter(None, (
-                    cause, primary_fields.get("不确定因素"), chain_limits)))),
+                    cause, primary_fields.get("待确认项") or primary_fields.get("不确定因素"), chain_limits)))),
             ])),
             "INSTANCE_CHIPS": instance_chips, "TOC": toc,
             "COPY_FUNCTIONS": self._template("copy_functions.html"),

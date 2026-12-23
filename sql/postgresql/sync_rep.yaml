@@ -1,0 +1,16 @@
+name: sync_rep
+database_type: postgresql
+risk: READ_ONLY
+timeout_seconds: 10
+max_rows: 100
+reviewed: true
+description: Reviewed PostgreSQL synchronous replication monitoring snapshot.
+feature: slow
+version_families:
+- '14'
+- '15'
+- '16'
+- '17'
+- '18'
+runtime_variants:
+- default

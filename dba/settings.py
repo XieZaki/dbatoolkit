@@ -179,9 +179,14 @@ class PostgreSQLSettings:
 
     @classmethod
     def load(cls, path: Path) -> "PostgreSQLSettings":
-        return cls(**_engine_values(load_yaml(path), "postgresql", cls,
-                                    "Settings must contain postgresql and optional sqlserver",
-                                    "Unknown or forbidden PostgreSQL setting"))
+        return cls.load_with_ssl_source(path)[0]
+
+    @classmethod
+    def load_with_ssl_source(cls, path: Path) -> tuple["PostgreSQLSettings", str]:
+        values = _engine_values(load_yaml(path), "postgresql", cls,
+                                "Settings must contain postgresql and optional sqlserver",
+                                "Unknown or forbidden PostgreSQL setting")
+        return cls(**values), "settings" if "sslmode" in values else "default"
 
 
 @dataclass(frozen=True)

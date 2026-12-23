@@ -6,6 +6,52 @@ import re
 from ipaddress import ip_interface
 from typing import Any
 
+from dba.reporters import _safe
+
+
+def execution_status(sample: dict[str, Any]) -> str:
+    """Deadline metadata alone does not make an ordinary SQL error a timeout."""
+    error = sample.get("database_error") or sample.get("vendor_error") or sample.get("error") or {}
+    if (sample.get("collection_status") == "TIMEOUT" or error.get("error_category") == "TIMEOUT"
+            or (sample.get("error_type") or "").endswith("Timeout")):
+        return "采集超时"
+    cancellation = (error.get("timeout") or {}).get("cancellation_status")
+    if cancellation in (None, "NOT_APPLICABLE") and "cursor_cleanup_status" in error:
+        return "采集失败（清理异常）"
+    return {"CANCELLED_CONFIRMED": "查询已取消", "CANCEL_STATUS_UNKNOWN": "取消状态未知",
+            "DRIVER_REPORTED": "驱动报告"}.get(str(cancellation), "")
+
+
+def execution_summary(sample: dict[str, Any], engine: str, details: dict[str, Any]) -> str:
+    """Project the native evidence without inferring a server stop from a client timeout."""
+    error = sample.get("database_error") or sample.get("vendor_error") or {}
+    timeout = error.get("timeout") or {}
+    cancellation = timeout.get("cancellation_status")
+    if cancellation in {"DRIVER_REPORTED", "CANCEL_STATUS_UNKNOWN", "CANCEL_FAILED"}:
+        cancellation = f"{cancellation}（数据库端停止未确认）"
+    profile = details.get("version_profile")
+    version = details.get("version") or (profile.get("detected_raw_version") if isinstance(profile, dict) else None)
+    module = sample.get("collector") or sample.get("source") or sample.get("collector_name")
+    configured = details.get("diagnostic_configuration", {}).get("diagnostic_sql_timeout_seconds", {})
+    unit = "（秒）" if "top_sql" in details else " s"
+    values = [
+        ("数据库", engine), ("版本", version or "未核验"), ("模块", module),
+        ("SQL", timeout.get("script_path")), ("阶段", timeout.get("execution_phase")),
+        ("耗时 ms", timeout.get("elapsed_ms")),
+        ("全局配置 s", configured.get("value") if timeout.get("execution_phase") != "Connection" else None),
+        (f"脚本上限{unit}", timeout.get("script_timeout_seconds")), (f"应用上限{unit}", timeout.get("timeout_seconds")),
+        ("生效超时（秒）" if "top_sql" in details else "有效超时 s", timeout.get("effective_timeout_seconds")),
+        ("错误分类", error.get("error_category")), ("错误类型", sample.get("error_type")), ("驱动", error.get("driver")),
+        ("数据库错误码", error.get("vendor_code")), ("SQLSTATE", error.get("sqlstate")),
+        ("错误信息", error.get("message") or sample.get("error_message")),
+        ("详情", error.get("detail")), ("提示", error.get("hint")), ("上下文", error.get("context")),
+        ("核查", error.get("guidance")), ("取消状态", cancellation or "未确认"),
+        ("取消机制", timeout.get("mechanism")), ("取消原因", timeout.get("cancellation_reason")),
+        ("连接状态", timeout.get("connection_status") or "未知"),
+        ("游标清理", error.get("cursor_cleanup_status")), ("连接清理", error.get("connection_cleanup_status")),
+    ]
+    return " · ".join(f"{label} {_safe(value)}" for label, value in values if value not in (None, ""))
+
 
 def oracle_session_label(key: str, row: dict[str, Any], *, side: str = "") -> str:
     """Read SERIAL# only from the observation that supplied the native session key."""
@@ -13,9 +59,39 @@ def oracle_session_label(key: str, row: dict[str, Any], *, side: str = "") -> st
     return f"{key}:{serial}" if type(serial) is int and serial > 0 and key.count(":") == 1 else key
 
 
+def oracle_pdb_fields(capacity: dict[str, Any]) -> tuple[tuple[str, str, str], ...]:
+    overview = capacity["pdb_overview"]
+
+    def count(key: str) -> str:
+        value = overview[key]
+        if value is None:
+            return "未知"
+        return f"至少 {value}（采样截断）" if overview["truncated"] else str(value)
+
+    users = "当前可见 USER 会话，含非活跃会话，排除本次采集连接"
+    if overview["other_sessions"]:
+        users += f" · 其他状态 {overview['other_sessions']} 个"
+    maximum = overview["maximum"]
+    limit = "未取得" if maximum is None else str(maximum).strip()
+    source = overview["maximum_source"] or "详见容量详情"
+    return (
+        ("已观测用户会话数", count("user_sessions"), users),
+        ("活跃会话数", count("active_sessions"), "用户会话 · ACTIVE"),
+        ("非活跃会话数", count("inactive_sessions"), "用户会话 · INACTIVE"),
+        ("PDB 配置上限", "不限" if limit.upper() == "UNLIMITED" else limit,
+         f"CON_ID={capacity['current_con_id']} · {source}"),
+    )
+
+
+def oracle_pdb_summary(capacity: dict[str, Any]) -> str:
+    reasons = capacity["pdb_overview"]["partial_reasons"]
+    return "会话容量证据不完整 · " + "。".join(reasons) if reasons else ""
+
+
 def oracle_capacity_fields(capacity: dict[str, Any]) -> tuple[tuple[str, str, str], ...]:
     """Return identical labels, values and native scope notes for console and HTML."""
     unavailable = {
+        "MONITORING_OBJECT_UNAVAILABLE": "监控视图不可见",
         "NOT_COLLECTED": "未采集", "EMPTY": "无可见记录", "TRUNCATED": "采样截断",
         "PERMISSION_DENIED": "功能受限", "TIMEOUT": "采集超时", "CANCELLED_CONFIRMED": "查询已取消",
         "INSTANCE_CONFLICT": "实例不一致", "CONTAINER_CONFLICT": "容器不一致",
@@ -27,10 +103,15 @@ def oracle_capacity_fields(capacity: dict[str, Any]) -> tuple[tuple[str, str, st
     limit = str(maximum).strip() if maximum is not None else unavailable
     if limit.upper() == "UNLIMITED":
         limit = "不限"
-    if total is None and capacity["sampled_user_sessions"] is not None:
-        scope += f" · 已观测用户会话 {capacity['sampled_user_sessions']}"
-        if capacity["sampled_user_sessions_partial"]:
-            scope += "（采样截断）"
+    users = capacity["sampled_user_sessions"]
+    user_label = "未知" if users is None else str(users)
+    if capacity["sampled_user_sessions_partial"] and users is not None:
+        user_label = f"至少 {users}（采样截断）"
+    if capacity.get("maximum_source"):
+        source = capacity["maximum_source"]
+        if "selected_row" not in capacity:
+            source += f" · {scope}"
+            count = "无可见记录"
     if "selected_row" in capacity:
         selected = capacity["rows"][capacity["selected_row"]]
         if total is None and "current_utilization" in selected and selected["current_utilization"] is None:
@@ -44,7 +125,23 @@ def oracle_capacity_fields(capacity: dict[str, Any]) -> tuple[tuple[str, str, st
                 ceiling = row.get("limit_value", "未知")
                 scope += (f" · CDB CON_ID=0 已用/上限 {used if used is not None else 'NULL'}"
                           f"/{ceiling if ceiling is not None else 'NULL'}")
-    return (("总会话数", count, scope), ("数据库最大会话数", limit, source))
+    guidance = capacity.get("guidance", "")
+    supplemental = capacity.get("pdb_limit_status")
+    if guidance and (not supplemental or supplemental == "AVAILABLE"):
+        scope += " · " + guidance
+    elif guidance and supplemental and capacity["con_id"] != 0:
+        source = "V$PARAMETER.sessions · " + guidance
+        if not capacity["rows"]:
+            limit = {"NOT_COLLECTED": "未补采", "FAILED": "补采失败", "UNVERIFIED": "无法核验"}[supplemental]
+    user_field = ("已观测用户会话数", user_label, "当前可见 USER 会话，含非活跃会话，排除本次采集连接")
+    fields = [("总会话数", count, scope), ("数据库最大会话数", limit, source)]
+    fields.insert(0 if total is None else 2, user_field)
+    if supplemental and capacity["con_id"] == 0 and not capacity.get("pdb_maximum"):
+        fields.append(("当前 PDB 配置上限", "未取得", guidance))
+    if capacity.get("pdb_maximum") and capacity.get("con_id") == 0:
+        fields.append(("当前 PDB 配置上限", capacity["pdb_maximum"],
+                       f"CON_ID={capacity['current_con_id']} · {capacity['pdb_limit_source']}"))
+    return tuple(fields)
 
 
 def postgresql_client_source(row: dict[str, Any]) -> tuple[str, str, str, str]:
@@ -176,7 +273,7 @@ DISPLAY_LABELS = {
     "Action": "建议动作",
     "Reference Command": "人工参考命令",
     "Capture Started": "采集开始",
-    "Triage Completed": "初报完成",
+    "Triage Completed": "初步汇总",
     "Capture Finished": "采集结束",
     "Snapshot Consistency": "快照一致性",
     "Indirectly Affected": "间接受影响会话",
@@ -212,6 +309,7 @@ DISPLAY_LABELS = {
     "SOURCE_COVERAGE_INCOMPLETE": "数据源覆盖不完整",
     "COLLECTION_FAILED": "采集失败",
     "LIMITATION_UNKNOWN": "限制原因未知",
+    "COUNTER_EPOCH_UNKNOWN": "统计重置时间未知",
     "NO_EXACT_NATIVE_IDENTITY_MATCH": "未找到完全一致的原生身份",
     "CUMULATIVE": "累计统计",
     "CURRENT": "当前快照",
@@ -248,6 +346,7 @@ DISPLAY_LABELS = {
     "DRIVER_REPORTED": "驱动报告",
     "CANCELLED_CONFIRMED": "已确认取消",
     "CANCEL_STATUS_UNKNOWN": "取消状态未知",
+    "CANCEL_FAILED": "取消失败",
     "DISCARDED": "已丢弃",
     "RETAINED": "保留",
     "PARTIAL": "部分可用",
@@ -382,7 +481,7 @@ DISPLAY_LABELS = {
     "Business reports slow:": "业务报告缓慢时：",
     "Disk/log growth:": "磁盘或日志增长时：",
     "No obvious active issue detected.": "当前采样未发现明显活动异常。",
-    "No core storage risk observed in available required evidence.": "现有必需证据未显示核心存储风险。",
+    "No core storage risk observed in available required evidence.": "当前未发现明显的存储空间风险。",
     "Connection failed; vendor error details are available below.": "数据库连接失败；详细错误信息见下方。",
     "Some snapshot data is incomplete; review warnings below.": "部分快照数据不完整，请查看下方提示。",
     "No active query in available sample.": "当前采样中没有活动查询。",
@@ -738,7 +837,7 @@ DISPLAY_LABELS = {
     "Plan source": "执行计划来源",
     "Current shared-pool identity only; load generation is not captured.": "仅能确认当前共享池中的游标身份；未采集载入代次。",
     "Current V$SQL_PLAN cache rows; no business SQL execution or EXPLAIN.": "证据来自当前 V$SQL_PLAN 缓存记录；未执行业务 SQL 或 EXPLAIN。",
-    "A review rank is not a confirmed root cause.": "核查排序不等于已确认根因。",
+    "A review rank is not a confirmed root cause.": "排在前面不一定就是根因。",
     "No complete section was omitted.": "未省略完整报告区块。",
     "See --json for structured diagnostic data.": "结构化诊断数据请使用 --json 查看。",
     "Use --json for structured diagnostic data.": "结构化诊断数据请使用 --json 查看。",
@@ -782,12 +881,12 @@ DISPLAY_LABELS = {
     "CONFIRMED": "已确认",
     "HIGHLY_SUSPECTED": "高度疑似",
     "NEEDS_INVESTIGATION": "待进一步排查",
-    "Server SQL execution duration is not separately measured.": "未单独测量服务器端 SQL 执行耗时。",
-    "The samples are not an atomic server snapshot.": "这些采样不是同一时刻的服务器快照。",
-    "Waiting and granted rows were sampled using separate sequential read-only queries.": "等待记录和已授予记录由两条顺序执行的只读查询分别采样。",
-    "A missing request join preserves the grant row while marking request context unavailable.": "请求关联缺失时仍保留内存授予记录，并标明请求上下文不可用。",
-    "Elapsed time is client end-to-end, including driver execution, network fetch, and row parsing;": "耗时为客户端端到端时间，包含驱动执行、网络读取和结果解析；",
-    "server-side SQL execution duration is not separately measured.": "不单独表示服务器端 SQL 执行耗时。",
+    "Server SQL execution duration is not separately measured.": "未单独测量数据库内部 SQL 执行耗时。",
+    "The samples are not an atomic server snapshot.": "这两次采样不是同一时刻的快照。",
+    "Waiting and granted rows were sampled using separate sequential read-only queries.": "等待列表和已授予列表分两次查询拿到。",
+    "A missing request join preserves the grant row while marking request context unavailable.": "关联不到请求时仍会保留授予记录。",
+    "Elapsed time is client end-to-end, including driver execution, network fetch, and row parsing;": "耗时包含客户端执行、传输和解析；",
+    "server-side SQL execution duration is not separately measured.": "不等同于数据库内部执行时间。",
 }
 
 DISPLAY_VALUES = {
@@ -857,6 +956,8 @@ _ERROR_TITLES = {
     "UnsafeMonitoringAccount": "监控账号安全检查未通过",
     "QueryDenied": "数据库拒绝只读查询",
     "QueryTimeout": "数据库查询超时",
+    "ExecuteTimeout": "SQL 执行超时",
+    "FetchTimeout": "SQL 取数超时",
     "QueryCancelled": "数据库已确认查询取消",
     "QueryConnectionLost": "查询期间连接丢失",
     "QueryCancelStatusUnknown": "查询取消状态未确认",
@@ -884,6 +985,8 @@ _ERROR_MESSAGES = {
     "PrivilegedAccount": "监控账号不符合只读安全要求，诊断已停止。请使用专用最小权限账号。",
     "UnsafeMonitoringAccount": "监控账号安全检查未通过，诊断已停止。请核查账号属性和授权配置。",
     "QueryDenied": "数据库拒绝了受审核的只读查询。请保留数据库错误证据并查看数据库部署授权说明。",
+    "ExecuteTimeout": "诊断 SQL 在执行阶段超时。数据库端是否停止以取消证据为准。",
+    "FetchTimeout": "诊断 SQL 在取数阶段超时。数据库端是否停止以取消证据为准。",
     "QueryTimeout": "诊断查询达到超时限制。本次连接会被丢弃；请依据数据库返回错误判断服务端是否已停止查询。",
     "QueryCancelled": "数据库返回了查询取消错误。请结合 SQLSTATE、数据库错误码和消息确认取消原因。",
     "QueryConnectionLost": "查询期间数据库连接丢失，服务端是否停止执行未确认。本次连接会被丢弃。",
@@ -937,7 +1040,17 @@ DISPLAY_FINDINGS = {
 
 
 _SLOW_HTML_LABELS = {
-    "session": "会话 ID", "schema": "架构", "evidence limitation": "证据限制",
+    "session": "会话 ID", "schema": "架构", "evidence limitation": "限制说明",
+    "current-state diagnosis only; growth rate unavailable without historical snapshot.": "仅反映当前状态；没有历史快照，无法计算增长速率。",
+    "data_free is engine-reported free/unused space evidence; it does not prove that bytes can be reclaimed by the operating system.": "DATA_FREE 是引擎报告的空闲空间，不代表可以直接归还给操作系统。",
+    "pg_wal filesystem size unavailable from database protocol": "无法通过数据库连接获取 pg_wal 目录实际大小",
+    "unavailable from configured read-only sql": "当前只读查询无法获取",
+    "not configured": "未配置",
+    "transaction evidence is missing or ambiguous for this pid": "未找到该 PID 对应的唯一事务记录",
+    "session xact_start is unavailable or pid is invalid": "缺少事务开始时间或 PID 无效",
+    "session and transaction backend_start or database identity do not match or is missing": "会话与事务的启动时间或数据库不一致，或字段缺失",
+    "transaction xact_start is unavailable": "事务开始时间缺失",
+    "session and transaction xact_start do not match": "会话与事务的开始时间不一致",
     "session / request": "会话 ID / 请求 ID",
     "top sql delta": "Top SQL 增量分析",
     "incident workbench": "数据库故障诊断工作台",
@@ -968,7 +1081,7 @@ _SLOW_HTML_LABELS = {
     "root attribution is incomplete, anomalous, or not backed by a complete blocking sample.": "阻塞样本不足，无法核验根阻塞归属。",
     "blocking evidence is incomplete; root attribution and independence are withheld.": "阻塞证据不完整，根阻塞归属和请求独立性尚未核验。",
     "blocking evidence does not prove this slow request is independent.": "阻塞证据不足，无法确认慢请求是否独立。",
-    "no triage candidate was observed in this snapshot; this is not a health assertion.": "本次未观测到分诊候选，整体健康状态仍未评估。",
+    "no triage candidate was observed in this snapshot; this is not a health assertion.": "本次没有分诊候选项，整体健康状态未评估。",
     "optional diagnostic evidence is unavailable or partial.": "可选诊断证据不可用或仅部分可用。",
     "collector row limit reached": "已达到采集行数上限",
     "required evidence was not collected.": "未取得必需证据。",
@@ -976,7 +1089,7 @@ _SLOW_HTML_LABELS = {
     "current/last batch is contextual evidence, not proof of the statement that acquired a lock.":
         "当前或上一批语句仅用于现场参考，无法据此确认取得锁的语句。",
     "sequential dmv samples are not an atomic snapshot; counts are observed values.":
-        "DMV 顺序采样，非原子快照。计数仅反映各自采样时点的观测值。",
+        "各项 DMV 指标依次采集，非同一时刻快照；计数以各自采样时刻为准。",
 }
 
 _SLOW_COLLECTOR_LABELS = {
@@ -1222,10 +1335,10 @@ def display_report_summary(value: str) -> str:
             start = 0
             while (index := value.find(prefix, start)) >= 0:
                 value_start = index + len(prefix)
-                end = next((position for position in (
+                end = min((position for position in (
                     value.find("；", value_start), value.find("。", value_start),
                     value.find("，", value_start), value.find(" ", value_start),
-                ) if position >= 0), len(value))
+                ) if position >= 0), default=len(value))
                 raw_status = value[value_start:end]
                 localized = _STATUS_DISPLAY_VALUES.get(raw_status)
                 if localized is not None:

@@ -117,7 +117,7 @@ def test_slow_workbench_states_plan_port_and_resource_scope_without_fabricating(
     assert scope["并发"] == ("1 个活动请求" if engine is DatabaseType.SQLSERVER
                             else "已观察 1 个活动请求（部分证据）")
     assert all(not key.startswith("主机") and value != "待开发" for key, value in scope.items() if key != "区间增量")
-    assert resources.summary == "活动请求采样不完整，不给出数据库侧资源判断。"
+    assert resources.summary == "活动请求采样不完整，暂不判断数据库资源压力。"
     page = HtmlReportRenderer().render(model)
     assert all(f'data-tab="{tab}"' in page for tab in (
         "page-overview", "page-sessions", "page-blocking", "page-sql", "page-plans", "page-resources"))
@@ -273,7 +273,7 @@ def test_sqlserver_incident_open_transaction_requires_identity_evidence(
     if not transaction_evidence:
         assert candidate["transaction_identity_verified"] == "UNKNOWN"
         page = HtmlReportRenderer().render(build_report_model(report, summary))
-        assert "当前证据尚不能核验根会话与未结束事务的关联" in page
+        assert "还不能确认这个会话和未结束事务是不是同一个" in page
 
 
 def _top_sql_payload(database_type: DatabaseType = DatabaseType.MYSQL, *,
@@ -363,7 +363,7 @@ def test_html_slow_report_formats_incident_evidence_and_escapes_database_text() 
     assert [row[3] for row in blocking.tables[0].rows] == ["0", "1", "2"]
     assert "共" in page and "省略0条" not in page
     command_index = page.index("KILL 57;")
-    assert "<details" in page[:command_index] and "执行前必须重新核对会话身份" in page
+    assert "<details" in page[:command_index] and "动手前请先重新核对会话身份" in page
     assert "00:01:17" in page
     assert "<img src=x" not in page
     assert "<script>alert(1)</script>" not in page

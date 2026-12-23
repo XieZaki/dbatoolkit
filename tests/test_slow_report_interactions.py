@@ -350,7 +350,7 @@ fire(overlay, 'click');
 assert.equal(document.activeElement, priorityItem);
 fire(graphOnlyOpener, 'click');
 assert.equal(drawerTitle.textContent, '会话详情：9:152');
-assert.match(drawerBody.textContent, /未保留该会话的详情/);
+assert.match(drawerBody.textContent, /没有保留该会话的详情/);
 fire(body, 'keydown', {key: 'Escape'});
 assert.equal(document.activeElement, graphOnlyOpener);
 fire(rows[0], 'keydown', {key: ' '});
@@ -368,7 +368,7 @@ assert.equal(cloned.querySelectorAll('details').every((item) => item.open), true
 assert.equal(document.getElementById('immediate-recovery'), recovery);
 fire(cloned.querySelector('[data-copy]'), 'click');
 assert.equal(document.selectedText, 'manual reference text');
-assert.equal(toast.textContent, '文本已复制，未执行。');
+assert.equal(toast.textContent, '已复制，未执行。');
 assert.equal(toast.classList.contains('success'), true);
 fire(overlay, 'click');
 assert.equal(modal.hidden, true);

@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib
 import importlib.metadata
 import importlib.util
+import json
 import os
 import platform
 import re
@@ -22,6 +23,29 @@ from dba.inventory import ValidationError, load_yaml
 DEFAULT_MANIFEST = Path(__file__).resolve().parents[1] / "deployment" / "runtime-manifest.yaml"
 ODBC_18 = "ODBC Driver 18 for SQL Server"
 ODBC_17 = "ODBC Driver 17 for SQL Server"
+
+
+def report_build() -> dict[str, str | None]:
+    """Identify the loaded application without consulting cwd or an unrelated installation."""
+    app = Path(__file__).resolve().parents[1]
+    info: dict[str, str | None] = {"toolkit_version": __version__, "build_id": None, "source": "source"}
+    if app.name.casefold() != "app":
+        return info
+    info["source"] = "unverified"
+    try:
+        with (app.parent / "portable-manifest.json").open("rb") as stream:
+            raw = stream.read(65537)
+        if len(raw) > 65536:
+            return info
+        manifest = json.loads(raw)
+    except (OSError, UnicodeError, ValueError, RecursionError):
+        return info
+    if not isinstance(manifest, dict) or manifest.get("application_version") != __version__:
+        return info
+    build = manifest.get("build_id")
+    if isinstance(build, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}", build):
+        info.update(build_id=build, source="portable")
+    return info
 
 
 class RuntimeStatus(StrEnum):

@@ -24,6 +24,7 @@ from dba.oracle_collectors import (
     ActiveSessionsCollector,
     BlockingCollector,
     BlockingLocksCollector,
+    PdbSessionLimitCollector,
     PreviousSQLCollector,
     SessionCapacityCollector,
     SessionMetricsCollector,
@@ -31,12 +32,13 @@ from dba.oracle_collectors import (
 )
 from dba.settings import OracleSettings
 from dba.slow_profiles import (
+    collect_slow_slots,
     collection_completeness,
     emergency_collectors_for_adapter,
     optional_collectors_for_adapter,
     profile_for_adapter,
+    record_slow_gaps,
     required_collectors_for_adapter,
-    slow_reconnect_failure,
 )
 from dba.versioning import normalize_version
 
@@ -182,6 +184,11 @@ _ENQUEUE_CONFLICTS = {
 def _lock_resources(edges: list[dict[str, Any]], native: list[dict[str, Any]]) -> list[dict[str, Any]]:
     observed = {_edge_identity(edge) for edge in edges if edge.get("state") == "WAITING"
                 and edge.get("inst_id") == edge.get("blocker_inst_id")}
+    durations: dict[tuple[Any, ...], int | None] = {}
+    for edge in edges:
+        key = _edge_identity(edge)
+        if key in observed:
+            durations[key] = None if key in durations else _current_wait_us(edge)
     resources: list[dict[str, Any]] = []
     seen: set[tuple[Any, ...]] = set()
     for row in native:
@@ -194,10 +201,49 @@ def _lock_resources(edges: list[dict[str, Any]], native: list[dict[str, Any]]) -
                 or row.get("held_mode") not in _ENQUEUE_CONFLICTS.get(requested, set())):
             continue
         seen.add(resource)
-        resources.append({**row, "object_resolution": "RESOLVED" if row.get("object_name")
+        resources.append({**row, "current_wait_us": durations[identity],
+                          "object_resolution": "RESOLVED" if row.get("object_name")
                           else "NOT_VISIBLE_OR_UNRESOLVED" if row.get("object_id") is not None
                           else "NO_RELIABLE_TABLE_ID"})
     return resources
+
+
+_IDENTIFIER = r"[A-Za-z][A-Za-z0-9_$#]{0,127}"
+_TARGET = rf"(?P<owner>{_IDENTIFIER})\s*\.\s*(?P<table>{_IDENTIFIER})"
+# Only a single, schema-qualified target. Never infer an owner from the login.
+_WAIT_TARGET = re.compile(
+    rf"(?:select\s+(?:\*|{_IDENTIFIER}(?:\s*,\s*{_IDENTIFIER})*)\s+from|update|delete\s+from)"
+    rf"\s+{_TARGET}(?P<tail>\s+.*)?", re.ASCII | re.IGNORECASE | re.DOTALL,
+)
+
+
+def _waiting_target(lock: dict[str, Any], request: dict[str, Any]) -> None:
+    if (lock.get("object_name") or lock.get("object_schema") or lock.get("lock_type") != "TX"
+            or lock.get("object_id_source") != "V$SESSION.ROW_WAIT_OBJ#"
+            or not _positive(lock.get("object_id")) or lock["object_id"] != lock.get("row_wait_obj")
+            or request.get("sql_text_truncated") != 0 or request.get("state") != "WAITING"
+            or request.get("event") != "enq: TX - row lock contention"
+            or request.get("blocking_session_status") != "VALID"
+            or request.get("blocking_session") != lock["blocker_sid"]
+            or request.get("blocking_instance") != lock["inst_id"]):
+        return
+    sql = (request.get("sql_text") or "").strip()
+    if sql.startswith("/*"):
+        sql = sql.partition("*/")[2].strip()
+    match = _WAIT_TARGET.fullmatch(sql)
+    if not match:
+        return
+    tail = (match["tail"] or "").strip().upper()
+    if (re.search(r"""['";@/]|--|\b(?:SELECT|JOIN|UNION|MERGE|RETURNING)\b""", tail)
+            or not re.fullmatch(r"[A-Z0-9_.$#:=<>!(),*+ \t\r\n-]*", tail)):
+        return
+    if sql[:6].upper() == "SELECT":
+        if not re.fullmatch(r"(?:WHERE\s+.+\s+)?FOR\s+UPDATE(?:\s+(?:NOWAIT|WAIT\s+\d+))?", tail, re.S):
+            return
+    elif not re.match(r"SET\s+" if sql[:6].upper() == "UPDATE" else r"WHERE\s+", tail):
+        return
+    lock.update(candidate_schema=match["owner"].upper(), candidate_table=match["table"].upper(),
+                candidate_source="WAITING_SQL", object_resolution="SQL_CANDIDATE_UNVERIFIED")
 
 
 def _exact_oracle_sleep(sql: Any, event: Any, truncated: Any) -> bool:
@@ -239,6 +285,53 @@ def _descendants(root: str, children: dict[str, list[str]]) -> list[str]:
     return sorted(reachable(root, children))
 
 
+def _needs_pdb_limit(capacity: dict[str, Any]) -> bool:
+    current = _positive(capacity.get("current_con_id"))
+    return (current is not None and current > 1
+            and all(row.get("resource_name") == "sessions" for row in capacity["rows"])
+            and (capacity["status"] == "EMPTY" or capacity["con_id"] == 0 or capacity["maximum"] is None))
+
+
+def _pdb_limit(capacity: dict[str, Any], parameter: CollectorResult | None, direct: bool | None) -> None:
+    if not _needs_pdb_limit(capacity):
+        return
+    con = capacity["current_con_id"]
+    capacity["pdb_parameter_direct"] = direct
+    if parameter is None:
+        if direct is False:
+            capacity.update(pdb_limit_status="NOT_COLLECTED", pdb_limit_reason="DIRECT_GRANT_NOT_OBSERVED",
+                            guidance="未取得 PDB 上限。预检未见 SYS.V_$PARAMETER 的 READ 或 SELECT 直授，已跳过补采。"
+                                     "请 DBA 在同一 PDB 核对授权，确认后重新连接并运行 Slow。")
+        else:
+            capacity.update(pdb_limit_status="NOT_COLLECTED", pdb_limit_reason="NO_SAMPLE",
+                            guidance="未取得 PDB 上限。未执行参数补采，请核对连接状态和预检结果。")
+        return
+    if not parameter.success:
+        category = (parameter.database_error or {}).get("error_category")
+        advice = {
+            "PERMISSION_DENIED": "请在同一 PDB 核对 SYS.V_$PARAMETER 的实际读取权限。",
+            "TIMEOUT": "查询超时，请核对采集明细中的耗时与取消状态。",
+        }.get(str(category), "请核对采集明细中的数据库错误。")
+        capacity.update(pdb_limit_status="FAILED", pdb_limit_reason=category or "QUERY_FAILED",
+                        guidance="PDB 参数查询失败。" + advice)
+        return
+    if parameter.truncated or len(parameter.rows) != 1:
+        capacity.update(pdb_limit_status="UNVERIFIED", guidance="PDB 参数记录缺失、重复或截断，无法确认上限。")
+        return
+    row = parameter.rows[0]
+    value = str(row.get("session_limit")).strip()
+    if (_positive(row.get("inst_id")) != capacity["inst_id"] or _positive(row.get("current_con_id")) != con
+            or type(row.get("con_id")) is not int
+            or row.get("con_id") not in (0, con) or not re.fullmatch("[0-9]{1,10}", value) or int(value) <= 0):
+        capacity.update(pdb_limit_status="UNVERIFIED", guidance="PDB 参数值或实例、容器身份未通过核验。")
+        return
+    capacity.update(pdb_limit_status="AVAILABLE", pdb_maximum=value, pdb_limit_source="V$PARAMETER.sessions",
+                    parameter_con_id=row["con_id"])
+    if capacity["con_id"] != 0:
+        capacity.update(maximum=value, maximum_source="V$PARAMETER.sessions",
+                        status="PARTIAL" if capacity["total"] is None else "AVAILABLE")
+
+
 def _session_capacity(sample: CollectorResult | None, sessions: list[dict[str, Any]],
                       *, legacy: bool) -> dict[str, Any]:
     """Select one native SESSIONS scope without combining instance or container limits."""
@@ -251,10 +344,30 @@ def _session_capacity(sample: CollectorResult | None, sessions: list[dict[str, A
     if not sample:
         return {**result, "status": "NOT_COLLECTED"}
     if not sample.success:
-        category = (sample.database_error or {}).get("error_category")
+        error = sample.database_error or {}
+        if error.get("classification") == "MONITORING_OBJECT_UNAVAILABLE":
+            return {**result, "status": "MONITORING_OBJECT_UNAVAILABLE"}
+        category = error.get("error_category")
         return {**result, "status": category or "FAILED"}
+    if not legacy and len(rows) == 1 and rows[0].get("resource_visible") == 0:
+        context = rows[0]
+        result["rows"] = []
+        inst = _positive(context.get("inst_id"))
+        current = context.get("current_con_id")
+        if sample.truncated:
+            return {**result, "status": "TRUNCATED"}
+        if (not inst or type(current) is not int or current < 0
+                or context.get("resource_name") is not None or context.get("con_id") is not None):
+            return {**result, "status": "UNVERIFIED"}
+        if any(row.get("inst_id") != inst for row in sessions):
+            return {**result, "status": "INSTANCE_CONFLICT"}
+        scope = "PDB" if current > 1 else "CDB 根" if current == 1 else "非 CDB"
+        result.update(inst_id=inst, current_con_id=current,
+                      scope=f"INST_ID={inst} · {scope} CON_ID={current} · {context.get('current_con_name') or ''}")
+        rows = []
     if not rows:
-        return {**result, "status": "TRUNCATED" if sample.truncated else "EMPTY"}
+        return {**result, "status": "TRUNCATED" if sample.truncated else "EMPTY",
+                "guidance": "V$RESOURCE_LIMIT 未返回匹配的 sessions 记录，请核对连接容器和资源可见范围。"}
 
     def identity(row: dict[str, Any]) -> str:
         inst = f"INST_ID={_positive(row.get('inst_id')) or '未知'}"
@@ -309,11 +422,47 @@ def _session_capacity(sample: CollectorResult | None, sessions: list[dict[str, A
     return {**result, "status": "AVAILABLE" if total is not None and maximum is not None else "PARTIAL"}
 
 
+def _pdb_overview(capacity: dict[str, Any], sessions: list[dict[str, Any]]) -> None:
+    """Keep instance-wide resources separate from the observed PDB user sample."""
+    current = capacity.get("current_con_id")
+    if current is None or current <= 1:
+        return
+    local = capacity["con_id"] == current
+    maximum = capacity["maximum"] if local else capacity.get("pdb_maximum")
+    source = capacity.get("maximum_source", capacity["source"]) if local else capacity.get("pdb_limit_source")
+    users = capacity["sampled_user_sessions"]
+    active = inactive = other = None
+    reasons = []
+    if users is None:
+        reasons.append("用户会话样本不可用")
+    else:
+        active = sum(row.get("status") == "ACTIVE" for row in sessions)
+        inactive = sum(row.get("status") == "INACTIVE" for row in sessions)
+        other = users - active - inactive
+        if capacity["sampled_user_sessions_partial"]:
+            reasons.append("用户会话采样截断，数量为下界")
+    if capacity["con_id"] == 0:
+        reasons.append("V$RESOURCE_LIMIT 仅返回 CDB 全库记录，当前 PDB 用量不可见")
+    elif not capacity["rows"]:
+        reasons.append("V$RESOURCE_LIMIT 查询成功，未返回当前 PDB 的 sessions 记录，用量不可见")
+    elif capacity["total"] is None:
+        reasons.append("当前 PDB 的 CURRENT_UTILIZATION 为空或无效")
+    if maximum is None:
+        reasons.append(capacity.get("guidance", "当前 PDB 配置上限无法确认"))
+    capacity["pdb_overview"] = {
+        "user_sessions": users, "active_sessions": active, "inactive_sessions": inactive,
+        "other_sessions": other, "truncated": capacity["sampled_user_sessions_partial"],
+        "maximum": maximum, "maximum_source": source if maximum is not None else None,
+        "partial_reasons": reasons,
+    }
+
+
 def build_slow_report(instance: DatabaseInstance, results: tuple[CollectorResult, ...],
                       settings: OracleSettings, version: str,
                       *, rac_global_snapshot: bool = False,
                       rac_enabled: bool = False,
                       lock_evidence: bool = True,
+                      pdb_parameter_direct: bool | None = None,
                       required_collectors: tuple[str, ...] =
                       ("active_sessions", "active_requests", "transactions", "blocking"),
                       optional_collectors: tuple[str, ...] = ()) -> OracleSlowReport:
@@ -327,11 +476,13 @@ def build_slow_report(instance: DatabaseInstance, results: tuple[CollectorResult
     sessions = rows("active_sessions")
     requests = rows("active_requests")
     metric_fields = ("session_cpu_ms", "session_pga_bytes", "session_physical_reads", "session_logical_reads")
-    metrics_by_identity = {
-        _session_identity(row): row
-        for row in rows("session_metrics") if row.get("logon_time") is not None
-        and _positive(row.get("serial_number")) is not None
-    }
+    metrics_by_identity: dict[tuple[Any, ...], dict[str, Any]] = {}
+    for metric in rows("session_metrics"):
+        identity = _session_identity(metric)
+        if not identity[3] or not all(_positive(value) for value in identity[:3]):
+            continue
+        # A repeated identity cannot be attributed to one observation.
+        metrics_by_identity[identity] = {} if identity in metrics_by_identity else metric
     requests = [
         {**row, **{key: metrics[key] for key in metric_fields}}
         if (metrics := metrics_by_identity.get(_session_identity(row))) else row
@@ -345,6 +496,9 @@ def build_slow_report(instance: DatabaseInstance, results: tuple[CollectorResult
     session_capacity["sampled_user_sessions"] = (len(sessions) if session_sample and session_sample.success
                                                   else None)
     session_capacity["sampled_user_sessions_partial"] = bool(session_sample and session_sample.truncated)
+    if "session_capacity" in by_name:
+        _pdb_limit(session_capacity, by_name.get("pdb_session_limit"), pdb_parameter_direct)
+        _pdb_overview(session_capacity, sessions)
     transactions = rows("transactions")
     transactions = [{**row, "transaction_id": _oracle_xid(row),
                      "transaction_start_time_source": "V$TRANSACTION.START_DATE"} for row in transactions]
@@ -415,6 +569,14 @@ def build_slow_report(instance: DatabaseInstance, results: tuple[CollectorResult
                      and _key(edge.get("inst_id"), edge.get("blocked_sid")) not in unbound_keys
                      and _key(edge.get("blocker_inst_id"), edge.get("blocker_sid")) not in unbound_keys]
     lock_resources = _lock_resources(trusted_edges, native_locks)
+    requests_by_session: dict[tuple[Any, ...], list[dict[str, Any]]] = {}
+    for request in requests:
+        requests_by_session.setdefault(_session_identity(request), []).append(request)
+    for lock in lock_resources:
+        waiter = session_map.get(_key(lock["inst_id"], lock["blocked_sid"]))
+        if waiter and _session_identity(waiter) == (
+                lock["inst_id"], lock["blocked_sid"], lock["blocked_serial_number"], lock["blocked_logon_time"]):
+            _waiting_target(lock, _matched_sql(waiter, requests_by_session.get(_session_identity(waiter), [])))
     wait_by_edge = {(_key(edge.get("inst_id"), edge.get("blocked_sid")),
                      _key(edge.get("blocker_inst_id"), edge.get("blocker_sid"))): _current_wait_us(edge)
                     for edge in trusted_edges if str(edge.get("event") or "").startswith("enq:")}
@@ -429,7 +591,8 @@ def build_slow_report(instance: DatabaseInstance, results: tuple[CollectorResult
                for r in results]
     expected_optional = tuple(name for name in optional_collectors if name != "blocking_locks" or edges)
     incomplete, visibility = collection_completeness(results, required_collectors, expected_optional)
-    if "session_capacity" in by_name and session_capacity["status"] != "AVAILABLE":
+    if ("session_capacity" in by_name and session_capacity["status"] != "AVAILABLE"
+            or session_capacity.get("pdb_overview", {}).get("partial_reasons")):
         visibility = "PARTIAL"
     graph_sample = by_name.get("blocking")
     graph["native_edges_complete"] = bool(graph_sample and graph_sample.success and not graph_sample.truncated
@@ -822,6 +985,7 @@ def diagnose_slow(adapter: OracleAdapter) -> OracleSlowReport:
                              rac_global_snapshot=context.rac_global_snapshot,
                              rac_enabled=context.rac_enabled,
                              lock_evidence=context.lock_evidence,
+                             pdb_parameter_direct=adapter.capabilities.get("pdb_parameter_direct"),
                              required_collectors=tuple(required),
                              optional_collectors=optional)
 
@@ -844,36 +1008,23 @@ def collect_slow_phase(adapter: OracleAdapter, names: tuple[str, ...],
     # if an earlier Collector closed the connection. A live reconnect refreshes
     # the context while preflight is available again.
     _slow_report_context(adapter, refresh=not existing or adapter._ready)
-    results = list(existing)
-    have = {item.collector_name for item in results}
-    supplemental = bool(existing)
-    reconnect_pending = supplemental and not adapter._ready
-    for name in names:
-        if name in have or name not in _STAGED_COLLECTORS:
-            continue
-        if name == "blocking_locks":
-            basic = next((result for result in results if result.collector_name == "blocking"), None)
-            if basic is None or not basic.success or not basic.rows:
-                continue
-            reconnect_pending = reconnect_pending or not adapter._ready
-        if reconnect_pending:
-            started_at = datetime.now(timezone.utc)
-            try:
-                adapter.connect()
-            except ToolkitError as exc:
-                results.append(slow_reconnect_failure(adapter.instance.id, started_at, exc))
-                break
-            _slow_report_context(adapter, refresh=True)
-            reconnect_pending = False
-        result = _STAGED_COLLECTORS[name](adapter).collect(adapter.instance)
-        results.append(result)
-        have.add(name)
-        if not result.success:
-            if supplemental and name != names[-1]:
-                reconnect_pending = True
-            else:
-                break
-    return tuple(results)
+
+    def refresh() -> None:
+        _slow_report_context(adapter, refresh=True)
+
+    results = collect_slow_slots(adapter, names, existing, _STAGED_COLLECTORS, refresh=refresh)
+    if "session_capacity" not in names:
+        return results
+    samples = {r.collector_name: r for r in results}
+    native = samples.get("session_capacity")
+    if not native or "pdb_session_limit" in samples or not adapter.capabilities.get("pdb_parameter_direct"):
+        return results
+    active = samples.get("active_sessions")
+    sessions = list(active.rows) if active and active.success else []
+    if not _needs_pdb_limit(_session_capacity(native, sessions, legacy=False)):
+        return results
+    return collect_slow_slots(adapter, ("pdb_session_limit",), results,
+                              {"pdb_session_limit": PdbSessionLimitCollector}, refresh=refresh)
 
 
 def build_slow_phase_report(adapter: OracleAdapter, results: tuple[CollectorResult, ...],
@@ -888,6 +1039,7 @@ def build_slow_phase_report(adapter: OracleAdapter, results: tuple[CollectorResu
         adapter.instance, results, adapter.settings, context.version,
         rac_global_snapshot=context.rac_global_snapshot,
         rac_enabled=context.rac_enabled, lock_evidence=context.lock_evidence,
+        pdb_parameter_direct=adapter.capabilities.get("pdb_parameter_direct"),
         required_collectors=required, optional_collectors=() if emergency else optional)
     core = emergency_collectors_for_adapter(adapter)
     by_name = {item.collector_name: item for item in results}
@@ -898,7 +1050,8 @@ def build_slow_phase_report(adapter: OracleAdapter, results: tuple[CollectorResu
     full_complete = all(name in by_name and by_name[name].success and not by_name[name].truncated
                         for name in required + optional) and context.lock_evidence \
         and not report.details["oracle_lock_evidence_reason"] \
-        and ("session_capacity" not in optional or report.details["session_capacity"]["status"] == "AVAILABLE")
+        and ("session_capacity" not in optional or report.details["session_capacity"]["status"] == "AVAILABLE") \
+        and not report.details["session_capacity"].get("pdb_overview", {}).get("partial_reasons")
     report.details.update({"diagnostic_phase": "EMERGENCY" if emergency else "FINAL",
                            "emergency_evidence_complete": complete,
                            "emergency_evidence_status": "COMPLETE" if complete else "INCOMPLETE",
@@ -908,4 +1061,5 @@ def build_slow_phase_report(adapter: OracleAdapter, results: tuple[CollectorResu
                            "supplemental_not_collected": tuple(
                                name for name in required + optional if name not in by_name)
                            if emergency and complete else ()})
+    record_slow_gaps(report.details, adapter, emergency)
     return report

@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from types import TracebackType
 
 from dba.inventory import ValidationError
 from dba.registry import MAX_SQL_TIMEOUT_SECONDS
@@ -77,3 +79,39 @@ class SqlDeadlineExpired(Exception):
     def __init__(self, phase: str) -> None:
         super().__init__(f"The client SQL deadline expired during {phase}.")
         self.phase = phase
+
+
+@dataclass(frozen=True)
+class InterruptOutcome:
+    reason: str
+    mechanism: str = "CLIENT_WAIT_TIMEOUT"
+    failed: bool = False
+
+
+class DeadlineInterrupt:
+    """Own one driver interrupt until the guarded call and interrupt have both returned."""
+
+    def __init__(self, deadline: SqlDeadline, action: Callable[[], InterruptOutcome]) -> None:
+        self.deadline = deadline
+        self.action = action
+        self.outcome: InterruptOutcome | None = None
+        self._done = threading.Event()
+        self._worker = threading.Thread(target=self._watch, name="dba-sql-deadline", daemon=True)
+
+    def _watch(self) -> None:
+        while not self._done.wait(self.deadline.remaining()):
+            if self.deadline.expired():
+                self.outcome = self.action()
+                return
+
+    def __enter__(self) -> DeadlineInterrupt:
+        self._worker.start()
+        return self
+
+    def __exit__(self, exc_type: type[BaseException] | None, exc: BaseException | None,
+                 tb: TracebackType | None) -> None:
+        self._done.set()
+        # Never close/reassign the cursor or transport underneath a late interrupt.
+        self._worker.join()
+        if self.outcome is None and isinstance(exc, SqlDeadlineExpired) and self.deadline.expired():
+            self.outcome = self.action()

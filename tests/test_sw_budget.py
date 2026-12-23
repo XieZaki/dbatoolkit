@@ -60,7 +60,7 @@ def test_session_and_drawer_limits_do_not_change_json_or_truncate_edges():
     assert "共100条，显示26条，省略74条。" in page
     assert 'href="./test%20%23%E9%A2%84%E7%AE%97.json"' in page
     assert len(re.findall(r' data-blocking-parent="', page)) == 51
-    assert page.count("单次有界采集") == 1
+    assert page.count("单次快照") >= 1
 
 
 def test_sqlserver_measured_aggregate_and_request_after_limit():

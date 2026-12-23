@@ -4,7 +4,13 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from typing import Any
 
-from dba.collectors import CollectorResult
+from dba.collectors import (
+    CollectorResult,
+    DerivedSample,
+    derive_sample,
+    reconnect_once,
+    record_collection_gaps,
+)
 from dba.core import DatabaseInstance, DatabaseType, DiagnosticReport, Finding
 from dba.diagnostic_config import (
     DISK_DEFAULT_USAGE_WARNING_PERCENT,
@@ -154,7 +160,9 @@ def build_disk_report(instance: DatabaseInstance, collected: tuple[CollectorResu
                 "row_count": result.row_count,
                 "success": result.success, "truncated": result.truncated,
                 "error_type": result.error_type, "error_message": result.error_message,
-                "database_error": result.database_error} for result in collected]
+                "database_error": result.database_error,
+                **({"derived_from": result.derived_from} if isinstance(result, DerivedSample) else {})}
+               for result in collected]
     other["dominant_space_scope"] = "NOT_COMPARABLE"
     reclaim = disk_reclaim_evidence(instance, results, space, other, profile_id)
     if instance.db_type == DatabaseType.ORACLE:
@@ -199,6 +207,13 @@ def build_disk_report(instance: DatabaseInstance, collected: tuple[CollectorResu
                "supplemental_pending": bool(emergency),
                "supplemental_not_collected": tuple(name for name in full_names if name not in by_name and name not in not_applicable)
                if emergency else ()}
+    dependencies = {
+        "disk_reclaim_tail_segments": "disk_reclaim_files",
+        "disk_reclaim_tail_segments_legacy": "disk_reclaim_files_legacy",
+        "active_requests": "disk_transactions", "connections": "disk_transactions",
+    }
+    planned = emergency_collectors if emergency else required_collectors + optional_collectors
+    record_collection_gaps(details, planned, dependencies)
     return DiskGrowthReport(instance, datetime.now(timezone.utc), "disk-growth",
                             tuple(findings), redact(details))
 
@@ -240,9 +255,10 @@ def _collect_disk_growth(adapter: DiskAdapter, *, emergency: bool = False,
         return (not result.success or bool(sqlserver and result.collector_name == "disk_files" and result.error_type)
                 or bool(mysql and result.truncated and result.collector_name in MySQLAdapter.STREAMING_SCRIPTS))
 
-    reconnect = bool(existing and (connection_discarded(existing[-1]) if mysql or oracle or sqlserver
-                                   else any(not result.success for result in existing)))
-    for index, name in enumerate(selected_names):
+    reconnect = bool(existing and connection_discarded(existing[-1]))
+    for name in selected_names:
+        if "reconnect" in collected_names:
+            break
         if name in collected_names or name == "disk_vlf" and not sqlserver_vlf_supported(version):
             continue
         if name.startswith("disk_reclaim_tail_segments"):
@@ -255,12 +271,6 @@ def _collect_disk_growth(adapter: DiskAdapter, *, emergency: bool = False,
                 and any(is_long_transaction(row, sqlserver_tx_threshold) for row in sample.rows)
                 for sample in results):
             continue
-        if reconnect:
-            try:
-                adapter.connect()
-            except ToolkitError:
-                break
-            reconnect = False
         if (name == "disk_binlogs" and results
                 and any(result.collector_name in {"disk_binlog_config", "disk_binlog_config_legacy"}
                         and mysql_flag(result.rows[0].get("binary_log_enabled")) is False
@@ -270,6 +280,13 @@ def _collect_disk_growth(adapter: DiskAdapter, *, emergency: bool = False,
                 sample.collector_name == "disk_redo" and sample.success and sample.rows
                 and sample.rows[0].get("database_role") == "PRIMARY" for sample in results):
             continue
+        if (not reconnect and (empty_source := _empty_reclaim_source(name, results))
+                and empty_source.database_id == adapter.instance.id):
+            results.append(derive_sample(empty_source, name, ()))
+            collected_names.add(name)
+            continue
+        if reconnect and not reconnect_once(adapter.connect, adapter.instance.id, results):
+            break
         result = adapter.execute_readonly(adapter.registry.get(name, adapter.instance.db_type))
         if name == "disk_log_legacy":
             target = adapter.instance.database or "master"
@@ -292,10 +309,7 @@ def _collect_disk_growth(adapter: DiskAdapter, *, emergency: bool = False,
         collected_names.add(result.collector_name)
         if not result.success and name in sql_profile.required and not (oracle or sqlserver):
             break
-        if connection_discarded(result) and index + 1 < len(selected_names):
-            # A failed query or a capped MySQL stream can close the monitor connection.
-            # Continue independent collectors only after a new connection and preflight.
-            reconnect = True
+        reconnect = connection_discarded(result)
     optional = (tuple(name for name in sql_profile.emergency
                       if name not in sql_profile.required and name in collected_names)
                 if emergency else sql_profile.optional + shared_optional)
@@ -325,6 +339,34 @@ def _collect_disk_growth(adapter: DiskAdapter, *, emergency: bool = False,
         report.details["supplemental_pending"] = True
     object.__setattr__(report, "_collector_results", tuple(results))
     return report
+
+
+def _empty_reclaim_source(name: str, results: list[CollectorResult]) -> CollectorResult | None:
+    if name.startswith("disk_reclaim_tail_segments"):
+        source_name = name.replace("tail_segments", "files")
+    elif name in {"disk_reclaim_tables", "disk_reclaim_tables_legacy"}:
+        source_name = "disk_schemas"
+    else:
+        return None
+    source = next((item for item in results if item.collector_name == source_name), None)
+    if (not source or any(not item.success for item in results) or source.truncated or not source.rows
+            or source.row_count != len(source.rows)):
+        return None
+    if source_name == "disk_schemas":
+        if all(type(row.get("innodb_base_tables")) is int and row["innodb_base_tables"] == 0
+               and type(row.get("table_count")) is int and row["table_count"] > 0
+               and row.get("schema_name") for row in source.rows):
+            return source
+    elif (len({row.get("file_id") for row in source.rows}) == source.row_count
+          and all(type(row.get("file_id")) is int and row["file_id"] > 0
+                  and type(row.get("visible_file_count")) is int and row["visible_file_count"] == source.row_count
+                  and row.get("file_name") and row.get("tablespace_name")
+                  and row.get("online_status") in {"ONLINE", "SYSTEM"}
+                  and row.get("tablespace_status") in {"ONLINE", "READ ONLY"}
+                  and "used_extent_count" in row and row["used_extent_count"] is None
+                  and "hwm_end_block" in row and row["hwm_end_block"] is None for row in source.rows)):
+        return source
+    return None
 
 
 def collect_disk_growth_phase(adapter: DiskAdapter, *, emergency: bool,

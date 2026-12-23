@@ -26,7 +26,7 @@ from dba.errors import (
     ToolkitError,
     client_sql_deadline_error,
     database_error_log_fields,
-    set_database_error_connection_status,
+    record_query_cleanup,
 )
 from dba.inventory import ValidationError
 from dba.logging import SENSITIVE, configure_logging, redact
@@ -163,7 +163,7 @@ def _driver_error(
     elapsed_ms: int | None = None,
     script_path: str | None = None,
 ) -> ToolkitError:
-    detail = normalize_postgresql_error(exc, (secret,))
+    detail = normalize_postgresql_error(exc, (secret,), connecting=phase == "Connection")
     state = detail.sqlstate
     if script_path is not None and execution_phase is not None:
         detail = with_timeout_evidence(
@@ -222,6 +222,12 @@ class PostgreSQLAdapter(Adapter):
             raise ToolkitError("InstanceDisabled", "Inventory instance is disabled.")
         self.registry = registry
         self.settings = settings or PostgreSQLSettings()
+        self.ssl_evidence: dict[str, Any] = {
+            "sslmode": self.settings.sslmode,
+            "configured_sslmode": instance.connection.get("sslmode"),
+            "sslmode_source": "inventory" if "sslmode" in instance.connection else "runtime",
+            "driver_sslmode": None, "ssl_in_use": None,
+        }
         self._driver = driver
         self._connection: Connection | None = None
         self._password = ""
@@ -265,6 +271,7 @@ class PostgreSQLAdapter(Adapter):
             except Exception:
                 raise ToolkitError("CredentialRejected", "Monitoring credential unavailable or prohibited.") from None
             self._password = credential.password
+            self.ssl_evidence.update(driver_sslmode=self.settings.sslmode, ssl_in_use=None)
             self._connection = _connect_with_deadline_wait(
                 driver,
                 host=self.instance.host, port=self.instance.port,
@@ -275,6 +282,8 @@ class PostgreSQLAdapter(Adapter):
                          f"-c statement_timeout={startup_timeout_ms}"),
                 autocommit=True,
             )
+            pgconn = getattr(self._connection, "pgconn", None)
+            self.ssl_evidence["ssl_in_use"] = getattr(pgconn, "ssl_in_use", None)
             if not self._connection.autocommit:
                 raise ToolkitError("AutocommitRequired", "Driver did not enable autocommit.")
             self._server_statement_timeout_ms = startup_timeout_ms
@@ -598,17 +607,20 @@ class PostgreSQLAdapter(Adapter):
             self._close()
             raise
         finally:
+            cursor_status = "NOT_OPENED"
             if cursor is not None:
                 try:
                     cursor.close()
+                    cursor_status = "SUCCESS"
                 except Exception:
+                    cursor_status = "FAILED"
                     error = error or ToolkitError("CleanupFailed", "Query cursor cleanup failed.")
             if error is not None:
                 rows = ()
                 truncated = False
                 result_bytes = 0
                 close_ok = self._close()
-                set_database_error_connection_status(error, "DISCARDED" if close_ok else "UNKNOWN")
+                record_query_cleanup(error, cursor_status, close_ok)
             details: dict[str, Any] = {"row_count": len(rows), "truncated": truncated,
                                        "result_bytes": result_bytes}
             if authorized:

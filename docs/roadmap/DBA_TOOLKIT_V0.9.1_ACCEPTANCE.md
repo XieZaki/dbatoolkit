@@ -6375,3 +6375,111 @@ Stage 2 保持 **PARTIAL**，P0-06 保持 **CODE_COMPLETE**，P0-07 为 **NOT_ST
 - 台账依据 §§157、180–186、196–218、224–236 区分历史阻断与后续交付。MYSQL-DRIVER-PROVENANCE-001 沿用 2026-11-02 OFFLINE-RUNTIME-001 已核实的 PyMySQL 1.1.3 wheel 和 2.2.8 兼容标识。本次没有安装驱动、重测或变更版本策略。
 - 受控清单 V0.9.1/PERMISSIONS/V091-PERMISSION-COVERAGE-001/20261216-main-6df437bc-01/manifest.json，SHA-256 4c44f7771bbb1652040d095509729e78c27af17fdfddb58c25f8c51abe1c6d9b。同盘归档 143 项原件及 7 份核查资料，均已核对大小和摘要。清单内 files/reports/baseline-20261216/ 的 status-133.csv 对应 Git 条目，matrix-143.csv 记录逐文件去向及原始摘要。文件核查时间不代替原始实机采样时间。
 - 本轮数据库、浏览器、回归、构建和物理断网验收均为 NOT_EXECUTED。保留权限专项独立复审和已有实机覆盖限制。
+
+## 238. SQL-TIMEOUT-ISOLATION-006 — 四库模块隔离与重连失败留证 — 2026-12-17
+
+- 基线 `02c2abf9f3bb438a54ae0f1996ab09c0364221ad`。本地增量 `iso006-d0832484698f` 涉及 12 个产品文件、1 个新增测试文件。变更文件摘要 `d0832484698fe8c65491db909014bae305603d4cb679374f700fcd96786fefca`。按路径排序的 SHA-256 清单见 candidate.json。source.patch 在隔离副本按仓库换行设置应用，13 项字节一致。
+- ISOLATED_OFFLINE_TEST。最终定向运行 2026-12-17T19:07:00.930752+08:00 至 19:07:11.265289+08:00。66 passed，失败、错误、跳过均为 0，退出码 0。新增 27 项，相关既有 39 项。覆盖四库分阶段恢复、原 SQL 不重试、依赖失败、重连失败停采及错误保留、SQL Server 旧版日志与跨库锁元数据。注入驱动的 CLI 验证新连接预检顺序、HTML 与 JSON 及首错和重连错误。原有必需项失败仍不完整，可选项受限保留有效结论。
+- 最终 Ruff 通过，严格 MyPy 检查 12 个产品文件通过。保留首次仓库内 basetemp 被拒绝、类型检查失败以及中间批次；不累加各轮通过数。原始命令和退出码在同名 JSON。历史运行 `reports/sql-isolation-006-20261216/`，最终记录 `reports/sql-isolation-006-20261217/isolation-final.xml` 及同名日志、命令回执。
+- 受控清单 `V0.9.1/SQL-TIMEOUT/SQL-TIMEOUT-ISOLATION-006/20261217-d0832484698f-01/manifest.json`，SHA-256 `a378bd7f5b1f5db183e20e6718527e514cbe28c1049665e88fd1bd67652526e2`。44 份文件已核验大小与 SHA-256，原件保留。同盘受限副本不替代异盘备份。
+- 本轮真实数据库、数据库端停止确认、浏览器、全量回归及构建均为 NOT_EXECUTED。保留 §§86–112、184 的版本及观测限制。未更改授权、取消方式、超时预算或 SQL。等待独立复审。
+
+## 239. SQL-TIMEOUT-REPORT-007 — 四库超时证据一致性 — 2026-12-17
+
+- 用户确认 §238 网页版独立审核通过，冻结 `iso006-d0832484698f`。保留原补丁和归档，复核 13 项源码及测试和 5 份治理文件均与原件一致。本次基于同一 HEAD 02c2abf9f3bb438a54ae0f1996ab09c0364221ad 叠加父项。增量 `report007-ffaa19d09fbc` 涉及 10 个产品文件和 1 个新增测试文件，清单摘要 ffaa19d09fbc4422617fc75f17b33454953f7bc0acd8230736e0a9293c94d9e6。source.patch 在隔离副本应用后 11 项逐字节一致。
+- ISOLATED_OFFLINE_TEST。四库 Slow 注入 Execute 超时，前后样本各自通过一次 CLI 生成对应 HTML 和 UTF-8 JSON。旧 HTML 缺取消机制和原因，HTML 和 CLI 未单列脚本预算。新输出核对版本、模块、脚本、全局与脚本及生效上限、阶段、实际耗时、脱敏错误、取消和连接状态。客户端超时不能证明服务端停止。样本预期非零退出，详见 before/、after/、review-checks.json。
+- 2026-12-17T20:02:00.993680+08:00 至 20:02:09.186924+08:00 定向 pytest 33 passed，失败、错误和跳过均为 0，退出码 0。新增 22 项，直接相关既有 11 项。另覆盖 Fetch、多项失败、第五项限制、驱动与服务端返回差异、普通错误携带预算、版本检测失败、机器输出。Ruff 及 10 个产品文件的严格 MyPy 通过。首次双超时夹具缺少 connections 空结果及静态检查中间记录均保留，不累加轮次。
+- 原件 `reports/sql-report-007-20261217/`，最终 JUnit 为 report-final.xml。命令、时间与退出码见同名 JSON。受控清单 `V0.9.1/SQL-TIMEOUT/SQL-TIMEOUT-REPORT-007/20261217-ffaa19d09fbc-01/manifest.json`，SHA-256 `5f3fb3566c9ac9eb93fae135adf0ab83a072e265d6fdeaad376dfebfb9cd4ce8`。120 份文件按字节数和 SHA-256 核验，同盘受限副本不替代异盘备份。
+- 真实数据库、数据库端实际停止观测、浏览器、完整回归和构建均为 NOT_EXECUTED。009 及历史覆盖限制不变。等待网页版独立复审。
+
+## 240. SQL-TIMEOUT-TESTS-008 — 四库跨模块离线覆盖 — 2026-12-17
+
+- 用户确认 §239 网页版独立审核通过，冻结 `report007-ffaa19d09fbc`。HEAD 为 `02c2abf9f3bb438a54ae0f1996ab09c0364221ad`，叠加 §§238–239 本地增量。复核两批 44 和 120 份原件、受控副本及清单。父项 712 项文件在治理登记前核验无差异。新增 `tests/test_sql_timeout_recovery.py`，候选 `tests008-dae46e441c2d`，增量清单 SHA-256 `dae46e441c2da6035662542ce4e5412e74a2fd2a9074b57eeaa2d868a905f4b7`。产品及原有测试不变。
+- ISOLATED_OFFLINE_TEST。首次 11 通过、1 失败。SQL Server 拒绝夹具只传入 42000，缺少原生码 229。补齐模拟输入并增加原生码及预检顺序断言。保留 initial.xml、首次源码和差异。最终 2026-12-17T20:22:57.409735+08:00 至 20:23:02.398498+08:00 单独运行新增文件，12 passed，0 failed，0 errors，0 skipped，退出码 0。Ruff、Git 差异检查及增量补丁隔离还原通过。
+- 四库各 3 项。执行超时后关闭失败仍保留超时首错，连接 UNKNOWN，后续经新连接预检继续。两次 Fetch 累计越界后不再取数，重连预检拒绝后停采并保留两次错误。注入原生断链，核对不重放原 SQL 和独立模块恢复。使用既有 CLI、HTML、JSON 与安全审计路径。关闭失败不等于数据库返回取消失败。
+- 原件 `reports/sql-tests-008-20261217/` 下的 coverage.md 对照设计 T-01～T-14，recovery.xml、recovery.log、recovery.json 记录最终执行。受控清单 `V0.9.1/SQL-TIMEOUT/SQL-TIMEOUT-TESTS-008/20261217-dae46e441c2d-01/manifest.json`，SHA-256 `16a3000531aa28805f8cbaa49a70ed4c7aacfe12a902a34227b05ccfc06e90db`。19 份离线证据逐项核对字节数及 SHA-256，同盘受限副本不替代异盘备份。
+- 本轮 T-13 全量回归、真实数据库、数据库端停止观测、浏览器及构建均为 NOT_EXECUTED。保留 SQL-TIMEOUT-MYSQL-005 和 SQL-TIMEOUT-CANCEL-VERIFY-009 既有边界。等待网页版独立复审。
+
+## 241. SQL-TIMEOUT-CANCEL-VERIFY-009 — SQL Server 独立观测入口 — 2026-12-17
+
+- 用户确认 §240 网页版独立复审通过，冻结 tests008-dae46e441c2d，并批准四库补验方案。基于 HEAD 02c2abf9f3bb438a54ae0f1996ab09c0364221ad 叠加 §§238–240，713 项父文件匹配。候选 cancel009-sqlserver-36aea7d49a7b 新增 3 对测试 SQL 和元数据、观测器及专项测试。增量清单 SHA-256 为 36aea7d49a7bf3544136234cf6770b9836adf70e12589804cecdd3374bd293b8。产品源码、产品 Registry、既有测试未变。
+- ISOLATED_OFFLINE_TEST。2026-12-17T21:40:18.940+08:00 至 21:40:24.177+08:00，targeted.xml 单轮 40 passed、0 failed、0 errors、0 skipped，退出码 0。覆盖独立身份绑定、观测就绪、指纹及请求变化、活动残留、稳定空闲、跨界采样、不可见与权限失败、时间窗口、模拟 Execute 与首行后 Fetch 超时。HYT00 仅作驱动回执。稳定空闲不能证明取消原因。两行对照不能保证超时。
+- 首次仓库内临时目录被拒，未执行用例。cases.xml 为 23 通过、1 个浮点精度失败和 11 个临时路径错误。recheck.xml 为 32 通过、3 个同刻度时序失败。缩短临时路径、采用精确容差并改用高分辨率单调计时，保留相等时刻拒绝。最终 Ruff、独立测试 Registry、观测器严格 MyPy 通过。两个新增文件联合严格检查限定到显式目标，初跑旧 tests/test_sqlserver.py 的 11 项诊断保留。原始日志、命令及退出码见同名文件。
+- 原件 reports/sql-cancel-009-sqlserver-20261217/。受控清单 V0.9.1/SQL-TIMEOUT/SQL-TIMEOUT-CANCEL-VERIFY-009/20261217-36aea7d49a7b-01/manifest.json，SHA-256 为 bef9af3d5136e56ff20d3e78f49e5d2b7c8adce5401e7b52f26fcd834f1ab5f1。45 份原件与同盘受限副本逐项核对大小及 SHA-256。
+- 本轮四库实机、服务端停止取证、真实网络 Fetch、历史专项、完整回归及构建均为 NOT_EXECUTED。受控慢语句仍需单独审查，未改变 §112 及其他引擎的历史结论。等待网页版独立审核。
+
+## 242. SQL-TIMEOUT-CANCEL-VERIFY-009 — SQL Server 实验室 ODBC Execute 固定短等待 — 2026-12-17
+
+- 用户确认 §241 独立审核通过，冻结 cancel009-sqlserver-36aea7d49a7b，批准 E2 实验室夹具及定向离线测试。基线 HEAD 02c2abf9f3bb438a54ae0f1996ab09c0364221ad 叠加 §§238–241 增量，721 项父文件在治理登记前核验一致。候选 cancel009-waitfor-840bd427a511，新增验收工具、测试专用只读身份查询及元数据、定向测试共 4 个文件。增量清单 SHA-256 为 840bd427a5112113bcdefbf9dbbbf4e9f9647192086600522596e1fb53ee984f。source.patch 隔离应用后 4 项一致。产品、正式 Registry、只读规则及 §241 的源码与用例未修改。
+- ISOLATED_OFFLINE_TEST。固定 4 秒 WAITFOR DELAY 只用于独立实验室目标的 ODBC Execute 对照，查询超时 2 秒。单独校验只读观察端和测试端的身份、会话、连接、数据库及无活动事务。观察就绪后单次执行，驱动报错和清理分别记录。覆盖主体相同、观测失败、时间不足、严格上限、错误阶段、报错后目标仍活动、随后空闲或消失、清理失败等合成场景。HYT00 仅作驱动回执。
+- 首轮 31 通过，严格 MyPy 指出测试夹具上下文管理器推断为父类。修正测试类型引用并补充边界。最终 2026-12-17T21:57:02.396+08:00 至 21:57:12.725+08:00，targeted.xml 单轮 36 passed，0 failed、0 errors、0 skipped，退出码 0。Ruff、验收工具独立严格 MyPy、限定显式目标的两文件严格 MyPy 及测试夹具校验通过。首轮与最终命令、日志、退出码分别留存，未累加轮次。
+- 原件 reports/sql-cancel-009-waitfor-20261217/。受控清单 V0.9.1/SQL-TIMEOUT/SQL-TIMEOUT-CANCEL-VERIFY-009/20261217-840bd427a511-01/manifest.json，SHA-256 为 440830eb4e5ee88d5f6414bc3778dd29e768cf4b34dc2f639bd3ad6fe4b6d7a4。35 对原件与受限副本逐项核对大小及 SHA-256，仍为同盘留存。
+- 四库真实数据库、实际 ODBC 驱动行为、Attention 和服务端停止取证、真实网络 Fetch、完整回归及构建均为 NOT_EXECUTED。真实网络 Fetch 暂缓，未以 E2 替代产品 T-03、T-05。等待网页版独立审核。
+
+
+## 243. V091-PG-SSL-SYNCREP-001 — PostgreSQL SSL 与同步复制确认等待 — 2026-12-18
+
+- ISOLATED_OFFLINE_TEST。2026-12-18T18:57:37.577268+08:00 保存 main 02c2abf9f3bb438a54ae0f1996ab09c0364221ad 上的现有工作区 39 份文件。原件 reports/pg-sync-20261218/，baseline.json 与 scope.patch 分别包含基线摘要与本节归档登记前的专项增量。§236 发行及 §242 候选保持独立。
+- 合成重放 before/ssl → final/ssl 复现并纠正 DEFAULT / UNKNOWN / SQL_EXECUTION_ERROR，现为 verify-full / SSL_UNSUPPORTED / CONNECTION_FAILED，实际协商未确认。before/sync → final/sync 从原始等待事件增加一次有界复制查询及锁影响。六种模式、来源、权限受限、超时、部分数据及多层链见 tests/test_pg_sync_ssl.py。历史四库合成 JSON 回放见 replay-final.log。100 会话合成渲染 0、1、100 等待的三轮中位数分别为 445.4、437.7、474.0 毫秒，Python 分配峰值最大 6,902,482 字节。无服务器性能推断。
+- 首轮隔离回归 3352 通过、120 失败、2 跳过、1 排除。修正 SSL 元数据附加阶段后 Windows 主机离线 pytest -m "not system" 3468 通过、11 失败、2 跳过、1 排除，含 Portable Update 31 通过。Oracle 4 和 PostgreSQL 6 个超时 HTML 一致性用例、既有 .venv 临时目录检查 1 项在原基线复验同样失败，见 windows.xml、previous.xml、gate-comparison.json。跳过 Windows 无 POSIX 权限位及不可创建符号链接分支。排除真实 CLI system。最终概览去重与中文来源调整后定向 286 通过，未再整套复跑。Ruff、严格 MyPy 103 文件、Registry 154 脚本、敏感扫描通过。全工作区默认 git diff --check 有 CR 行尾告警，对照 cr-at-eol 返回 0。完整门禁未通过。
+- 2026-12-18T19:11:31.3751453+08:00 归档至 V0.9.1/SLOW-WORKBENCH/V091-PG-SSL-SYNCREP-001/20261218-02c2abf-01/manifest.json。SHA-256 为 F0A93736A68A0EBE20A9085C9AAC37E8842275798A327A6B947F82E3CF5548E0。115 对原件与受限同盘副本逐项核对大小与 SHA-256。
+- NOT_EXECUTED。无本轮唯一指定的测试资产，未连接真实数据库或验证实际 TLS、监控字段、主从故障及恢复。浏览器交互、候选冻结、构建和发布未执行。verify-local.ps1 仅作本机单资产只读入口，已检查语法。
+
+## 244. V091-PG-SSL-SYNCREP-001 — §243 后续门禁 A、B 审批与冻结 — 2026-12-18
+
+用户批准 A、B 最小整改。冻结标识 `gate-d5e5e9f7153d` 取自 changes.patch 摘要，仅涵盖下表三个文件。基线为 main `02c2abf9f3bb438a54ae0f1996ab09c0364221ad` 加 before.json 中已有工作区差异。未冻结产品发行候选，未改变 Backlog 状态。§243 保留当时的失败记录。
+
+| 冻结文件 | SHA-256 |
+|---|---|
+| scripts/acceptance/verify_postgresql_timeout.py | e1cda9ac963acf02b43b4c56db5c444865d9a8c1394ad055fff7ba8b3a67348d |
+| tests/test_postgresql_timeout_acceptance.py | 51bda4d23594a2c22ff476f0d102197519108490c08d498dda36332011be117a |
+| tests/test_repository_safety.py | 43990fc4a4832e333083d4cd5cbd6fac48ae5a708306db7d8824af2f6287c1a4 |
+
+- ISOLATED_OFFLINE_TEST。A 按唯一采集记录核对 HTML 字段、脱敏消息及取消语义，B 使用唯一临时路径，未删除旧目录。Windows 主机 Python 3.12.14。定向 2026-12-18T19:24:50.5605189+08:00 至 19:25:10.9129047+08:00，183 通过。完整离线 2026-12-18T19:25:14.2657237+08:00 至 19:27:53.5554221+08:00，3500 通过、0 失败、0 错误、2 跳过、1 排除，退出码 0。原 3481 项均保留，新增 21 项。原 11 项两轮均通过。跳过 POSIX 权限位和 Windows 符号链接令牌限制，排除真实库 system。轮次不累加。
+- Portable Update 31、PG 专项 40、阻塞树及预算 9 项包含在完整回归中。20 份既有超时报告复核通过，四库历史合成 JSON 回放 HTML 字节一致。Ruff、项目严格 MyPy 103 文件、Registry 154 脚本、敏感扫描及本次差异检查通过。全工作区默认 diff --check 的 CR 行尾告警与基线相同。额外测试文件严格 MyPy 仍有 4 项既有夹具类型错误。详见 review.md、prior-11.json、full.xml、targeted.xml、node-comparison.json、types-before.log 和 types-with-test-path.log。
+- 原件 reports/pg-gate-audit-20261218/。2026-12-18T19:28:34.1106717+08:00 受控归档 `V0.9.1/SLOW-WORKBENCH/V091-PG-SSL-SYNCREP-001/20261218-gate-d5e5e9f7153d-01/manifest.json`，SHA-256 `A3F77E3D26A9FF33A2F752EFCAE1DB4CC94A9A9F5CC2D021E533A2E572225C41`。changes.patch SHA-256 `d5e5e9f7153d4e37da4cb1f32543f6cd7ec0463b626d16bc3c34893f7919be5b`。2026-12-18T19:34:51+08:00 冻结复核确认 53 对原件与受控副本大小及摘要均匹配，补录前 729 个文件与 after.json 一致，三文件实际差异与补丁逐字节相同。仍为同卷留存。本轮未重跑上述测试。
+- NOT_EXECUTED。实库、Docker 操作、真实权限与故障恢复、浏览器交互、正式构建及发布均未执行。[实库专项验收方案](../acceptance/postgresql-ssl-syncrep-v091.md) 仅提交审核，不能作为验收通过证据。
+
+## 245. V091-PG-SSL-SYNCREP-001 PostgreSQL 16.11 隔离验收脚本离线核验（2026-12-18）
+
+- 用户批准 [§244 所附方案](../acceptance/postgresql-ssl-syncrep-v091.md) 的四项设计。本轮仅交付[脚本与审核说明](../../tests/integration/pg16_lab/README.md)。HEAD 02c2abf9f3bb438a54ae0f1996ab09c0364221ad，补录前 730 个原文件摘要未变。新增 8 文件清单 snapshot.json SHA-256 为 7efc3b2bbfa8bb11cdb6637a489be41f28c31617cee1189aaa0902975649dce8。§244 三文件及产品目录 430 项核对通过。
+- ISOLATED_OFFLINE_TEST。15 个计划、27 个 SSL 子例，Windows PowerShell plan 输出 live=false。Windows 本机 .venv Python 3.12.14。定向 2026-12-18T21:11:25.2181598+08:00 至 21:11:34.6755663+08:00，77 通过。完整离线 2026-12-18T21:09:15.7197116+08:00 至 21:12:16.9418087+08:00，3537 通过、0 失败、2 跳过、1 排除。保留 §244 全部 3502 个节点，新增 37 项。跳过 POSIX 权限位和 Windows 符号链接，排除真实库 system。Ruff、产品与新增脚本测试严格 MyPy、Registry 154 条、敏感扫描通过。全局 diff --check 既有 CR 告警未变。
+- **产品缺口保留**。chain、none、quorum、two 模拟场景有 SyncRep JSON 与 HTML，Slow 控制台缺少摘要。trial2 四项失败及原件留存。trial3 和最终定向验证确认门禁会拒绝缺失摘要的结果。产品未修改，不能据此判三端一致性通过。
+- 原件 reports/pg1611-lab-offline-20261218/，见 review.md、channel-review.json、trial2-offline/、targeted.log、full.xml 和 node-comparison.json。2026-12-18T21:13:04.1061213+08:00 同卷受限归档 V0.9.1/SLOW-WORKBENCH/V091-PG-SSL-SYNCREP-001/20261218-pg1611-lab-01/manifest.json，70 份副本核对大小和 SHA-256，清单 SHA-256 为 81373DEEB8DA01D6E616BACE4A5240FA1F50C0806D88AC1A706A710AB8F0B59C。
+- NOT_EXECUTED。未调用 Docker，未连接数据库，真实 TLS、权限、复制、注入、恢复清理、浏览器交互、正式构建及发布均未执行。
+
+## 246. V091-PG-SSL-SYNCREP-001 Slow 控制台 SyncRep 摘要最小整改（2026-12-18）
+
+- 用户批准 §245 脚本与离线验证。HEAD 02c2abf9f3bb438a54ae0f1996ab09c0364221ad。本轮将 dba/cli.py 中误放于 Disk-Growth 的 4 行摘要移至 Slow 补充采集后，调整状态措辞。新增 tests/test_pg_slow_sync_console.py。未改采集、报告导出、实验脚本及既有门禁。工作区增量 changes.patch SHA-256 为 ec31cac4130713b23dc0b2103a80e19ca1bde1363404b4daacfce3e952a72b01。
+- ISOLATED_OFFLINE_TEST。修复前 7 项缺少摘要、6 项反例通过。修复后 7 个命中场景各输出一次，未命中、quiet、两种 JSON 模式无多余摘要，13 组 JSON 专项数据前后一致，HTML 判据通过。Windows .venv Python 3.12.14，定向 90 通过。最终完整离线 2026-12-18T21:16:21.6545550+08:00 至 21:19:27.4473893+08:00，3550 通过、0 失败、2 跳过、1 排除。保留 §245 全部 3539 节点。跳过 POSIX 权限位及 Windows 符号链接，排除 system。Ruff、严格 MyPy 产品 103 文件及脚本测试 7 文件、Registry 154 条、敏感扫描、增量及 CR 行尾兼容检查通过。默认 diff --check 退出 2，与原告警逐字节一致。
+- 原件 reports/pg-slow-cli-20261218/，见 review.md、channels.json、channels/pre 和 post、full-final.xml、strict-tests.json、scope.json。2026-12-18T21:19:45.3241830+08:00 同卷受限归档 V0.9.1/SLOW-WORKBENCH/V091-PG-SSL-SYNCREP-001/20261218-cli-ec31cac41307-01/manifest.json，138 份副本逐一核对大小及 SHA-256。清单 SHA-256 为 87DD1388C8BE76327C983EBA0EC40FBCB3960429479C347B44AB61CE6BE2B068。
+- §245 实库前置冻结校验返回 source_drift，§244 的 430 项中仅 dba/cli.py 摘要变化。review-freeze.json 仅供审核，未更新旧基线。NOT_EXECUTED。Docker、真实数据库、浏览器、构建及发布均未执行。
+
+## 247. V091-PG-SSL-SYNCREP-001 PostgreSQL 16.11 实库验收脚本冻结基线复核（2026-12-18）
+
+- 用户批准 §246 整改及新冻结摘要 83942a4df3b71f4837a56b4590707ac93d99adb5431a2dc081536915dd09bbd0。核对 §§244–246 的 261 对原件与受控副本。两版冻结集合均为 430 个相同路径，429 项不变，只有 dba/cli.py 摘要不同，实际差异与 §246 批准补丁产品部分逐字节一致。当前 430 项全部匹配 §246。
+- HEAD 02c2abf9f3bb438a54ae0f1996ab09c0364221ad。仅更新 tests/integration/verify_pg1611.py 冻结校验和对应 README，新增 tests/test_pg1611_freeze.py，未改产品源码。增量 changes.patch SHA-256 为 a15f0bc53b0185545312ee04b2c2e48b04e68f6a08837e3eb5928a2bdc99f251。
+- ISOLATED_OFFLINE_TEST。旧脚本返回 source_drift，新脚本真实文件核验通过。独立模拟旧 CLI 回退与 430 次逐文件单比特变更均被拒绝。Windows .venv Python 3.12.14。定向 110 通过。完整离线 2026-12-18T21:29:40.9153116+08:00 至 21:32:34.4825232+08:00，3570 通过、0 失败、2 跳过、1 排除，原 3552 节点全部保留。跳过 POSIX 权限位和 Windows 符号链接，排除 system。Ruff、严格 MyPy 产品 103 文件及脚本测试 8 文件、Registry 154 条、敏感扫描、增量与 CR 行尾兼容检查通过。默认 diff --check 退出 2，与历史告警逐字节一致。
+- 原件 reports/pg-freeze-20261218/，见 review.md、freeze-audit.json、approved-cli.diff、replay.json、nodes.json 和 full.xml。2026-12-18T21:32:46.8675611+08:00 同卷受限归档 V0.9.1/SLOW-WORKBENCH/V091-PG-SSL-SYNCREP-001/20261218-freeze-a15f0bc53b01-01/manifest.json，41 份副本逐一核对大小和 SHA-256。清单 SHA-256 为 724D43936A16D42E8E4031AFB87E7A248968DE27F391F141AF3A6EDC117A53B1。
+- NOT_EXECUTED。未调用 Docker、未连接数据库，真实故障注入和恢复清理、构建及发布均未执行。
+
+## 248. V091-PG-SSL-SYNCREP-001 PostgreSQL 16.11 真实验收前置检查（2026-12-18）
+
+- 用户批准 §247。HEAD 02c2abf9f3bb438a54ae0f1996ab09c0364221ad，§247 受控清单及 41 对文件复核通过，430 项冻结摘要 83942a4df3b71f4837a56b4590707ac93d99adb5431a2dc081536915dd09bbd0 匹配。补录前 740 个工作区文件摘要不变。
+- 2026-12-18T21:35:04 至 21:37:09（UTC+8，主机未确认校时）Windows 宿主机只读采样。Windows PowerShell 5.1 和项目 .venv 冻结复测通过。Docker Desktop 本机 Linux amd64 引擎可用，已有 4 个运行容器。56431–56434 未见监听或排除。官方 16.11-bookworm 索引与平台清单原始字节哈希匹配公开元数据，本机缺目标镜像。reports 继承额外修改权限。校时、独占条件、存储预算与恢复值守待核，暂缓执行。
+- ISOLATED_OFFLINE_TEST。15 个单资产计划，27 个 SSL 子例。NOT_EXECUTED。未拉取镜像、未启动或操作容器、未连接数据库、未创建实验账号、未注入故障或清理，未提交、构建或发布。
+- 原件 reports/pg-preflight-20261218/，见 checklist.md、host.json、docker.json、clock.json、resources.json、hub.json、manifest-check.json、plans.json。2026-12-18T21:40:24.7048525+08:00 同卷受限归档 V0.9.1/SLOW-WORKBENCH/V091-PG-SSL-SYNCREP-001/20261218-preflight-2efe0d64cb54-01/manifest.json，10 份副本核验大小及 SHA-256，清单 SHA-256 为 53553299B6F65A439309C344DF90E2C8FFB272AAB6E56300AF859BC7D007AABF。
+
+## 249. V091-PG-SSL-SYNCREP-001 PostgreSQL 16.11 前置环境整改及值守方案（2026-12-18）
+
+- 用户批准 §248。HEAD 02c2abf9f3bb438a54ae0f1996ab09c0364221ad。复核 §248 清单和 10 对文件。ISOLATED_OFFLINE_TEST 冻结 430 项通过。补录前 740 个工作区文件摘要未变。
+- 2026-12-18T21:42:45 至 21:44:18（UTC+8，未确认外部校时）Windows 主机实测。按批准的官方索引 sha256:a2420e9555e2224583fe84d0bb3f0b967e69354ae3a0be55a9c14e251388c4eb 拉取 linux/amd64 镜像，脚本精确引用解析成功。本机平台 sha256:8d5f8486c9be456cedd25c7acff28cb9ed8f3f23bf9c865a5f899d6ea8efadf0，版本注解 16.11-bookworm，PG_VERSION=16.11-1.pgdg12+1。未运行数据库二进制。
+- 拉取后 Docker 数据文件系统可用 918.70 GiB，宿主 E 盘可用 763.71 GiB。前后均为 4 个运行容器，运行集合和 reports ACL 摘要未变。独占及外部校时条件未满足。受限执行根与第二恢复人方案仅送审。NOT_EXECUTED。未启动测试容器、连接数据库、注入故障或执行回收，未提交、构建或发布。
+- 原件 reports/pg-prep-20261218/，见 review.md、pre.json、storage.json、clock.json、pull.json、verify.json、platform.json 和 verified.json。2026-12-18T21:45:47.9789558+08:00 同卷受限归档 V0.9.1/SLOW-WORKBENCH/V091-PG-SSL-SYNCREP-001/20261218-prep-deae50fd7856-01/manifest.json，9 份原件及副本核验大小和 SHA-256。清单 SHA-256 为 438E7FABF9EBD967229DF1D2E72755FBD0C16726999322D14570810FB3D198EF。
+
+## 250. V091-PG-SSL-SYNCREP-001 受限执行根与权限探针（2026-12-18）
+
+- 用户批准 §249 方案。HEAD 02c2abf9f3bb438a54ae0f1996ab09c0364221ad。复核 §249 清单和 9 对副本。Windows 21:48–21:54（UTC+8，外部校时未确认）。补录前原工作区 740 个文件摘要不变。
+- ISOLATED_OFFLINE_TEST。送审根 C:/ProgramData/DBAToolKit-PG1611-20261218-84b9f76c。2016 文件逐项核对，430 项冻结摘要 83942a4df3b71f4837a56b4590707ac93d99adb5431a2dc081536915dd09bbd0。受限 .venv 本地导入、plan、HTML/JSON 探针通过。首根 5e63d17a 因 JSON 临时文件重命名权限不足保留失败原件，不用于执行。最终根仅给新建报告子文件的创建者文件删除权限，按单批次管理。
+- 2157 个对象 ACL 分类、13 个代表路径实际句柄检查和 7 个对象 Windows Authz 计算，详见 verify-b.json、authz.json。原 reports、仓库及执行根父目录 ACL 摘要未变。当前创建者无改权能力，但令牌未提升，管理员所有权接管未完成。第二恢复人未具名，未作真实账号接管验证。Docker 仍有 4 个运行容器，可信校时未通过。NOT_EXECUTED。未启动测试容器、连接数据库、故障演练、提交、构建或发布。
+- 原件 reports/pg-isolation-20261218/，见 review.md、files-b.json、verification.json、recheck.json。2026-12-18T21:55:07.9899449+08:00 同卷受限归档 V0.9.1/SLOW-WORKBENCH/V091-PG-SSL-SYNCREP-001/20261218-isolation-31260a37deb4-01/manifest.json，16 对证据大小与 SHA-256 核验通过。清单 SHA-256 为 7DF0879724BDFCF81810DE5490CDEDBFEECB277AE5AE9BE0EBC625F21C344206。

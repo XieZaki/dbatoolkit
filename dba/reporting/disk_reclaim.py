@@ -286,7 +286,7 @@ def _sqlserver_log_tail(details: dict[str, Any]) -> ReportSection:
     table = ReportTable(("日志文件", "文件 ID", "VLF 总数", "活动", "非活动",
                          *(("其中初始化未用",) if any_initialized else ()), "最后活动 VLF 起始偏移",
                          "尾部连续非活动 VLF", "潜在回收估算", "证据"), tuple(table_rows))
-    summary = "按文件物理偏移估算连续非活动尾部。快照可能变化，实际可归还容量仍待核验。"
+    summary = "按文件物理偏移估算连续非活动尾部。数据库状态随时在变，实际能释放多少空间需要再确认。"
     if omitted_distributions:
         summary += f" 另有 {omitted_distributions} 个文件的物理分布见同名 JSON。"
     return ReportSection("sqlserver-log-tail", "日志文件 VLF 尾部",
@@ -312,7 +312,7 @@ def _mysql(sources: dict[str, Any]) -> tuple[ReportSection, ...]:
     if unresolved:
         fields += (("容量未核验对象", "至少 11 张" if len(unresolved) > 10 else f"已观察 {len(unresolved):,} 张"),)
     main = ReportSection("space-reclaim", "空间回收分析", fields=fields, metrics=metrics,
-        summary="空闲比例 = DATA_FREE /（数据 + 索引 + DATA_FREE）。目录容量为估算，可能使用缓存。",
+        summary="空闲比例 = DATA_FREE /（数据 + 索引 + DATA_FREE）。数据来自系统表统计，可能存在缓存滞后。",
         tables=(ReportTable(("排名", "数据库", "表", "数据容量", "索引容量", "DATA_FREE", "空闲比例"),
             tuple((str(index), _text(row.get("schema_name")), _text(row.get("table_name")), _bytes(row.get("data_bytes")),
                    _bytes(row.get("index_bytes")), _bytes(row["data_free_bytes"]), _percent(row.get("internal_free_percent")))
@@ -359,8 +359,8 @@ def _heap_precision_sections(main: ReportSection, evidence: dict[str, Any]) -> t
             reason = _HEAP_STATES[target["status"]]
             fields.append((label, f"{reason} · {error}" if error else reason))
     limits = evidence["limits"]
-    note = (f"pgstattuple_approx 最多 {limits['objects']} 个表堆、单表 {_bytes(limits['heap_bytes'])}、"
-            f"阶段预算 {limits['overall_seconds']} 秒。死亡元组和内部空闲无法据此确认可归还磁盘量。")
+    note = (f"pgstattuple_approx 最多扫 {limits['objects']} 张表堆、单表上限 {_bytes(limits['heap_bytes'])}、"
+            f"总超时 {limits['overall_seconds']} 秒。死亡元组和内部空闲不等于最终能归还给磁盘的空间。")
     main = replace(main, fields=tuple(fields), distributions=tuple(distributions), summary=f"{main.summary} {note}")
     detail = _technical("reclaim-native-heap", "表堆精细检测明细",
         ("对象", "实际表堆", "活动元组（估算）", "死亡元组", "内部空闲（估算）", "其他开销（差额）", "实际扫描"),
@@ -387,7 +387,7 @@ def _postgresql(heap: dict[str, Any]) -> tuple[ReportSection, ...]:
         metrics += (ReportMetric("估算膨胀首位", f"{head['schema_name']}.{head['table_name']} · {_bytes(head['estimated_bloat_bytes'])}",
                                  f"目录堆占比 {_percent(ratio)}" if ratio is not None else "", ratio),)
     main = ReportSection("space-reclaim", "空间回收分析", fields=(("表堆估算来源", _status(heap)),), metrics=metrics,
-        summary="按估算膨胀量取前十，比例以目录堆容量为分母。估算不含索引和 TOAST，无法据此确认可归还磁盘量。",
+        summary="按估算膨胀量取前 10，比例按表堆大小计算。不含索引和 TOAST，也不代表实际能归还给磁盘的空间。",
         tables=(ReportTable(("排名", "模式", "表", "目录堆容量", "估算膨胀", "膨胀比例"), tuple(
             (str(index), _text(row.get("schema_name")), _text(row.get("table_name")), _bytes(row.get("catalog_heap_bytes")),
              _bytes(row["estimated_bloat_bytes"]), _percent(row.get("estimated_bloat_percent")))

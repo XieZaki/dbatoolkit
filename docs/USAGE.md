@@ -171,3 +171,12 @@ examples/diagnostics.settings.yaml as a settings template. Inventory diagnostics
 belong beside connection, with per-field defaults and instance overrides.
 Main diagnosis does not acquire plans. Automatic collection/count options are excluded
 from the formal configuration. SQL Server independent Plan Analyzer settings remain supported.
+
+
+## PostgreSQL SSL 与 Slow 报告字段
+
+实例 connection.sslmode 优先于 --settings 的 postgresql.sslmode，工具默认 verify-full。支持 disable（明文）、allow（优先明文）、prefer（优先 SSL）、require（要求 SSL，存在根证书时可能验证 CA）、verify-ca（验证信任链）、verify-full（同时校验主机身份）。工具不在失败后降级重连。原生协商由 libpq 处理，详见 [连接参数](https://www.postgresql.org/docs/16/libpq-connect.html)。
+
+失败文档的 effective_connection、成功 Slow 的 report.details.effective_connection、test-connection 的 connection 及 check 的 effective_connection 使用相同证据。configured_sslmode 为优先级最高的显式配置，未设置时为空。sslmode_source 为 inventory、settings 或 default。sslmode 是解析值，driver_sslmode 是本次调用传值，ssl_in_use 是驱动报告的布尔结果，未知为 null。失败文档保留 ssl 字段展示 PostgreSQL 模式。成功协商不保证业务查询成功。
+
+Slow 的 report.details.sync_rep 仅在识别等待时出现。waiters 的 pid 关联同一报告中的 sessions，可取得用户、客户端、SQL、transaction_age_seconds。duration_ms 表示 SQL 运行时间，wait_ms 与 target_synchronous_commit 未知为 null。affected_pids 是确认的下游 PID 并集，lock_complete 为假时仅作已观测下限。settings、senders、status、complete、observation 分别给出配置、发送端、专项结果、完整性和解释。原始错误见 samples。历史 JSON 缺少新增字段时保留原有展示，不补造协商或复制证据。

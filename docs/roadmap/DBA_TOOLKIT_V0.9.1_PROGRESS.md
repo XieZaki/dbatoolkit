@@ -5,20 +5,43 @@
 ## Current position
 
 ```text
-CURRENT_PHASE: V0.9.1 四库权限预检发布后核验
-CURRENT_TASK: V091-PERMISSION-COVERAGE-001
+CURRENT_PHASE: V0.9.1 PostgreSQL SSL 与同步复制等待生产反馈
+CURRENT_TASK: V091-PG-SSL-SYNCREP-001
+PREVIOUS_TASK: SQL-TIMEOUT-CANCEL-VERIFY-009
 CURRENT_TASK_STATUS_SOURCE: docs/roadmap/DBA_TOOLKIT_V0.9.1_BACKLOG.md
 LAST_VERIFIED_BUG: RC6-P0-06-FIX2 / P2-1 and P2-2 — scoped acceptance recorded in §179.
 CURRENT_VERSION: 0.9.1
-BASE_HEAD_FOR_CURRENT_CHECKPOINT: 6df437bc2a6f2764f0f2ccec1f5db182209aedbb（GitHub main，§237）
-CURRENT_TASK_DELIVERY: 发行标签 3955af3，权限预检与远端下载见 §§232–236。基线对照与历史成果保全见 §237。
+BASE_HEAD_FOR_CURRENT_CHECKPOINT: 02c2abf9f3bb438a54ae0f1996ab09c0364221ad（2026-12-16 文档同步后的 main）
+CURRENT_TASK_DELIVERY: §250 单批次受限执行根 84b9f76c 已部署，430 项、权限与离线报告探针通过，首个失败探针根仅留证。
+NEXT_READY_TASK: 等待审核 reports/pg-isolation-20261218/review.md。管理员所有权接管、具名双人值守、独占与可信校时待落实，实库未授权。
+PREVIOUS_TASK_DELIVERY: cancel009-waitfor-840bd427a511 基于已独立审核冻结的 cancel009-sqlserver-36aea7d49a7b。见 §242。
 LAST_COMPLETED_TASK: V091-P5-WORKBENCH-001 — §157 按限定范围关闭。后续发行见 §§208、226、236。
-CURRENT_SUBTASK_DELIVERY: 133 条 Git 状态展开为 143 个文件，均与 §226 留存摘要一致。旧工作区只作历史对照。
-NEXT_READY_TASK: 等待发布后独立复审。保留跨库授权、特权例程、其他版本和大目录性能覆盖限制。
-WAITING_FOR_USER_REVIEW: 不启动新开发或额外实机验收。
-WAITING_FOR_USER_ACTION: 保留独立权限证据、未覆盖版本与大目录开销缺口，以及 Oracle 生产证据、PostgreSQL 正例、独立物理断网等历史限制。
+PREVIOUS_CURRENT_SUBTASK_DELIVERY: SQL Server 2022 实验室固定短 WAITFOR 的 ODBC Execute 机制对照，36 项定向离线用例。
+PREVIOUS_NEXT_READY_TASK: 等待网页版独立复审。真实 SQL Server 实验另行审批，真实网络 Fetch 暂缓。
+PREVIOUS_WAITING_FOR_USER_REVIEW: 核对 §242 的独立实验室边界、执行与清理时序、身份限制及错误归因。权限专项独立保留。
+PREVIOUS_WAITING_FOR_USER_ACTION: 保留独立权限证据、未覆盖版本与大目录开销缺口，以及 Oracle 生产证据、PostgreSQL 正例、独立物理断网等历史限制。
 FOLLOWING_ORDER: Keep Backlog as the status authority. SQL-TIMEOUT-CANCEL-VERIFY-009 remains E2E_PENDING. Phase 5 closed within the scope recorded in §157. Oracle Net recovery remains optional research. OFFLINE-RUNTIME-001 and PORTABLE-UPDATE-001 retain their separate acceptance gaps.
 ```
+
+## 2026-12-17 SQL Server 固定短等待对照交接
+
+用户确认 §241 独立审核通过并批准 E2 对照的工具开发及离线测试。见 reports/sql-cancel-009-waitfor-20261217/。固定等待不进入产品或测试 Registry。仅模拟 ODBC 驱动和观测行，未证明真实驱动发送 Attention 或服务器停止。正式产品 SQL 超时验收不能由独立机制对照替代。
+
+## 2026-12-17 SQL Server 取消观测交接
+
+用户确认 §240 网页版独立审核通过并批准四库补验方案。§241 仅覆盖 SQL Server 测试工具和离线执行，两行对照不制造慢 SQL。原件位于 reports/sql-cancel-009-sqlserver-20261217/。保留历史三库限制与 009 实机缺口。未连接数据库或执行会话处置。
+
+## 2026-12-17 超时跨模块测试交接
+
+用户确认 §239 独立审核通过。§240 仅增加 tests/test_sql_timeout_recovery.py，父项 712 项核对一致。对照矩阵与最终原始结果见 reports/sql-tests-008-20261217/coverage.md、recovery.xml。关闭抛错只能说明处置状态未知。未运行历史专项、全量回归或真实数据库验证。
+
+## 2026-12-17 超时报告交接
+
+用户已确认 §238 独立复审通过。§239 仅在冻结父项之上补齐超时报告，不更改 SQL、预算、重连或取消行为。本地增量见 reports/sql-report-007-20261217/source.patch，应用前先核对父项清单。真实数据库未执行。
+
+## 2026-12-17 故障隔离交接
+
+正式目录 `D:\DBA\DBAToolKit` 已同步 02c2abf，710 项文件核验见本机 `reports/workspace-audit-20261216/`。首轮及时出报，补采复用已有结果，恢复时不重放原 SQL。重连或预检失败后保留已采样结果并停止。增量清单和独立复核方法见 §238。当前未提交工作区差异，未推送或构建。
 
 ## 2026-12-16 开发交接
 

@@ -1,0 +1,10 @@
+name: pdb_session_limit
+database_type: oracle
+risk: READ_ONLY
+timeout_seconds: 10
+max_rows: 2
+reviewed: true
+description: Current PDB sessions parameter only with existing direct read access.
+feature: slow
+version_families: [12c, 18c, 19c, 21c, 23ai, 26ai]
+runtime_variants: [default, '12_1', 12_2_plus]

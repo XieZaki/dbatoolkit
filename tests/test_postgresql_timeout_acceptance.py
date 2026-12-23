@@ -183,6 +183,7 @@ def test_execute_trace_and_recovery(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     assert error["timeout"]["cancellation_status"] == cancellation
     assert error["timeout"]["connection_status"] == "DISCARDED"
     assert error["timeout"]["execution_phase"] == "Execute"
+    assert error["timeout"]["timeout_seconds"] == error["timeout"]["effective_timeout_seconds"] == 1
     assert report["fetch_network_timeout"]["status"] == "BLOCKED"
     assert all(report["output_parity"].values())
     assert report["status"] == ("PASS" if outcome == "SERVER_STATEMENT_TIMEOUT" else "PARTIAL")
@@ -258,5 +259,73 @@ def test_output_redacts_credential_material_in_all_formats(tmp_path: Path) -> No
     for artifact in tmp_path.glob("timeout_execute.*"):
         text = artifact.read_text(encoding="utf-8")
         assert "57014" in text
-        assert all(secret not in text for secret in SECRET)
-        assert "postgresql://" not in text
+        assert_clean_output(text)
+
+
+def assert_clean_output(text: str) -> None:
+    assert all(secret not in text for secret in SECRET)
+    assert "postgresql://" not in text
+
+
+@pytest.mark.parametrize("leak", [*SECRET, "postgresql://"], ids=["password", "user", "alias", "uri"])
+def test_output_rejects_unredacted_material(leak: str) -> None:
+    with pytest.raises(AssertionError):
+        assert_clean_output(f"57014 [REDACTED] {leak}")
+
+
+def timeout_row() -> tuple[str, dict[str, Any]]:
+    fields = {
+        "database_type": "postgresql", "script_path": "postgresql/timeout_execute.sql",
+        "execution_phase": "Execute", "elapsed_ms": 0, "timeout_seconds": 4,
+        "effective_timeout_seconds": 8, "error_category": "TIMEOUT", "sqlstate": "57014",
+        "sanitized_message": "a < b & c · SQLSTATE 57014",
+        "cancellation_status": "CANCEL_STATUS_UNKNOWN", "connection_status": "DISCARDED",
+    }
+    row = (
+        "<tr><td>timeout_execute</td><td>采集超时</td><td>数据库 postgresql · 版本 16.15 · "
+        "模块 timeout_execute · SQL postgresql/timeout_execute.sql · 阶段 Execute · 耗时 ms 0 · "
+        "脚本上限 s 10 · 应用上限 s 4 · 有效超时 s 8 · 错误分类 TIMEOUT · SQLSTATE 57014 · "
+        "错误信息 a &lt; b &amp; c · SQLSTATE 57014 · 取消状态 CANCEL_STATUS_UNKNOWN（数据库端停止未确认） · "
+        "连接状态 DISCARDED</td></tr>"
+    )
+    return row, fields
+
+
+def quality_table(rows: str) -> str:
+    return f'<table id="collection-quality-table-1"><tbody>{rows}</tbody></table>'
+
+
+def test_distinct_timeout_values_and_escaped_message() -> None:
+    row, fields = timeout_row()
+    assert harness.visible_error_fields(quality_table(row), "", fields) == {"html": True, "cli": False}
+
+
+@pytest.mark.parametrize(("expected", "wrong"), [
+    ("SQLSTATE 57014 · 错误信息", "错误信息"),
+    ("错误分类 TIMEOUT", "错误分类 CONNECTION_LOST"),
+    ("SQL postgresql/timeout_execute.sql", "SQL postgresql/other.sql"),
+    ("阶段 Execute", "阶段 Fetch"),
+    ("耗时 ms 0", "耗时 ms 01"),
+    ("应用上限 s 4", "应用上限 s 8"),
+    ("有效超时 s 8", "有效超时 s 80"),
+    ("有效超时 s 8", "有效超时 s 8 · 有效超时 s 4"),
+    ("CANCEL_STATUS_UNKNOWN", "CANCELLED_CONFIRMED"),
+    ("（数据库端停止未确认）", ""),
+    ("连接状态 DISCARDED", "连接状态 UNKNOWN"),
+    ("a &lt; b", "a < b"),
+    ("a &lt; b", "modified"),
+    ("模块 timeout_execute", "模块 other"),
+    ("数据库 postgresql", "数据库 oracle"),
+])
+def test_wrong_evidence_cannot_be_supplied_by_another_row(expected: str, wrong: str) -> None:
+    row, fields = timeout_row()
+    assert expected in row
+    other = row.replace("<td>timeout_execute</td>", "<td>other</td>")
+    markup = quality_table(row.replace(expected, wrong) + other) + "<table>" + row + "</table>"
+    assert not harness.visible_error_fields(markup, "", fields)["html"]
+
+
+def test_missing_or_ambiguous_quality_row_fails() -> None:
+    row, fields = timeout_row()
+    for markup in (row, quality_table(""), quality_table(row * 2), quality_table(row) * 2):
+        assert not harness.visible_error_fields(markup, "", fields)["html"]

@@ -21,7 +21,7 @@ _ERROR_LABELS = {
 }
 
 
-def top_sql_error_fields(payload: dict[str, Any]) -> tuple[tuple[str, str], ...]:
+def top_sql_error_fields(payload: dict[str, Any], *, include_timeout: bool = True) -> tuple[tuple[str, str], ...]:
     error = payload.get("database_error")
     if not isinstance(error, dict):
         return ()
@@ -39,12 +39,13 @@ def top_sql_error_fields(payload: dict[str, Any]) -> tuple[tuple[str, str], ...]
         if error.get(key) not in (None, ""):
             fields.append((label, " ".join(sanitize_vendor_text(error[key]).split())[:512]))
     timeout = error.get("timeout")
-    if isinstance(timeout, dict):
+    if include_timeout and isinstance(timeout, dict):
         for key, label in (
             ("execution_phase", "执行阶段"), ("script_path", "SQL 脚本"),
-            ("elapsed_ms", "耗时（毫秒）"), ("effective_timeout_seconds", "生效超时（秒）"),
+            ("elapsed_ms", "耗时（毫秒）"), ("script_timeout_seconds", "脚本上限（秒）"),
+            ("timeout_seconds", "应用上限（秒）"), ("effective_timeout_seconds", "生效超时（秒）"),
             ("cancellation_status", "取消状态"), ("connection_status", "连接状态"),
-            ("mechanism", "驱动或数据库报告机制"),
+            ("mechanism", "驱动或数据库报告机制"), ("cancellation_reason", "取消原因"),
         ):
             if timeout.get(key) is not None:
                 fields.append((label, str(timeout[key])))

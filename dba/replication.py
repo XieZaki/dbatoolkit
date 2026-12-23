@@ -7,6 +7,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from typing import Any
 
+from dba.collectors import record_collection_gaps, sample_evidence
 from dba.core import DatabaseInstance, DatabaseType, DiagnosticReport, Finding, Severity
 from dba.replication_collectors import (
     REPLICATION_PARSER_CONTRACTS,
@@ -126,10 +127,7 @@ def _sample_ok(evidence: ReplicationEvidence, *names: str) -> bool:
 
 
 def _sample_payload(evidence: ReplicationEvidence) -> list[dict[str, Any]]:
-    return [{"collector": row.collector_name, "success": row.success,
-             "row_count": row.row_count, "truncated": row.truncated,
-             "error_type": row.error_type, "error_message": row.error_message,
-             "vendor_error": row.database_error}
+    return [{**sample_evidence(row), "vendor_error": row.database_error}
             for row in evidence.samples]
 
 
@@ -543,7 +541,8 @@ def diagnose_replication(adapter: Any, policy: ReplicationPolicy = DEFAULT_REPLI
         ))
     required_samples = [sample for sample in evidence.samples
                         if sample.collector_name in evidence.required_collectors]
-    required_ok = bool(required_samples) and all(sample.success and not sample.truncated for sample in required_samples)
+    required_ok = (len(required_samples) == len(evidence.required_collectors)
+                   and all(sample.success and not sample.truncated for sample in required_samples))
     all_ok = all(sample.success and not sample.truncated for sample in evidence.samples)
     if not required_ok:
         state["issues"].append(_issue("REQUIRED_EVIDENCE_MISSING", "WARNING",
@@ -613,6 +612,7 @@ def diagnose_replication(adapter: Any, policy: ReplicationPolicy = DEFAULT_REPLI
                "version_profile": asdict(resolved),
                "quality": ([] if all_ok else ["Replication evidence is unavailable or truncated."]),
                "toolkit_executed": "NO"}
+    record_collection_gaps(details, evidence.required_collectors, {})
     return ReplicationReport(instance, datetime.now(timezone.utc), "replication", findings,
                              summary, tuple(members), tuple(lags), state["backlog"], tuple(issues),
                              actions, (), details)

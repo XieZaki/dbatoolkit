@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
-from dba.collectors import CollectorResult
+from dba.collectors import CollectorResult, sample_evidence
 from dba.core import DatabaseInstance, DatabaseType
 from dba.database_errors import sanitize_vendor_text
 from dba.errors import ToolkitError
@@ -102,7 +102,8 @@ def _query_failure(
         top_sql_category = "PERMISSION_DENIED"
     elif (category == "TIMEOUT" and isinstance(timeout, dict)
           and timeout.get("execution_phase") in ("Execute", "Fetch")
-          and timeout.get("mechanism") in _QUERY_TIMEOUT_MECHANISMS
+          and (timeout.get("mechanism") in _QUERY_TIMEOUT_MECHANISMS
+               or result.error_type in ("ExecuteTimeout", "FetchTimeout"))
           and native.get("vendor_code") != 1222):
         limitation = Limitation.COLLECTOR_TIMEOUT
         top_sql_category = "TIMEOUT"
@@ -183,6 +184,7 @@ def _mysql_counter(value: Any) -> int | None:
 class SQLServerTopSQLCollector:
     def __init__(self, adapter: SQLServerAdapter, profile: ResolvedDiagnosticProfile) -> None:
         self.adapter = adapter
+        self.samples: list[dict[str, Any]] = []
         if (profile.db_type != DatabaseType.SQLSERVER or profile.feature != "top-sql"
                 or profile.version_status != VersionStatus.VERIFIED
                 or profile.support_state != SupportState.SUPPORTED
@@ -193,6 +195,7 @@ class SQLServerTopSQLCollector:
         self.profile = profile
 
     def collect(self, instance: DatabaseInstance, metric: str = "cpu_time", top_n: int = 10) -> TopSQLResult:
+        self.samples = []
         if instance != self.adapter.instance:
             raise ToolkitError("InstanceMismatch", "Collector and adapter must refer to the same instance.")
         if metric not in METRICS:
@@ -205,6 +208,7 @@ class SQLServerTopSQLCollector:
                 or self.profile.runtime_variant not in metadata.runtime_variants):
             raise ToolkitError("ProfileRegistryMismatch", "Top SQL Registry route does not match the resolved profile.")
         result = self.adapter.execute_readonly(script, top_sql_parameters=(top_n, metric))
+        self.samples.append(sample_evidence(result))
         now = result.finished_at or datetime.now(timezone.utc)
         metric_name, unit = METRICS[metric]
         limitations: list[Limitation] = [Limitation.COUNTER_EPOCH_UNKNOWN,
@@ -317,6 +321,7 @@ class PostgreSQLTopSQLCollector:
 
     def __init__(self, adapter: PostgreSQLAdapter, profile: ResolvedDiagnosticProfile) -> None:
         self.adapter = adapter
+        self.samples: list[dict[str, Any]] = []
         if (profile.db_type != DatabaseType.POSTGRESQL or profile.feature != "top-sql"
                 or profile.version_status != VersionStatus.VERIFIED
                 or profile.support_state != SupportState.SUPPORTED
@@ -345,6 +350,7 @@ class PostgreSQLTopSQLCollector:
 
     def collect(self, instance: DatabaseInstance, metric: str = "total_exec_time",
                 top_n: int = 10) -> TopSQLResult:
+        self.samples = []
         if instance != self.adapter.instance:
             raise ToolkitError("InstanceMismatch", "Collector and adapter must refer to the same instance.")
         if metric not in POSTGRESQL_METRICS or metric not in POSTGRESQL_TOP_SQL_METRICS:
@@ -364,6 +370,7 @@ class PostgreSQLTopSQLCollector:
                                    f"PostgreSQL Top SQL Registry route does not match {name}.")
 
         source = self.adapter.execute_readonly(scripts["top_sql_source"])
+        self.samples.append(sample_evidence(source))
         if not source.success:
             status, visibility, limitation, database_error = _query_failure(source)
             return self._result(instance, metric, status, visibility, (limitation,),
@@ -402,6 +409,7 @@ class PostgreSQLTopSQLCollector:
             "identity_unavailable_rows": 0,
         }
         data = self.adapter.execute_top_sql_readonly(scripts["top_sql"], top_n, metric)
+        self.samples.append(sample_evidence(data))
         timestamp = data.finished_at
         if not data.success:
             status, visibility, limitation, database_error = _query_failure(data)
@@ -417,6 +425,7 @@ class PostgreSQLTopSQLCollector:
             limitations.extend((Limitation.COUNTER_EPOCH_UNKNOWN, Limitation.SOURCE_UNAVAILABLE))
         else:
             info = self.adapter.execute_readonly(scripts["top_sql_info"])
+            self.samples.append(sample_evidence(info))
             if info.success and not info.truncated and len(info.rows) == 1:
                 info_row = info.rows[0]
                 metadata["stats_reset"] = info_row.get("stats_reset")
@@ -496,6 +505,7 @@ class MySQLTopSQLCollector:
 
     def __init__(self, adapter: MySQLAdapter, profile: ResolvedDiagnosticProfile) -> None:
         self.adapter = adapter
+        self.samples: list[dict[str, Any]] = []
         if (profile.db_type != DatabaseType.MYSQL or profile.feature != "top-sql"
                 or profile.version_status != VersionStatus.VERIFIED
                 or profile.support_state != SupportState.SUPPORTED
@@ -524,6 +534,7 @@ class MySQLTopSQLCollector:
 
     def collect(self, instance: DatabaseInstance, metric: str = "sum_timer_wait",
                 top_n: int = 10) -> TopSQLResult:
+        self.samples = []
         if instance != self.adapter.instance:
             raise ToolkitError("InstanceMismatch", "Collector and adapter must refer to the same instance.")
         if not isinstance(metric, str) or metric not in MYSQL_METRICS or metric not in MYSQL_TOP_SQL_METRICS:
@@ -546,6 +557,7 @@ class MySQLTopSQLCollector:
                                    f"MySQL Top SQL Registry route does not match {name}.")
 
         source = self.adapter.execute_readonly(scripts["top_sql_source"])
+        self.samples.append(sample_evidence(source))
         if not source.success:
             status, visibility, limitation, database_error = _query_failure(source)
             return self._result(instance, metric, status, visibility, (limitation,),
@@ -594,6 +606,7 @@ class MySQLTopSQLCollector:
             limitations.append(Limitation.SOURCE_COVERAGE_INCOMPLETE)
 
         data = self.adapter.execute_top_sql_readonly(scripts["top_sql"], top_n, metric)
+        self.samples.append(sample_evidence(data))
         timestamp = data.finished_at
         if not data.success:
             status, visibility, limitation, database_error = _query_failure(data)
@@ -606,6 +619,7 @@ class MySQLTopSQLCollector:
 
         source_error = None
         info = self.adapter.execute_readonly(scripts["top_sql_info"])
+        self.samples.append(sample_evidence(info))
         if info.success and not info.truncated and len(info.rows) == 1:
             info_row = info.rows[0]
             digest_lost = _mysql_counter(info_row.get("digest_lost"))
@@ -698,6 +712,7 @@ class OracleTopSQLCollector:
 
     def __init__(self, adapter: OracleAdapter, profile: ResolvedDiagnosticProfile) -> None:
         self.adapter = adapter
+        self.samples: list[dict[str, Any]] = []
         if (profile.db_type != DatabaseType.ORACLE or profile.feature != "top-sql"
                 or profile.version_status != VersionStatus.VERIFIED
                 or profile.support_state != SupportState.SUPPORTED
@@ -730,6 +745,7 @@ class OracleTopSQLCollector:
 
     def collect(self, instance: DatabaseInstance, metric: str = "cpu_time",
                 top_n: int = 10) -> TopSQLResult:
+        self.samples = []
         if instance != self.adapter.instance:
             raise ToolkitError("InstanceMismatch", "Collector and adapter must refer to the same instance.")
         if not isinstance(metric, str) or metric not in ORACLE_METRICS or metric not in ORACLE_TOP_SQL_METRICS:
@@ -765,6 +781,7 @@ class OracleTopSQLCollector:
                     or context_metadata.max_rows != 2):
                 raise ToolkitError("ProfileRegistryMismatch", "Oracle Top SQL container route does not match the profile.")
             context = self.adapter.execute_readonly(context_script)
+            self.samples.append(sample_evidence(context))
             if not context.success:
                 status, visibility, limitation, database_error = _query_failure(context)
                 return self._result(instance, metric, status, visibility, Completeness.UNKNOWN,
@@ -797,6 +814,7 @@ class OracleTopSQLCollector:
             source_metadata.update({"container_id": con_id, "container_name": con_name})
 
         result = self.adapter.execute_top_sql_readonly(script, top_n, metric, con_id=con_id)
+        self.samples.append(sample_evidence(result))
         timestamp = result.finished_at or datetime.now(timezone.utc)
         if not result.success:
             status, visibility, limitation, database_error = _query_failure(result)

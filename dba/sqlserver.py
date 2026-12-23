@@ -15,11 +15,14 @@ from dba.capabilities import ServerCapabilities
 from dba.collectors import CollectorResult
 from dba.core import DatabaseInstance, DatabaseType
 from dba.credentials import CredentialProvider, Mode, validate_monitoring_credential
+from dba.database_errors import normalize_sqlserver_error
 from dba.errors import (
     ToolkitError,
     client_sql_deadline_error,
     database_error_log_fields,
+    deadline_interrupt_error,
     driver_error,
+    record_query_cleanup,
     set_database_error_connection_status,
     sqlserver_connection_error,
 )
@@ -27,7 +30,7 @@ from dba.inventory import ValidationError
 from dba.logging import SENSITIVE, configure_logging, redact
 from dba.registry import SqlScript, SqlScriptRegistry, bind_sql_text_limit, fetch_bounded_rows
 from dba.settings import SQLServerSettings
-from dba.sql_timeout import SqlDeadline, SqlDeadlineExpired
+from dba.sql_timeout import DeadlineInterrupt, InterruptOutcome, SqlDeadline, SqlDeadlineExpired
 
 
 class Cursor(Protocol):
@@ -113,6 +116,7 @@ class SQLServerAdapter(Adapter):
         self._password = ""
         self._ready = False
         self._version = ""
+        self.preflight_server_info: CollectorResult | None = None
         self.preflight_checks: dict[str, bool] = {}
         self.privilege_classification: dict[str, Any] = {}
         self.capabilities: ServerCapabilities | None = None
@@ -192,7 +196,7 @@ class SQLServerAdapter(Adapter):
             self.preflight_checks["connect"] = True
             from dba.preflight import SQLServerMonitorPreflight
 
-            SQLServerMonitorPreflight().check(self)
+            self.preflight_server_info = SQLServerMonitorPreflight().check(self)
             self._ready = True
         except ToolkitError as exc:
             error = exc
@@ -241,6 +245,7 @@ class SQLServerAdapter(Adapter):
         self._password = ""
         self._version = ""
         self.capabilities = None
+        self.preflight_server_info = None
         self.odbc_driver = None
         ok = True
         if connection is not None:
@@ -416,6 +421,29 @@ class SQLServerAdapter(Adapter):
         return self._run(script, (ET.tostring(payload, encoding="unicode"), database_name,
                                   database_name, database_id), lock_database=database_name)
 
+    def _fetch_interrupt(self, deadline: SqlDeadline, cursor: Cursor) -> DeadlineInterrupt:
+        connection = self._connection
+        cancel = getattr(cursor, "cancel", None)
+
+        def interrupt() -> InterruptOutcome:
+            try:
+                if (connection is None or self._connection is not connection
+                        or getattr(cursor, "connection", None) is not connection):
+                    return InterruptOutcome("fetch_cancel_skipped_identity_changed")
+                if not callable(cancel):
+                    return InterruptOutcome("fetch_cancel_unavailable")
+                cancel()
+            except Exception as exc:
+                # The driver can report a second ODBC error from SQLCancel.
+                native = normalize_sqlserver_error(exc, (self._password,), self.odbc_driver or "pyodbc")
+                reason = f"fetch_cancel_failed_sqlstate_{native.sqlstate or 'unknown'}"
+                if native.vendor_code is not None:
+                    reason += f"_code_{native.vendor_code}"
+                return InterruptOutcome(reason, "ODBC_CURSOR_CANCEL", failed=True)
+            return InterruptOutcome("fetch_cancel_requested_server_stop_unconfirmed", "ODBC_CURSOR_CANCEL")
+
+        return DeadlineInterrupt(deadline, interrupt)
+
     def _run(
         self, script: SqlScript, parameters: tuple[Any, ...] | None = None,
         *, lock_database: str | None = None,
@@ -432,6 +460,7 @@ class SQLServerAdapter(Adapter):
         authorized = False
         execution_phase = "Execute"
         deadline: SqlDeadline | None = None
+        interrupt: DeadlineInterrupt | None = None
         try:
             self.registry.authorize(script, DatabaseType.SQLSERVER)
             authorized = True
@@ -465,10 +494,13 @@ class SQLServerAdapter(Adapter):
                 raise ToolkitError("InvalidResult", "Read-only script returned no rowset.")
             columns = [str(item[0]) for item in cursor.description]
             execution_phase = "Fetch"
-            bounded = fetch_bounded_rows(
-                cursor, script.metadata.max_rows, script.metadata.max_result_bytes,
-                deadline=deadline,
-            )
+            interrupt = self._fetch_interrupt(deadline, cursor)
+            with interrupt:
+                bounded = fetch_bounded_rows(
+                    cursor, script.metadata.max_rows, script.metadata.max_result_bytes,
+                    deadline=deadline,
+                )
+            deadline.require_remaining("Fetch")
             truncated = bounded.truncated
             result_bytes = bounded.result_bytes
             rows = tuple(self._safe_value(dict(zip(columns, row, strict=True))) for row in bounded.rows)
@@ -516,25 +548,31 @@ class SQLServerAdapter(Adapter):
             error = ToolkitError("QueryInterrupted", "Query interrupted.")
             raise
         finally:
+            if interrupt and interrupt.outcome and error:
+                error = deadline_interrupt_error(error, interrupt.outcome)
+            cursor_status = "NOT_OPENED"
             if cursor is not None:
                 try:
                     cursor.close()
+                    cursor_status = "SUCCESS"
                 except Exception:
+                    cursor_status = "FAILED"
                     error = error or ToolkitError("CleanupFailed", "Query cursor cleanup failed.")
             if error is not None:
                 rows = ()
                 truncated = False
                 result_bytes = 0
                 close_ok = self._close()
-                set_database_error_connection_status(error, "DISCARDED" if close_ok else "UNKNOWN")
+                record_query_cleanup(error, cursor_status, close_ok)
             details: dict[str, Any] = {"row_count": len(rows), "truncated": truncated,
                                        "result_bytes": result_bytes}
             if authorized:
+                details["script_timeout_seconds"] = script.metadata.timeout_seconds
+                details["effective_timeout_seconds"] = self.settings.effective_sql_timeout(script.metadata.timeout_seconds)
                 details.update(
                     {
                         "sql_sha256": hashlib.sha256(script.text.encode("utf-8")).hexdigest(),
-                        "timeout_seconds": self.settings.effective_sql_timeout(
-                            script.metadata.timeout_seconds),
+                        "timeout_seconds": details["effective_timeout_seconds"],
                         "max_rows": script.metadata.max_rows,
                         "max_result_bytes": script.metadata.max_result_bytes,
                     }

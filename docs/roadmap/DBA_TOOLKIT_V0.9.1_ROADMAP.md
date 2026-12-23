@@ -285,3 +285,8 @@ Deferral is not cancellation. These items remain in the Backlog with explicit re
 ## 13. Explicit exclusions
 
 No Web UI, microservice, continuous telemetry, online dependency, remote profile/SQL download, cloud analysis API, automatic updater, database-side installation, arbitrary SQL shell, automatic remediation, remote OS shell/SSH probe, host agent, or commercial-license-dependent default diagnostic source is part of this roadmap. Any future host-evidence integration requires a separate explicit design and approval.
+
+
+## V0.9.1 生产反馈补充 · V091-PG-SSL-SYNCREP-001
+
+2026-12-18 用户授权 PostgreSQL 连接错误与同步复制确认等待诊断。复用现有 Slow、SQL Registry 和报告，保留此前任务及发布边界。

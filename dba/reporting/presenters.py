@@ -55,7 +55,11 @@ from dba.reporting.normalizers import (
     display_slow_label,
     display_slow_value,
     display_slow_wait,
+    execution_status,
+    execution_summary,
     oracle_capacity_fields,
+    oracle_pdb_fields,
+    oracle_pdb_summary,
     oracle_session_label,
     postgresql_client_source,
     postgresql_server_version_num,
@@ -344,8 +348,7 @@ def _current_request_sections(
     sample = next((row for row in matching_samples if row.get("success") is True),
                   matching_samples[0] if matching_samples else None)
     if requests:
-        summary = (f"当前采集到 {len(requests)} 条活动请求。"
-                   "各采集器为顺序采样，不构成原子快照。")
+        summary = f"当前共采集到 {len(requests)} 条活动请求；各项数据依次采集，非同一时刻快照。"
     elif sample is not None and sample.get("success") is False:
         summary = "活动请求采集失败；本次不能据此判断实例没有活动 SQL。"
     elif sample is not None and sample.get("success") is True and not sample.get("truncated"):
@@ -1223,7 +1226,7 @@ def _recovery_section(incident: IncidentSummary, details: dict[str, Any], scenar
         "oracle": "SID、SERIAL#、INST_ID（适用时）、USERNAME、事务和 SQL 上下文",
     }.get(database_type, "会话标识、登录时间、用户、来源、事务及 SQL 上下文")
     safety_fields: tuple[tuple[str, str], ...] = (("人工身份复核", identity),
-                     ("处置风险", "终止不等于立即恢复；可能发生回滚并增加 I/O、日志/Undo 压力和应用错误。"),
+                     ("处置风险", "终止会话后不会立刻恢复：未提交事务会回滚，期间可能加重 I/O、日志/Undo 压力并让应用报错。"),
                      ("Toolkit 是否执行", "否"))
     if scenario == "slow" and database_type == "sqlserver":
         safety_fields += tuple((f"会话 {_session_id(row)} · 事务", sqlserver_root_transaction_label(row))
@@ -1237,17 +1240,17 @@ def _recovery_section(incident: IncidentSummary, details: dict[str, Any], scenar
         explicit_reason = (manual_action.get("reason")
                            if isinstance(manual_action, dict) else None)
         if scenario == "disk-growth":
-            reason = "空间诊断不会生成自动或破坏性修复操作。"
+            reason = "磁盘与空间检查只读，不生成清理或修复命令。"
         elif explicit_reason:
             reason = f"未生成具体命令：{display_slow_label(str(explicit_reason)) if scenario == 'slow' else explicit_reason}"
         elif incident.data_completeness != "COMPLETE":
-            reason = "完整 Profile 证据不完整；人工处置参考仍按根阻塞身份证据单独判定。"
+            reason = "部分采集项未完成；参考命令仍会单独按根阻塞身份判断。"
         elif scenario != "slow":
-            reason = "此诊断场景不适用会话处置参考命令。"
+            reason = "当前场景不生成会话终止参考命令。"
         elif not blocking_view(details).get("roots"):
-            reason = "未观察到已确认的根阻塞。"
+            reason = "未发现已确认的根阻塞。"
         else:
-            reason = "当前证据不足以生成安全的人工处置参考。"
+            reason = "当前信息不足，暂不生成参考命令。"
         return ReportSection("immediate-recovery", "Immediate Recovery", summary=reason,
                              fields=() if scenario == "slow" else
                              (("需要 DBA 审批", "如后续决定处置，必须先经 DBA 审核"),
@@ -1267,8 +1270,8 @@ def _recovery_section(incident: IncidentSummary, details: dict[str, Any], scenar
                                      action.reference_command, "sql", True)
                      for action in actions)
     return ReportSection("immediate-recovery", "Immediate Recovery", severity="WARNING",
-                         summary="以下仅为基于历史采样的参考文本；执行前必须重新核对会话身份。Toolkit 未执行。"
-                                 "回滚耗时未知，终止大事务可能增加日志占用、I/O 压力并引发应用错误。",
+                         summary="以下命令只是按采样结果生成的参考文本，工具不会执行。动手前请先重新核对会话身份；"
+                                 "大事务回滚耗时无法预估，可能加重日志和 I/O 压力并导致应用报错。",
                          fields=safety_fields,
                          tables=(table,) if table else (), code_blocks=commands)
 
@@ -1276,10 +1279,12 @@ def _recovery_section(incident: IncidentSummary, details: dict[str, Any], scenar
 def _quality_section(report: DiagnosticReport, incident: IncidentSummary,
                      details: dict[str, Any]) -> ReportSection:
     quality = []
-    for sample in details.get("samples", []):
+    for sample in details.get("samples", details.get("collector_results", [])):
+        if "samples" not in details and not execution_status(sample):
+            continue
         if not isinstance(sample, dict):
             continue
-        name = sample.get("collector", sample.get("source", "unknown"))
+        name = sample.get("collector") or sample.get("source") or sample.get("collector_name", "unknown")
         success = bool(sample.get("success", True))
         truncated = bool(sample.get("truncated", False))
         collector = str(name)
@@ -1292,10 +1297,18 @@ def _quality_section(report: DiagnosticReport, incident: IncidentSummary,
         impact = (sample.get("error_message") or sample.get("error_type") or
                   ("Collector row limit reached" if truncated else "—"))
         if report.scenario == "slow" and str(impact).casefold() in {"—", "unknown", "n/a"}:
-            impact = ("采集失败，影响范围尚未评估" if not success else
-                      "已达到采集行数上限" if truncated else "尚未评估")
+            impact = ("采集失败，影响暂未确定" if not success else
+                      "已达行数上限，结果可能被截断" if truncated else "—")
+        if "derived_from" in sample:
+            impact = f"复用快照 {sample['derived_from']}"
         database_error = sample.get("database_error")
-        if report.scenario == "slow" and not success and isinstance(database_error, dict):
+        if not success and (execution := execution_status(sample)):
+            status = execution
+            impact = execution_summary(sample, report.instance.db_type.value, details)
+        elif not success and (report.scenario in {"replication", "top-sql", "memory-grant"} or name == "reconnect"):
+            status = sample.get("collection_status", "FAILED")
+            impact = execution_summary(sample, report.instance.db_type.value, details)
+        elif report.scenario == "slow" and not success and isinstance(database_error, dict):
             vendor_fields = [
                 f"{label}={database_error[key]}" for key, label in (
                     ("error_category", "错误分类"), ("driver", "驱动"),
@@ -1315,6 +1328,11 @@ def _quality_section(report: DiagnosticReport, incident: IncidentSummary,
             message = database_error.get("message")
             if isinstance(message, str) and message and message not in str(impact):
                 vendor_fields.append(message)
+            if database_error.get("classification") == "MONITORING_OBJECT_UNAVAILABLE":
+                status = "监控视图不可见"
+                guidance = database_error.get("guidance")
+                if guidance and guidance not in str(impact):
+                    vendor_fields.append(guidance)
             if vendor_fields:
                 impact = f"{impact} {' · '.join(vendor_fields)}"
         quality.append({"collector": name, "status": status,
@@ -1323,6 +1341,10 @@ def _quality_section(report: DiagnosticReport, incident: IncidentSummary,
                         "finished": _local_time(sample.get("finished_at")), "rows": sample.get("row_count")})
     sampled = {str(item.get("collector", item.get("source", "unknown")))
                for item in details.get("samples", []) if isinstance(item, dict)}
+    for name, gap in details.get("collection_skips", {}).items():
+        sampled.add(name)
+        quality.append({"collector": name, "status": "依赖失败" if gap["status"] == "DEPENDENCY_FAILED" else "未执行",
+                        "impact": gap["reason"]})
     for name in details.get("required_unavailable", []):
         if name not in sampled:
             quality.append({"collector": name, "status": "MISSING_REQUIRED",
@@ -1332,6 +1354,8 @@ def _quality_section(report: DiagnosticReport, incident: IncidentSummary,
             quality.append({"collector": name, "status": "OPTIONAL_UNAVAILABLE",
                             "impact": "Optional context was not collected."})
     for name in details.get("supplemental_not_collected", []):
+        if name in sampled:
+            continue
         quality.append({"collector": name, "status": "NOT_COLLECTED",
                         "impact": "应急初报后未采集；不表示查询失败。"})
     for note in details.get("quality", []):
@@ -1368,7 +1392,7 @@ def _quality_section(report: DiagnosticReport, incident: IncidentSummary,
         summary += (f" 必需证据：{incident.required_evidence_status}。"
                     f"可选证据：{incident.optional_evidence_status}。")
     if details.get("incomplete"):
-        summary += " 当前采样不完整；未发现异常不代表异常不存在。"
+        summary += " 这次采集不完整，没看到异常不代表真的没问题。"
     return ReportSection("collection-quality", "Collection Quality", summary=summary,
                          tables=(table,) if table else ())
 
@@ -1445,9 +1469,9 @@ def _slow_problem_sections(report: DiagnosticReport, incident: IncidentSummary,
         findings.insert(0, Finding("LOCK_WAIT", Severity.WARNING, {},
                                   "复核原生锁等待及阻塞采集状态。"))
     if not findings:
-        return [ReportSection("diagnosis-result", "本次诊断结论", summary=(
-            "现有采样未识别出性能异常。" if incident.status == "HEALTHY" and
-            incident.data_completeness == "COMPLETE" else "现有证据不足，无法确认当前性能问题。"))]
+        return [ReportSection("diagnosis-result", "诊断结论", summary=(
+            "这次采样没有发现明显异常。" if incident.status == "HEALTHY" and
+            incident.data_completeness == "COMPLETE" else "当前信息不足，暂时判断不了问题原因。"))]
     sections = []
     for index, finding in enumerate(findings[:policy.max_wait_rows], 1):
         title = display_finding(finding.title)
@@ -1455,10 +1479,10 @@ def _slow_problem_sections(report: DiagnosticReport, incident: IncidentSummary,
         count = _first(finding.evidence, "count", "active_requests", "active_queries", "active_statements")
         conclusion = f"活动请求 {count} 条。" if finding.title == "HIGH_CONCURRENCY" and type(count) is int else ""
         cause_label = "发生原因"
-        cause = "现有证据尚不能确定根因。"
-        evidence = "见对应的活动请求、事务或采集质量记录。"
-        uncertainty = "单次采样不能说明问题的持续趋势。"
-        confidence = "部分确认" if incident.data_completeness != "COMPLETE" else "已确认观测结果"
+        cause = "目前还不能确定根因。"
+        evidence = "见下方活动请求、事务或采集记录。"
+        uncertainty = "这只是一次快照，看不出后续趋势。"
+        confidence = "部分确认" if incident.data_completeness != "COMPLETE" else "已按当前快照观察到"
         if finding.title == "INNODB_LOCK_WAIT":
             conclusion = (f"{incident.impact['innodb_lock_wait_sessions']} 个会话已核验处于 InnoDB LOCK WAIT。")
             cause = "阻塞会话总数未知；未取得完整阻塞关系。"
@@ -1473,7 +1497,7 @@ def _slow_problem_sections(report: DiagnosticReport, incident: IncidentSummary,
             root_position_confirmed = False
             if sqlserver:
                 cause_label = "根阻塞关联证据"
-                cause = "当前证据尚不能核验根会话与未结束事务的关联。"
+                cause = "还不能确认这个会话和未结束事务是不是同一个。"
             roots = _dict_rows(details.get("roots"))
             roots_shown = [sid for row in roots[:policy.max_root_blockers]
                            if (sid := _session_id(row)) is not None]
@@ -1539,13 +1563,13 @@ def _slow_problem_sections(report: DiagnosticReport, incident: IncidentSummary,
                 position = (f"会话 {session_id} 已确认处于阻塞链根节点" if root_position_confirmed else
                             f"会话 {session_id} 是根阻塞候选")
                 cause = (f"{position}，并关联到已核验的未结束事务 {root.get('transaction_id')}。"
-                         "事务内实际取得锁的具体语句尚无法确认。")
+                         "暂时看不出事务里具体是哪条语句拿的锁。")
                 requests = _dict_rows(details.get("all_requests"))
                 if any(row.get("session_id") == root.get("session") and row.get("command") == "WAITFOR"
                        for row in requests):
-                    uncertainty = "根会话当前语句为 WAITFOR，事务内获取锁的具体语句暂无法确认。"
+                    uncertainty = "根会话当前在执行 WAITFOR，暂时看不出之前是哪条语句拿的锁。"
                 else:
-                    uncertainty = "当前请求与事务属于现场证据，获取锁的具体语句暂无法确认。"
+                    uncertainty = "只能看到当前请求和事务，暂时看不出之前是哪条语句拿的锁。"
         elif finding.title in {"LONG_RUNNING_SQL", "WAITING_SQL"}:
             rows = _dict_rows(_first(finding.evidence, "requests", "queries", "sessions"))
             sessions = list(dict.fromkeys(sid for row in rows if (sid := _session_id(row)) is not None))
@@ -1573,8 +1597,8 @@ def _slow_problem_sections(report: DiagnosticReport, incident: IncidentSummary,
         sections.append(ReportSection(
             f"diagnosis-problem-{index:03d}", title, severity=finding.severity.value,
             fields=(("严重程度", severity), ("诊断结论", conclusion), (cause_label, cause),
-                    ("影响范围", impact), ("诊断依据", evidence), ("可信程度", confidence),
-                    ("不确定因素", uncertainty), ("建议操作", display_slow_label(finding.recommendation)))))
+                    ("影响范围", impact), ("依据", evidence), ("确定程度", confidence),
+                    ("待确认项", uncertainty), ("建议操作", display_slow_label(finding.recommendation)))))
     if len(findings) > len(sections):
         sections.append(ReportSection("diagnosis-result", "诊断展示范围",
                                       summary=_omitted(len(findings), len(sections), "findings")))
@@ -1991,6 +2015,8 @@ def _wb_wait(engine: str, row: dict[str, Any] | None) -> str:
         if engine == "mysql" and row.get("workbench_innodb_lock_wait"):
             return "InnoDB 锁等待"
         return "—"
+    if engine == "postgresql" and row.get("wait_event_type") == "IPC" and event == "SyncRep":
+        return "IPC · SyncRep（同步复制确认等待）"
     shown = display_slow_wait(str(event))
     if engine == "oracle" and row.get("workbench_wait_source"):
         return f"{shown}（{row['workbench_wait_source']}）"
@@ -2015,6 +2041,8 @@ def _workbench_collection_state(details: dict[str, Any], collector: str) -> str:
         if row.get("success") is True:
             return "采样截断" if row.get("truncated") else ""
         error = row.get("database_error") or {}
+        if error.get("classification") == "MONITORING_OBJECT_UNAVAILABLE":
+            return "监控视图不可见"
         return {"TIMEOUT": "采集超时", "PERMISSION_DENIED": "功能受限", "CANCELLED_CONFIRMED": "查询已取消"}.get(
             str(error.get("error_category")), "采集失败")
     return "未采集"
@@ -2204,6 +2232,8 @@ def _slow_workbench_sections(report: DiagnosticReport, details: dict[str, Any],
         if row.get("wait_event_type") == "Client":
             return f"客户端等待 · {row.get('wait_event') or '事件未知'}"
         if row.get("wait_event_type"):
+            if row["wait_event_type"] == "IPC" and row.get("wait_event") == "SyncRep":
+                return _wb_wait("postgresql", row)
             return f"{row['wait_event_type']} · {row.get('wait_event') or '事件未知'}"
         return "未知（无可见等待事件）"
 
@@ -2850,7 +2880,7 @@ def _slow_workbench_sections(report: DiagnosticReport, details: dict[str, Any],
     if unverified_sql:
         sections.append(ReportSection(
             "wb-unverified-sql", "未归属当前 SQL 的请求文本",
-            summary="这些文本保留为原始请求观察。线程或身份未核验的语句不是根会话当前 SQL；Sleep 会话上已核验的文本只作为历史 SQL。",
+            summary="下面保留的是原始请求文本。线程或身份没对上的语句不是根会话当前 SQL；Sleep 会话上的文本只代表历史执行过的 SQL。",
             tables=(ReportTable(("归属", "Session / Request", "SQL 文本", "身份状态"), tuple(unverified_sql)),)))
 
     victims_by_root = {sid: descendants(sid) for sid in root_ids}
@@ -2915,7 +2945,7 @@ def _slow_workbench_sections(report: DiagnosticReport, details: dict[str, Any],
                         and not pg_verified_row(sid, session_by_id.get(sid, {})) else previous_sql(sid))
         if engine == "sqlserver":
             fields.append(("最近批处理来源", "sys.dm_exec_connections.most_recent_sql_handle；"
-                           "上下文参考，不等于获取锁的 SQL，不据此推断锁源头。"))
+                           "仅作参考，不一定就是拿锁的 SQL。"))
         if text in _WB_STATES:
             fields.append((source, text))
         else:
@@ -3036,6 +3066,8 @@ def _slow_workbench_sections(report: DiagnosticReport, details: dict[str, Any],
         if lock.get("object_name"):
             label += " · " + ".".join(str(lock[field]) for field in
                                       ("database_name", "object_schema", "object_name") if lock.get(field))
+        elif lock.get("candidate_table"):
+            label += f" · 等待 SQL 候选（未核验） {lock['candidate_schema']}.{lock['candidate_table']}"
         oracle_locks.setdefault(key, []).append(label)
     for sid in victims[:policy.max_blocked_requests]:
         request = request_for(sid)
@@ -3279,14 +3311,14 @@ def _slow_workbench_sections(report: DiagnosticReport, details: dict[str, Any],
         if wait_complete and count >= _WB_CONTENTION_MIN_REQUESTS:
             contention.append(f"{label} {count} 个请求")
     if not requests_complete:
-        judgement = "活动请求采样不完整，不给出数据库侧资源判断。"
+        judgement = "活动请求采样不完整，暂不判断数据库资源压力。"
     elif wait_limit:
-        judgement = f"等待证据受限：{wait_limit}。单次采样无法确认总体竞争情况。"
+        judgement = f"等待信息不全（{wait_limit}），这次快照判断不了整体竞争情况。"
     elif contention:
-        judgement = (f"数据库侧观测到资源竞争迹象：{'，'.join(contention)}。"
-                     "请结合 Zabbix 或主机 CPU、MEM、IO 监控人工核实；单次采样不能确认容量瓶颈。")
+        judgement = (f"看到资源竞争迹象：{'，'.join(contention)}。"
+                     "请结合主机 CPU、内存、IO 监控再核实，单次快照判断不了是否为容量瓶颈。")
     else:
-        judgement = "数据库侧未观测到足以判断资源瓶颈的竞争证据。"
+        judgement = "当前没看到明显的资源竞争。"
     sections.append(ReportSection("wb-resources", "数据库内部资源", summary=judgement, fields=(
         *resource_fields, ("并发", f"{len(requests)} 个活动请求" if requests_complete or engine == "sqlserver" else
                            f"已观察 {len(requests)} 个活动请求（部分证据）" if requests else "未知"),
@@ -3368,6 +3400,11 @@ def _slow_workbench_sections(report: DiagnosticReport, details: dict[str, Any],
                                       summary="阻塞采集达到行数上限"))
     capacity = details.get("session_capacity") or {}
     if engine == "oracle" and "status" in capacity:
+        if "pdb_overview" in capacity:
+            overview = oracle_pdb_fields(capacity)
+            sections.append(ReportSection("wb-pdb-overview", "PDB 会话概览", summary=oracle_pdb_summary(capacity),
+                                          fields=tuple((k, v) for k, v, _ in overview),
+                                          detail_fields=tuple((k, note) for k, _, note in overview)))
         oracle_metrics = oracle_capacity_fields(capacity)
         sections.append(ReportSection("wb-session-capacity", "会话容量",
                                       fields=tuple((k, v) for k, v, _ in oracle_metrics),
@@ -3486,12 +3523,51 @@ def _slow_plan_status_section(report: DiagnosticReport, details: dict[str, Any],
                      f"{access}（{scope}）" if scope and access.startswith("dba ") else access,
                      guidance))
         links.append((rank - 1, 1, f"#current-request-{index:03d}"))
-    summary = (f"显示 {len(rows)} / {len(requests)} 条请求。原生计划参考须先核对 SQL 身份与权限。")
+    summary = (f"显示 {len(rows)} / {len(requests)} 条请求。执行前请先核对 SQL 身份和权限。")
     table = ReportTable(("排序", "SQL 摘要", "Session / Request", "SQL 标识", "计划标识", "计划状态",
                          "运行统计", "独立获取方式", "原生命令（仅文本，人工审核执行）"), tuple(rows), cell_links=tuple(links))
     return ReportSection("plan-status", "当前 SQL 执行计划", summary=summary if rows else
                          "本次采样没有当前活动 SQL，不展示历史 SQL 的执行计划。",
                          tables=(table,) if rows else ())
+
+
+def _sync_sections(sync: dict[str, Any], limit: int) -> list[ReportSection]:
+    def show(value: Any) -> str:
+        return "未知" if value is None else str(value)
+
+    def group(row: dict[str, Any], keys: str) -> str:
+        return " / ".join(show(row.get(key)) for key in keys.split())
+
+    cfg = sync["settings"]
+    affected = len(sync["affected_pids"])
+    impact = f"{affected} 个会话" if sync["lock_complete"] else f"已确认 {affected} 个，锁证据不完整"
+    summary = (f"同步复制确认等待 {len(sync['waiters'])} 个会话，最长 SQL 运行时间 "
+               f"{_duration_ms(sync['max_sql_ms'])}，锁影响 {impact}。")
+    selected = sync["waiters"][:limit]
+    omitted = len(sync["waiters"]) - len(selected)
+    note = f"另有 {omitted} 个等待会话见配套 JSON。" if omitted else ""
+    tables = [ReportTable(("PID", "数据库", "SQL 运行时间", "锁源头", "直接 / 间接影响"),
+                          tuple((str(w["pid"]), show(w["datname"]), _duration_ms(w["duration_ms"]),
+                                 {True: "是", False: "否", None: "未确认"}[w["is_root"]],
+                                 group(w, "direct_count indirect_count")) for w in selected))]
+    if sync["senders"]:
+        tables.append(ReportTable(
+            ("PID / 应用 / 地址", "状态 / 同步角色 / 优先级", "发送 / 写入 / 刷盘 / 回放 LSN",
+             "分段字节差（发送 / 写入 / 刷盘 / 回放）", "写入 / 刷盘 / 回放延迟", "最近反馈"),
+            tuple((group(p, "pid application_name client_addr"), group(p, "state sync_state sync_priority"),
+                   group(p, "sent_lsn write_lsn flush_lsn replay_lsn"),
+                   group(p, "send_bytes write_bytes flush_bytes replay_bytes") +
+                   ("（位置顺序不一致）" if p.get("inconsistent") else ""),
+                   group(p, "write_lag flush_lag replay_lag"), show(p.get("reply_time"))) for p in sync["senders"])))
+    overview = [ReportSection("wb-sync-overview", "同步复制确认等待", summary=summary)] if sync["attention"] else []
+    return overview + [ReportSection("wb-sync-rep", "同步复制确认等待", summary=sync["observation"] + note,
+                          fields=(("复制采集", sync["status"]), ("工具会话 synchronous_commit / 来源",
+                                   group(cfg, "synchronous_commit commit_source")),
+                                  ("实例 synchronous_standby_names / 来源", group(cfg, "synchronous_standby_names standby_source")),
+                                  ("策略 / 所需数量", group(sync, "strategy required")),
+                                  ("当前 WAL", show(cfg["current_lsn"])), ("注意事项", sync["caution"]),
+                                  ("延迟说明", "这里的延迟不是等待时长，也不能用来估算追上需要多久。")),
+                          tables=tuple(tables))]
 
 
 def _slow_sections(report: DiagnosticReport, incident: IncidentSummary,
@@ -3504,6 +3580,16 @@ def _slow_sections(report: DiagnosticReport, incident: IncidentSummary,
         concurrency = _sqlserver_concurrency_section(details, policy)
         if concurrency is not None:
             sections.append(concurrency)
+    if details.get("sync_rep"):
+        sections.extend(_sync_sections(details["sync_rep"], policy.max_related_sessions))
+    ssl = details.get("effective_connection", {})
+    if "driver_sslmode" in ssl:
+        used = {True: "是", False: "否", None: "未确认"}[ssl["ssl_in_use"]]
+        sections.append(ReportSection("wb-ssl", "PostgreSQL SSL", fields=(
+            ("配置 sslmode", ssl["configured_sslmode"] or "未显式配置"),
+            ("来源", {"inventory": "实例", "settings": "全局配置", "default": "工具默认值"}.get(
+                ssl["sslmode_source"], "运行时")), ("驱动 sslmode", ssl["driver_sslmode"] or "未传递"),
+            ("实际使用 SSL", used))))
     sections.extend(_slow_resource_sections(report, details, policy))
     sections.append(_slow_plan_status_section(report, details, policy))
     sections.extend(_slow_workbench_sections(report, details, policy))
@@ -3567,7 +3653,7 @@ def _slow_sections(report: DiagnosticReport, incident: IncidentSummary,
                                             ("Identity recheck", ("identity_recheck",))),
                             priority_states)
     sections.append(ReportSection("priority-candidates", "Priority Review Candidates",
-                                  summary="候选仅用于人工核查，不代表 Toolkit 已验证当前会话身份或建议自动终止。",
+                                  summary="仅供参考排查；工具未核验实时会话身份，也不会自动终止会话。",
                                   tables=(priority_table,) if priority_table else ()))
     triage = details.get("performance_triage")
     if isinstance(triage, dict):
@@ -3624,7 +3710,7 @@ def _slow_sections(report: DiagnosticReport, incident: IncidentSummary,
         triage_summary = (f"快照时间：{triage.get('snapshot_time') or '未知'}；"
                           f"总体状态：{display_slow_label(triage.get('status') or 'UNKNOWN')}；"
                           f"根因状态：{display_slow_label(triage.get('root_cause_status') or 'NOT_ESTABLISHED')}。"
-                          "核查排序不等于已确认根因。")
+                          "排在前面不一定就是根因。")
         sections.append(ReportSection(
             "performance-triage", "Performance Triage", summary=triage_summary,
             fields=tuple(("Evidence limitation", display_slow_label(str(reason)))
@@ -4113,12 +4199,8 @@ def _diagnostic_timing_section(timings: Mapping[str, object], placeholders: Mapp
         value = timings.get(key, timings.get("report_write_ms") if key == "report_write_duration_ms" else None)
         fields.append((label, placeholders.get(key, f"{value} ms" if type(value) is int else "未测量")))
     return ReportSection(
-        "diagnostic-timing", "诊断流程耗时", collapsed=True, fields=tuple(fields),
-        summary="采集阶段从应急采集开始计至采集结束，含期间交错的数据处理和分诊。"
-                "完整流程从加载 Inventory 前计至诊断组装结束，含连接准备和版本探测。"
-                "首次终端摘要也从加载 Inventory 前起算。写入从打开 HTML 文件计至正文刷新完成。"
-                "总耗时包含完整流程、HTML 组装和写入，截至同一刷新点。正耗时不足 1 毫秒时显示为 1 毫秒。"
-                "计时回填、文件关闭和 JSON 输出在计时终点之后。",
+        "diagnostic-timing", "诊断耗时", collapsed=True, fields=tuple(fields),
+        summary="本次报告各步骤耗时如下（单位：毫秒；不足 1 毫秒按 1 毫秒显示）。",
     )
 
 
@@ -4164,6 +4246,10 @@ def build_report_model(report: DiagnosticReport, incident: IncidentSummary,
     else:
         for parameter, evidence in details.get("diagnostic_configuration", {}).items():
             metadata_items.append((parameter, f"{evidence['value']} ({evidence['source']})"))
+    if build := details.get("toolkit_build"):
+        metadata_items.append(("Toolkit", f"{build['toolkit_version']} · 构建 {build['build_id'] or '未记录'}"))
+    if admission := details.get("account_security", {}).get("summary"):
+        metadata_items.append(("账号预检", admission))
     metadata: tuple[tuple[str, str], ...] = tuple(metadata_items)
     if report.scenario == "slow":
         # Keep the native counting unit when the shared incident contract aliases a metric.

@@ -283,7 +283,7 @@ def test_empty_or_partial_cli_triage_exposes_status_and_evidence_limits(
     assert any(expected_reason in reason for reason in triage["unknown_reasons"])
     assert expected_reason in console
     assert json_result["details"]["performance_triage"] == triage
-    expected_html = ("总体状态：未知", "本次未观测到分诊候选") if expected_status == "UNKNOWN" else (
+    expected_html = ("总体状态：未知", "本次没有分诊候选项") if expected_status == "UNKNOWN" else (
         "总体状态：部分可用", "阻塞证据来源 active_requests 已截断")
     assert all(fragment in html for fragment in expected_html)
 

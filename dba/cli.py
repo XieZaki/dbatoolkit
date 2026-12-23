@@ -15,7 +15,7 @@ from dba import __version__
 from dba.active_sql_collectors import SQLServerActiveSQLCollector
 from dba.active_sql_profiles import validate_active_sql_profiles
 from dba.active_sql_report import ActiveSQLDiagnosticReport, render_active_sql_human
-from dba.collectors import CollectorResult
+from dba.collectors import CollectorResult, reconnect_once, record_collection_gaps, sample_evidence
 from dba.connection import public_connection_settings, resolve_connection_settings
 from dba.core import DatabaseType, DiagnosticReport
 from dba.credential_session import (
@@ -95,6 +95,7 @@ from dba.presentation import (
     render_json,
     render_oracle_plan_human,
     render_oracle_session_resources,
+    render_top_sql_human,
     write_json_report,
 )
 from dba.registry import SqlScriptRegistry
@@ -108,8 +109,13 @@ from dba.reporting import (
     build_report_model,
     render_bounded,
 )
-from dba.reporting.normalizers import display_message, display_value
-from dba.runtime import RuntimeStatus, database_runtime_status, doctor, runtime_info
+from dba.reporting.normalizers import (
+    display_message,
+    display_value,
+    execution_status,
+    execution_summary,
+)
+from dba.runtime import RuntimeStatus, database_runtime_status, doctor, report_build, runtime_info
 from dba.settings import (
     MySQLSettings,
     OracleSettings,
@@ -221,22 +227,151 @@ class _CachedCredentialProvider(CredentialProvider):
         return self.credential
 
 
+_PREFLIGHT_SCOPES = {
+    DatabaseType.SQLSERVER: "服务器与当前数据库",
+    DatabaseType.POSTGRESQL: "角色与当前数据库",
+    DatabaseType.MYSQL: "当前账号授权与角色状态",
+    DatabaseType.ORACLE: "当前容器与会话用户",
+}
+
+
+def _admission(engine: DatabaseType, error_type: str = "") -> dict[str, Any]:
+    scope = _PREFLIGHT_SCOPES[engine]
+    if not error_type:
+        return {"admission_status": "ALLOWED", "scope": scope,
+                "classification": "NON_PRIVILEGED", "evidence_source": "monitor_preflight",
+                "summary": f"准入通过（{scope}），仅覆盖已检查项，不保证全部功能可用"}
+    reason = {
+        "UnsafeMonitoringAccount": "检测到写入或非监控操作能力",
+        "PrivilegedAccount": "检测到不符合监控策略的权限或角色",
+        "PrivilegeClassificationUnknown": "关键权限或角色未能核实",
+        "PreflightDenied": "未满足预检条件",
+    }.get(error_type, "连接或权限预检未完成")
+    denied = error_type in {"UnsafeMonitoringAccount", "PrivilegedAccount",
+                            "PrivilegeClassificationUnknown", "PreflightDenied"}
+    return {"admission_status": "DENIED" if denied else "NOT_VERIFIED",
+            "scope": scope, "read_only_verified": False,
+            "classification": "PRIVILEGED" if error_type == "PrivilegedAccount" else "UNKNOWN",
+            "reason": "WRITE_CAPABILITY" if error_type == "UnsafeMonitoringAccount" else error_type,
+            "summary": f"{'拒绝准入' if denied else '准入未核实'}（{scope}），{reason}"}
+
+
 def _account_security(adapter: Any) -> dict[str, Any]:
-    evidence = getattr(adapter, "privilege_classification", {})
-    classification = evidence.get("classification") if isinstance(evidence, dict) else None
-    if classification in {"NON_PRIVILEGED", "PRIVILEGED", "UNKNOWN"}:
-        return {"classification": classification, "evidence": evidence}
-    if isinstance(adapter, SQLServerAdapter) and evidence.get("master_guest_warning"):
-        return {
-            "classification": "NON_PRIVILEGED",
-            "evidence_source": "monitor_preflight",
-            "warning": True,
-            "master_guest_warning": evidence["master_guest_warning"],
-            "master_guest_rights": evidence["master_guest_rights"],
-        }
-    # A successful connection means the database-specific, fail-closed
-    # monitoring-account preflight completed for adapters with legacy output.
-    return {"classification": "NON_PRIVILEGED", "evidence_source": "monitor_preflight"}
+    """Capture only approved, non-identifying facts from a successful preflight."""
+    security = _admission(adapter.instance.db_type)
+    if isinstance(adapter, OracleAdapter):
+        missing = adapter.slow_missing_grants
+        security["slow_unobserved_direct_grants"] = missing
+        gaps = [f"{label} {'、'.join(missing[key])}" for key, label in
+                (("session_capacity", "会话容量"), ("session_metrics", "会话资源")) if missing.get(key)]
+        if gaps:
+            security["summary"] += "。Slow 未观察到直授：" + "；".join(gaps) + "。以当前容器实际查询为准。"
+        if "pdb_session_limit" in missing:
+            direct = not missing["pdb_session_limit"]
+            security["pdb_parameter_direct"] = direct
+            note = "已见直授，按需补采" if direct else "未见直授，跳过补采"
+            security["summary"] = security["summary"].rstrip("。") + f"。PDB 上限补采（可选）SYS.V_$PARAMETER {note}。"
+    elif isinstance(adapter, SQLServerAdapter):
+        evidence = adapter.privilege_classification
+        if warning := evidence.get("master_guest_warning"):
+            security.update(warning=True, master_guest_warning=warning,
+                            master_guest_rights=evidence["master_guest_rights"])
+            security["summary"] += f"。{warning}"
+    elif isinstance(adapter, PostgreSQLAdapter):
+        evidence = adapter.privilege_classification
+        security["evidence"] = evidence
+        if evidence.get("public_temp"):
+            security["summary"] += "。存在 PUBLIC 临时对象权限"
+        if evidence.get("broad_read_member"):
+            security["summary"] += "。存在广泛读取角色成员关系"
+    return security
+
+
+def _status_snapshot(adapter: Any, collectors: Any, security: dict[str, Any]) -> dict[str, Any]:
+    instance = adapter.instance
+    names = [name for name in ("server-info", "database-status", "active-sessions",
+                               "active-requests", "long-running") if name in collectors]
+    results: dict[str, CollectorResult] = {}
+    samples: list[dict[str, Any]] = []
+    warnings: list[str] = []
+    dependencies = ({"long-running": "active-requests"}
+                    if isinstance(adapter, (SQLServerAdapter, MySQLAdapter)) else {})
+
+    def fresh_connection() -> None:
+        if adapter._ready:
+            adapter.disconnect()
+        adapter.connect()
+
+    reconnect = False
+    for name in names:
+        # These long-running collectors use the same request SQL. Never replay a failed query.
+        if name in dependencies and not results[dependencies[name]].success:
+            continue
+        if reconnect:
+            recovery: list[CollectorResult] = []
+            if not reconnect_once(fresh_connection, instance.id, recovery):
+                failure = recovery[0]
+                security = _admission(instance.db_type, failure.error_type or "PreflightFailed")
+                samples.append(sample_evidence(failure))
+                warnings.append(f"重连或预检失败：{failure.error_type} {failure.error_message}")
+                break
+            security = _account_security(adapter)
+        # The first status slot needs only the version from this connection's preflight.
+        if name == "server-info" and isinstance(adapter, SQLServerAdapter):
+            info = adapter.preflight_server_info
+            if info and info.success and not info.truncated and info.row_count == len(info.rows) == 1:
+                results[name] = info
+                samples.append({**sample_evidence(info), "collector": name, "derived_from": "preflight.server_info"})
+                continue
+        started = datetime.now(timezone.utc)
+        try:
+            result = collectors[name](adapter).collect(instance)
+        except (ToolkitError, ValidationError) as exc:
+            finished = datetime.now(timezone.utc)
+            error = exc if isinstance(exc, ToolkitError) else ToolkitError(
+                "RegistryRejected", "采集脚本未通过注册表校验。")
+            result = CollectorResult(instance.id, name, started, finished,
+                                     (finished - started).total_seconds() * 1000, (), 0, False, False,
+                                     error.error_type, redact(str(error)), redact(error.database_error_payload()))
+        results[name] = result
+        samples.append({**sample_evidence(result), "collector": name})
+        if not result.success:
+            native = result.database_error or {}
+            codes = " ".join(f"{key}={native[key]}" for key in ("vendor_code", "sqlstate")
+                             if native.get(key) is not None)
+            warnings.append(f"{name} 采集失败（{result.error_type}）：{result.error_message} {codes}".rstrip())
+        elif result.truncated:
+            warnings.append(f"{name} 采集结果已截断")
+        reconnect = not result.success or not adapter._ready
+        if reconnect and result.success and not result.truncated:
+            warnings.append(f"{name} 采集后连接已丢弃")
+
+    details: dict[str, Any] = {"samples": samples}
+    record_collection_gaps(details, tuple(names), dependencies)
+    for name, gap in details.get("collection_skips", {}).items():
+        warnings.append(f"{name} 未执行：{gap['reason']}")
+
+    def count(key: str) -> int | None:
+        sample = results.get(key)
+        return sample.row_count if sample and sample.success else None
+
+    states: dict[str, int] = {}
+    databases = results.get("database-status")
+    if databases and databases.success:
+        for row in databases.rows:
+            state = str(row.get("state", "UNKNOWN"))
+            states[state] = states.get(state, 0) + 1
+    server = results["server-info"]
+    version = None
+    if server.success and server.rows:
+        version = str(server.rows[0].get("product_version") or server.rows[0].get("version") or "UNKNOWN")
+    status = StatusResult(
+        {"id": instance.id, "db_type": instance.db_type.value, "target": f"{instance.host}:{instance.port}"},
+        version, "READY" if adapter._ready else "DISCONNECTED",
+        count("active-sessions"), count("active-requests"), count("long-running"),
+        states, "PARTIAL" if warnings else "READY", tuple(warnings),
+    )
+    return {**asdict(status), **details, "account_security": security, "success": not warnings}
 
 
 def _collector_failure_payload(sample: CollectorResult) -> dict[str, Any]:
@@ -309,8 +444,6 @@ def _redact_diagnostic_json(result: Any) -> Any:
 def _runtime_defaults(database_type: DatabaseType, path: Path | None) -> object:
     if database_type == DatabaseType.SQLSERVER:
         return apply_diagnostic_threshold(SQLServerSettings.load(path) if path else SQLServerSettings(), path)
-    if database_type == DatabaseType.POSTGRESQL:
-        return apply_diagnostic_threshold(PostgreSQLSettings.load(path) if path else PostgreSQLSettings(), path)
     if database_type == DatabaseType.MYSQL:
         return apply_diagnostic_threshold(MySQLSettings.load(path) if path else MySQLSettings(), path)
     if database_type == DatabaseType.ORACLE:
@@ -321,10 +454,21 @@ def _runtime_defaults(database_type: DatabaseType, path: Path | None) -> object:
 
 
 def _effective_settings(instance: Any, path: Path | None) -> object:
+    return _settings_with_ssl_source(instance, path)[0]
+
+
+def _settings_with_ssl_source(instance: Any, path: Path | None) -> tuple[object, str]:
     try:
-        settings = resolve_connection_settings(
-            instance.db_type, instance.connection, _runtime_defaults(instance.db_type, path))
-        return resolve_diagnostics(settings, instance, path)[0]
+        source = "default"
+        if instance.db_type == DatabaseType.POSTGRESQL:
+            pg, source = PostgreSQLSettings.load_with_ssl_source(path) if path else (PostgreSQLSettings(), "default")
+            defaults = apply_diagnostic_threshold(pg, path)
+            if "sslmode" in instance.connection:
+                source = "inventory"
+        else:
+            defaults = _runtime_defaults(instance.db_type, path)
+        settings = resolve_connection_settings(instance.db_type, instance.connection, defaults)
+        return resolve_diagnostics(settings, instance, path)[0], source
     except (ValidationError, OSError) as exc:
         if path is None:
             raise
@@ -972,6 +1116,7 @@ def main(
     # Use the high-resolution monotonic clock for short HTML writes on Windows.
     started = perf_counter()
     replication_log_fields: dict[str, Any] = {}
+    admission: dict[str, Any] | None = None
     account_security_credential: Credential | None = None
     instance_for_hint = None
     adapter_instance: Any | None = None
@@ -1167,11 +1312,14 @@ def main(
             elif instance.db_type == DatabaseType.POSTGRESQL:
                 if args.command == "collect" and args.collector not in PG_COLLECTORS:
                     raise ToolkitError("NotImplemented", "Collector not implemented for PostgreSQL.")
-                pg_settings = _effective_settings(instance, args.settings)
+                pg_settings, ssl_source = _settings_with_ssl_source(instance, args.settings)
                 assert isinstance(pg_settings, PostgreSQLSettings)
                 adapter_instance = PostgreSQLAdapter(
                     instance, active_provider, SqlScriptRegistry(args.sql_root),
                     pg_settings, driver=driver)
+                adapter_instance.ssl_evidence.update(
+                    configured_sslmode=pg_settings.sslmode if ssl_source != "default" else None,
+                    sslmode_source=ssl_source)
             else:
                 if args.command == "collect" and args.collector not in COLLECTORS:
                     raise ToolkitError("NotImplemented", "Collector not implemented for SQL Server.")
@@ -1186,6 +1334,10 @@ def main(
                 adapter_instance.provider = _CachedCredentialProvider(account_security_credential)
             output: dict[str, Any] = {}
             with adapter_instance as adapter:
+                admission = _account_security(adapter)
+                connection_security = admission
+                if isinstance(adapter, MySQLAdapter) and args.command in {"check", "test-connection"}:
+                    connection_security = {**admission, "evidence": adapter.privilege_classification}
                 if isinstance(adapter, SQLServerAdapter):
                     guest_warning = adapter.privilege_classification.get("master_guest_warning")
                     if guest_warning:
@@ -1202,6 +1354,8 @@ def main(
                     )
                     runtime = database_runtime_status(instance.db_type)
                     effective = public_connection_settings(instance.db_type, adapter.settings)
+                    if isinstance(adapter, PostgreSQLAdapter):
+                        effective.update(adapter.ssl_evidence)
                     effective.update({
                         "host": instance.host,
                         "port": instance.port,
@@ -1219,7 +1373,7 @@ def main(
                         "runtime": runtime,
                         "effective_connection": effective,
                         "version_profile": version_profile,
-                        "account_security": _account_security(adapter),
+                        "account_security": connection_security,
                         "permissions_guide": "docs/DATABASE_PERMISSIONS.md",
                     }
                 elif args.command == "status":
@@ -1227,48 +1381,15 @@ def main(
                                   else MYSQL_COLLECTORS if isinstance(adapter, MySQLAdapter)
                                   else PG_COLLECTORS if isinstance(adapter, PostgreSQLAdapter)
                                   else COLLECTORS)
-                    names = ("server-info", "database-status", "active-sessions",
-                             "active-requests", "long-running")
-                    collector_adapter = cast(Any, adapter)
-                    results = {name: collectors[name](collector_adapter).collect(instance)
-                               for name in names if name in collectors}
-                    warnings = tuple(
-                        f"{name}: " + (f"collection failed ({result.error_type or 'unknown'})"
-                                        if not result.success else "result truncated at configured row limit")
-                        for name, result in results.items()
-                        if not result.success or result.truncated
-                    )
-                    sessions = results.get("active-sessions")
-                    requests = results.get("active-requests")
-                    long_running = results.get("long-running")
-                    databases = results.get("database-status")
-                    state_counts: dict[str, int] = {}
-                    if databases and databases.success:
-                        for row in databases.rows:
-                            state_name = str(row.get("state", "UNKNOWN"))
-                            state_counts[state_name] = state_counts.get(state_name, 0) + 1
-                    server_info = results.get("server-info")
-                    version_value = None
-                    if server_info and server_info.rows:
-                        version_value = str(server_info.rows[0].get("product_version") or
-                                            server_info.rows[0].get("version") or "UNKNOWN")
-                    status_result = StatusResult(
-                        {"id": instance.id, "db_type": instance.db_type.value,
-                         "target": f"{instance.host}:{instance.port}"}, version_value,
-                        "READY", sessions.row_count if sessions else None,
-                        requests.row_count if requests else None,
-                        long_running.row_count if long_running else None,
-                        state_counts, "PARTIAL" if warnings else "READY", warnings,
-                    )
-                    output = asdict(status_result) | {"success": not warnings}
+                    output = _status_snapshot(adapter, collectors, admission)
                 elif args.command == "test-connection":
                     output = {
                         "database_id": instance.id,
                         "success": True,
                         "version": adapter.get_server_version(),
                         "preflight": adapter.preflight_checks,
-                        "privilege_classification": _account_security(adapter),
-                        "account_security": _account_security(adapter),
+                        "privilege_classification": connection_security,
+                        "account_security": connection_security,
                         "credential": {
                             "alias": instance.credential_alias,
                             "backend": getattr(active_provider, "last_backend", None)
@@ -1288,6 +1409,8 @@ def main(
                             effective["target"] = instance.database or (
                                 "postgres" if instance.db_type == DatabaseType.POSTGRESQL else None
                             )
+                    if isinstance(adapter, PostgreSQLAdapter):
+                        effective.update(adapter.ssl_evidence)
                     output["connection"] = effective
                 elif args.command == "diagnose":
                     report: DiagnosticReport
@@ -1323,7 +1446,8 @@ def main(
                             first_summary_monotonic = perf_counter()
                         disk_results = cast(tuple[CollectorResult, ...],
                                             getattr(report, "_collector_results", ()))
-                        if report.details.get("emergency_evidence_complete") or oracle_disk or sqlserver_disk:
+                        if (report.details.get("emergency_evidence_complete") or oracle_disk or sqlserver_disk
+                                or any(not item.success for item in disk_results)):
                             report = collect_disk_growth_phase(cast(Any, adapter), emergency=False,
                                                                existing=disk_results)
                         else:
@@ -1418,13 +1542,17 @@ def main(
                                 slow_threshold=threshold), flush=True)
                             first_summary_monotonic = perf_counter()
                         core_complete = cast(Any, report).details.get("emergency_evidence_complete") is True
-                        if core_complete:
+                        core_interrupted = any(
+                            item.collector_name in emergency_names and (not item.success or item.truncated)
+                            for item in slow_samples
+                        )
+                        if core_complete or core_interrupted:
                             full_names = tuple(dict.fromkeys(
                                 required_collectors_for_adapter(adapter, ())
                                 + optional_collectors_for_adapter(adapter)))
                             slow_samples = phase_collect(cast(Any, adapter), full_names, slow_samples)
                             report = slow_report = phase_build(cast(Any, adapter), slow_samples, emergency=False)
-                            if isinstance(adapter, MySQLAdapter):
+                            if core_complete and isinstance(adapter, MySQLAdapter):
                                 if args.format == "console" and not args.json and not args.quiet:
                                     print("正在采集根阻塞最近 SQL...", flush=True)
                                 recent_result = collect_mysql_recent_statements(adapter, report)
@@ -1436,7 +1564,10 @@ def main(
                                     print(render_mysql_recent_statements(
                                         cast(Any, report).details["recent_statements"],
                                         recent_result.elapsed_ms), flush=True)
-                        else:
+                        if isinstance(adapter, PostgreSQLAdapter):
+                            cast(Any, report).details["effective_connection"] = dict(adapter.ssl_evidence)
+                        if not core_complete:
+                            cast(Any, report).details["incomplete"] = True
                             cast(Any, report).details["full_profile_evidence_complete"] = False
                             cast(Any, report).details["full_profile_evidence_status"] = "INCOMPLETE"
                             if isinstance(adapter, MySQLAdapter):
@@ -1460,6 +1591,7 @@ def main(
                                                "capture_finished_at": capture_finished_at,
                                                "snapshot_consistency": "BEST_EFFORT",
                                                "supplemental_pending": False})
+                        cast(Any, report).details["diagnostic_configuration"] = configuration_evidence
                         final_triage = build_performance_triage(report)
                         cast(Any, report).details["performance_triage"] = final_triage
                         if (args.format == "console" and not args.json and not args.quiet
@@ -1476,6 +1608,10 @@ def main(
                               and isinstance(adapter, OracleAdapter) and supplemental_expected):
                             print(render_oracle_session_resources(cast(Any, report).details), flush=True)
                         if args.format == "console" and not args.json and not args.quiet:
+                            sync = cast(Any, report).details.get("sync_rep")
+                            if sync:
+                                print(f"同步复制确认等待 {len(sync['waiters'])} 个会话，复制采集状态为{sync['status']}。"
+                                      f"{sync['observation']}{sync['caution']}", flush=True)
                             completion = ("补充证据：已完成" if cast(Any, report).details.get(
                                 "full_profile_evidence_status") == "COMPLETE" else
                                 "补充证据采集结束，仍有缺失或不完整项；详见报告") if supplemental_expected \
@@ -1491,8 +1627,10 @@ def main(
                                 output.update(collection_failure)
                             # Optional Oracle resource failures are already in the scoped triage summary.
                             resource_reported = (isinstance(adapter, OracleAdapter) and output["success"]
-                                                 and failed_sample.collector_name in {"session_capacity", "session_metrics"})
-                            if args.format == "console" and not args.json and not args.quiet and not resource_reported:
+                                                 and failed_sample.collector_name in {
+                                                     "session_capacity", "session_metrics", "pdb_session_limit"})
+                            if (args.format == "console" and not args.json and not args.quiet and not resource_reported
+                                    and not execution_status(collection_failure)):
                                 print(render_human("diagnose", collection_failure), flush=True)
                         output["version_profile"] = asdict(profile)
                     elif args.scenario == "replication":
@@ -1527,6 +1665,8 @@ def main(
                                 "active_sql": active_data,
                                 "samples": [{"collector": "sqlserver_active_sql",
                                     "success": active_result.collection_status == "COLLECTED",
+                                    **({"error_type": active_result.error_type,
+                                        "database_error": active_result.database_error} if active_result.database_error else {}),
                                     "truncated": active_result.truncated,
                                     "row_count": active_result.candidate_count,
                                     "finished_at": active_result.collection_timestamp.isoformat()}],
@@ -1546,27 +1686,26 @@ def main(
                         memory_result = SQLServerMemoryGrantCollector(
                             adapter, memory_profile).collect(instance)
                         memory_data = memory_result.to_dict()
+                        grant_samples = [
+                            {"collector": f"sqlserver_memory_grant_{item.sample_type.lower()}",
+                             "success": item.success, "truncated": item.truncated,
+                             "row_count": item.row_count, "error_type": item.error_type,
+                             "error_message": item.error_message, "database_error": item.database_error,
+                             "finished_at": item.finished_at, "elapsed_ms": item.elapsed_ms}
+                            for item in (memory_result.waiting, memory_result.granted)
+                            if item.elapsed_scope != "NOT_EXECUTED"
+                        ]
+                        if memory_result.reconnect_failure:
+                            grant_samples.append(sample_evidence(memory_result.reconnect_failure))
                         report = MemoryGrantDiagnosticReport(
                             instance, datetime.now(timezone.utc), "memory-grant", (),
                             {"version": memory_result.database_version,
-                             "memory_grant": memory_data,
-                             "samples": [
-                                 {"collector": "sqlserver_memory_grant_waiting",
-                                  "success": memory_result.waiting.success,
-                                  "truncated": memory_result.waiting.truncated,
-                                  "row_count": memory_result.waiting.row_count,
-                                  "error_type": memory_result.waiting.error_type,
-                                  "finished_at": memory_result.waiting.finished_at},
-                                 {"collector": "sqlserver_memory_grant_granted",
-                                  "success": memory_result.granted.success,
-                                  "truncated": memory_result.granted.truncated,
-                                  "row_count": memory_result.granted.row_count,
-                                  "error_type": memory_result.granted.error_type,
-                                  "finished_at": memory_result.granted.finished_at},
-                             ],
+                             "memory_grant": memory_data, "samples": grant_samples,
                              "incomplete": memory_result.completeness != "COMPLETE",
                              "snapshot_consistency": "SEQUENTIAL_BEST_EFFORT_NOT_ATOMIC",
                              "health_assessment": "NOT_ASSESSED"})
+                        record_collection_gaps(report.details, (
+                            "sqlserver_memory_grant_waiting", "sqlserver_memory_grant_granted"), {})
                         report_json = asdict(report)
                         report_json["details"].pop("memory_grant", None)
                         output = {
@@ -1589,45 +1728,35 @@ def main(
                         if top_profile.support_state != SupportState.SUPPORTED:
                             raise ToolkitError("FeatureSupportUnknown",
                                 "No verified Top SQL profile is available for this database version.")
+                        top_collector: (SQLServerTopSQLCollector | PostgreSQLTopSQLCollector
+                                        | MySQLTopSQLCollector | OracleTopSQLCollector)
                         if (instance.db_type == DatabaseType.SQLSERVER
                                 and isinstance(adapter, SQLServerAdapter)):
                             metric = args.metric or "cpu_time"
-                            top_result = SQLServerTopSQLCollector(adapter, top_profile).collect(
-                                instance, metric, args.top)
+                            top_collector = SQLServerTopSQLCollector(adapter, top_profile)
                         elif (instance.db_type == DatabaseType.POSTGRESQL
                               and isinstance(adapter, PostgreSQLAdapter)):
                             metric = args.metric or "total_exec_time"
-                            top_result = PostgreSQLTopSQLCollector(adapter, top_profile).collect(
-                                instance, metric, args.top)
+                            top_collector = PostgreSQLTopSQLCollector(adapter, top_profile)
                         elif instance.db_type == DatabaseType.MYSQL and isinstance(adapter, MySQLAdapter):
                             metric = args.metric or "sum_timer_wait"
-                            top_result = MySQLTopSQLCollector(adapter, top_profile).collect(
-                                instance, metric, args.top)
+                            top_collector = MySQLTopSQLCollector(adapter, top_profile)
                         elif instance.db_type == DatabaseType.ORACLE and isinstance(adapter, OracleAdapter):
                             metric = args.metric or "cpu_time"
-                            top_result = OracleTopSQLCollector(adapter, top_profile).collect(
-                                instance, metric, args.top)
+                            top_collector = OracleTopSQLCollector(adapter, top_profile)
                         else:
                             raise ToolkitError("UnsupportedTopSQLAdapter",
                                                "Top SQL is available only for SQL Server, PostgreSQL, MySQL, and Oracle.")
-                        collector_name = {
-                            DatabaseType.SQLSERVER: "sqlserver_top_sql",
-                            DatabaseType.POSTGRESQL: "postgresql_top_sql",
-                            DatabaseType.MYSQL: "mysql_top_sql",
-                            DatabaseType.ORACLE: "oracle_top_sql",
-                        }[instance.db_type]
+                        top_result = top_collector.collect(instance, metric, args.top)
                         capture_started_at = top_result.collection_timestamp.isoformat()
                         capture_finished_at = capture_started_at
                         report = TopSQLDiagnosticReport(instance, top_result.collection_timestamp, "top-sql", (), {
                             "version": top_profile.detected_raw_version,
                             "top_sql": top_result.to_dict(),
-                            "samples": [{"collector": collector_name, "success":
-                                top_result.collection_status.value == "COLLECTED", "truncated":
-                                "TRUNCATED" in {item.value for item in top_result.limitations},
-                                "row_count": len(top_result.items),
-                                "finished_at": top_result.collection_timestamp.isoformat()}],
+                            "samples": top_collector.samples,
                             "incomplete": top_result.completeness.value != "COMPLETE",
                         })
+                        record_collection_gaps(report.details, (), {})
                         output = {"success": top_result.collection_status.value == "COLLECTED",
                                   "report": asdict(report), "top_sql": top_result.to_dict(),
                                   "version_profile": asdict(top_profile)}
@@ -1680,6 +1809,23 @@ def main(
                     output = asdict(result)
             if args.command == "diagnose":
                 diagnostic_in_progress = False
+                report_details = cast(Any, report).details
+                failed_reconnect = next((sample for sample in report_details.get("samples", ())
+                                         if (sample.get("collector") or sample.get("source")) == "reconnect"
+                                         and not sample["success"]), None)
+                if failed_reconnect:
+                    rejected = _admission(instance.db_type, failed_reconnect["error_type"] or "PreflightFailed")
+                    rejected["summary"] = f"{admission['summary']}。重连时{rejected['summary']}"
+                    rejected["initial"] = admission
+                    admission = rejected
+                if instance.db_type == DatabaseType.ORACLE and args.scenario == "slow":
+                    build = report_build()
+                    report_details["toolkit_build"] = build
+                    output["report"].setdefault("details", {})["toolkit_build"] = build
+                    if args.format == "console" and not args.json and not args.quiet:
+                        print(f"Toolkit {__version__} · 构建 {build['build_id'] or '未记录'}")
+                report_details["account_security"] = admission
+                output["report"].setdefault("details", {})["account_security"] = admission
                 output["diagnostic_configuration"] = configuration_evidence
                 cast(Any, report).details["diagnostic_configuration"] = configuration_evidence
                 output["report"].setdefault("details", {})["diagnostic_configuration"] = configuration_evidence
@@ -1755,12 +1901,37 @@ def main(
                     for parameter, evidence in configuration_evidence.items():
                         if not scoped_disk:
                             print(f"{parameter} = {evidence['value']} ({evidence['source']})")
+                    if not args.quiet:
+                        print(f"账号预检：{admission['summary']}")
+                        for step in json_output["report"]["details"].get("samples", []):
+                            if "derived_from" in step:
+                                print(f"{step.get('collector') or step.get('source')} · 复用快照 {step['derived_from']}")
+                    timeout_printed = False
+                    if not args.quiet and not scoped_disk:
+                        details = json_output["report"]["details"]
+                        for name, gap in details.get("collection_skips", {}).items():
+                            print(f"{name} · {gap['status']} · {gap['reason']}")
+                        for sample in details.get("samples", details.get("collector_results", [])):
+                            if (args.scenario == "slow" and isinstance(adapter, OracleAdapter)
+                                    and sample.get("collector") in {"session_capacity", "session_metrics"}):
+                                continue  # Already included with Oracle session resources.
+                            if not sample["success"] and (status := execution_status(sample)):
+                                print(f"{status} · {execution_summary(sample, instance.db_type.value, details)}")
+                                timeout_printed = True
+                            elif args.scenario == "top-sql":
+                                step_status = (sample["collection_status"] if not sample["success"] else
+                                               "TRUNCATED" if sample["truncated"] else "COMPLETE")
+                                print(f"{sample['collector']} · {step_status}")
+                            elif not sample["success"] and (args.scenario == "replication"
+                                                           or sample.get("collector") == "reconnect"):
+                                print(f"{sample['collector']} · {sample['collection_status']} · "
+                                      f"{execution_summary(sample, instance.db_type.value, details)}")
                     if args.scenario == "active-sql":
                         print(render_active_sql_human(output["active_sql"], str(report_path)))
                     elif args.scenario == "memory-grant":
                         print(render_memory_grant_human(output["memory_grant"], str(report_path)))
                     elif args.scenario == "top-sql":
-                        print(render_human("top-sql", output["top_sql"]))
+                        print(render_top_sql_human(output["top_sql"], include_timeout=not timeout_printed))
                     elif args.scenario == "replication":
                         from dba.presentation import render_replication_summary
 
@@ -1769,6 +1940,11 @@ def main(
                     elif args.scenario == "plan" and instance.db_type == DatabaseType.ORACLE:
                         print(render_oracle_plan_human(report, str(report_path)))
                     elif args.scenario in {"slow", "disk-growth"}:
+                        if not args.quiet:
+                            recovery = next((s for s in cast(Any, report).details.get("samples", ())
+                                             if s.get("collector", s.get("source")) == "reconnect"), None)
+                            if recovery:
+                                print(f"重连或预检失败，后续采集停止。{recovery['error_message']}", flush=True)
                         if scoped_disk and not args.quiet:
                             from dba.reporting.disk_sections import render_disk_console
 
@@ -1852,6 +2028,10 @@ def main(
         if vendor_payload is not None:
             failure["error"] = vendor_payload
             failure["database_type"] = vendor_payload.get("database_type")
+            if diagnostic_in_progress and vendor_payload.get("timeout"):
+                failure["diagnostic_configuration"] = configuration_evidence
+                if "version_detection_error" in failure.get("trigger_reason", {}):
+                    failure["collector_name"] = "version_detect"
             failure["driver"] = vendor_payload.get("driver")
         if instance_for_hint is not None:
             failure["database_id"] = instance_for_hint.id
@@ -1865,6 +2045,7 @@ def main(
                     failure.setdefault("driver", selected_driver)
                 safe_settings = (public_connection_settings(
                     instance_for_hint.db_type,
+                    adapter_instance.settings if adapter_instance is not None else
                     _effective_settings(instance_for_hint, getattr(args, "settings", None)),
                 ) if instance_for_hint.db_type in {DatabaseType.SQLSERVER, DatabaseType.POSTGRESQL,
                                                    DatabaseType.MYSQL, DatabaseType.ORACLE} else {})
@@ -1877,6 +2058,11 @@ def main(
                         "ssl": ("DISABLED" if safe_settings.get("ssl_disabled") is True else
                                 "ENABLED" if safe_settings.get("ssl_disabled") is False else "DEFAULT"),
                     }
+                    if isinstance(adapter_instance, PostgreSQLAdapter):
+                        failure["effective_connection"].update(
+                            adapter_instance.ssl_evidence, ssl=adapter_instance.settings.sslmode,
+                            sslmode=adapter_instance.settings.sslmode,
+                            database=instance_for_hint.database or "postgres")
                 if "encrypt" in safe_settings:
                     failure["tls"] = (
                         f"Encrypt={'yes' if safe_settings.get('encrypt') else 'no'}; "
@@ -1884,6 +2070,9 @@ def main(
                     )
             except (ToolkitError, ValueError):
                 pass
+            if adapter_instance is not None and instance_for_hint.db_type in _PREFLIGHT_SCOPES:
+                failure["account_security"] = admission or _admission(
+                    instance_for_hint.db_type, failure["error_type"])
             if isinstance(exc, ToolkitError) and exc.error_type == "PrivilegedAccount":
                 failure["account"] = (
                     account_security_credential.username if account_security_credential else None
@@ -1897,10 +2086,7 @@ def main(
                     "classification": "UNKNOWN", "trigger_reason": exc.trigger_reason,
                 }
             elif isinstance(exc, ToolkitError) and exc.error_type == "UnsafeMonitoringAccount":
-                failure["account_security"] = {
-                    "classification": "NON_PRIVILEGED",
-                    "write_capability_detected": exc.trigger_reason,
-                }
+                failure["account_security"]["write_capability_detected"] = exc.trigger_reason
         if render_failure_path is not None and not isinstance(exc, FileExistsError):
             if "report" not in failure:
                 failure["report"] = asdict(report)

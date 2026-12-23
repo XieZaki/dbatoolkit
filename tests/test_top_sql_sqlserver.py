@@ -363,7 +363,7 @@ def test_top_sql_diagnose_cli_executes_registered_route_and_writes_offline_html(
     assert output["top_sql"]["ranking_metric"] == "cpu_time"
     assert driver.connection.bound_parameters[-1] == (7, "cpu_time")
     html = report_path.read_text(encoding="utf-8")
-    assert "Top SQL" in html and "appdb" in html and "microseconds" in html
+    assert "Top SQL" in html and "appdb" in html and "微秒" in html
     assert "原生身份与执行计划标识" not in html and "0x01" not in html
     assert "SELECT " not in html
     assert driver.connection.closed

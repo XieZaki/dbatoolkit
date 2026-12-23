@@ -518,6 +518,32 @@ ORA-00942 既可能是对象不存在，也可能涉及名称解析、容器或�
 
 ### Slow 升级核对清单 · 会话容量与资源
 
+**PDB 容量与用户会话**　Oracle 12c 及以上版本按实例和连接容器核对资源记录。返回的上下文行只标识容器，资源行缺失时不充当容量记录。报告单列已观测用户会话数，复用 V$SESSION 的 USER 样本并排除采集连接，截断时只展示下限。该数字不用于计算资源使用率。
+
+Oracle 12c 及以上版本的预检复用当前连接的对象授权清单。查看 `account_security.pdb_parameter_direct` 和 `slow_unobserved_direct_grants.pdb_session_limit`。未见直授仅表示本次清单没有这项证据，不影响账号准入，也不会尝试读取参数。
+
+用户会话数来自已有 V$SESSION 样本，包含非活跃用户，排除采集连接，截断时仅显示下界。该数值不能替代 V$RESOURCE_LIMIT 的 CURRENT_UTILIZATION。上限补采成功只填补缺失的上限，保留原生用量和原始记录。
+
+确认连接到目标 PDB、原生 sessions 行缺失或上限为空或无效，且已确认 SYS.V_$PARAMETER 有直接 READ 或 SELECT 时，才允许额外查询一次当前 PDB 的 sessions 参数。仅取实例与容器身份、参数值，最多两行。只接受单条可核验结果。全局容量另列，不将其当作 PDB 上限。缺失当前资源使用量时保留 PARTIAL。参数视图可以暴露其他初始化参数，未直授时跳过，默认授权脚本不增加此项。
+
+最小范围为目标 PDB 内专用监控账号对 SYS.V_$PARAMETER 的单视图直接只读权限，无转授权。已有有效 READ 或 SELECT 任一项即可，无需重复授予。此权限覆盖整个视图，不能限定为 sessions 一行。无需全库目录权限、角色或业务表权限。由监控账号在同一 PDB 核对直授，变更后重新连接，检查参数值与 Slow 中的 `pdb_maximum`、容器和来源。以下仅供独立变更审查，当前任务不申请或执行授权。若确需变更，由 DBA 在目标 PDB 审核账号及范围，撤销仅限新增项。
+
+```sql
+SELECT SYS_CONTEXT('USERENV','CON_NAME') AS container_name FROM dual;
+SELECT privilege, grantable FROM user_tab_privs_recd
+ WHERE owner = 'SYS' AND table_name = 'V_$PARAMETER' AND ROWNUM <= 2;
+/* 另行审批，禁止作为安装步骤执行
+GRANT SELECT ON SYS.V_$PARAMETER TO dba_monitor;
+REVOKE SELECT ON SYS.V_$PARAMETER FROM dba_monitor;
+*/
+SELECT con_id, value FROM SYS.V_$PARAMETER WHERE name = 'sessions' AND ROWNUM <= 2;
+```
+
+**Oracle Slow 缺项核对**
+连接预检复用最多 500 行的对象授权清单。达到上限仍拒绝准入。可选模块按当前容器记录未观察到直授的视图，见 `account_security.slow_unobserved_direct_grants`。未观察到直授不等同于查询失败，最终以实际查询为准。ORA-00942 可能涉及对象不存在、名称解析或容器可见性。确认当前服务和会话身份后，以专用监控账号逐条运行 [只读核对及授权建议脚本](../scripts/oracle_slow_grants.sql)。脚本仅生成待审文本并分别试读四个视图。仅为普通大写账号生成建议，引号账号或无输出时需人工核查。由 DBA 在同一目标容器只执行经确认缺少且已批准的语句。留存变更前清单，只撤销本次新增的授权。重新连接后检查 Slow 的两项实际采样及容器范围。
+
+阻塞对象按当前容器的 ALL_OBJECTS.OBJECT_ID 匹配表、表分区或子分区，单列 DATA_OBJECT_ID，不按该值反向猜测。字典未命中时，仅对可关联的 TX 行锁等待，从完整的单表限定名 SQL 提取候选。候选可能指向同义词或视图，不作为已核验锁对象。可由 DBA 在同一容器按单个对象 ID 核对，例如 `SELECT owner, object_name, subobject_name, object_type, data_object_id FROM dba_objects WHERE object_id = :object_id`。无需给监控账号增加业务表或 DBA_OBJECTS 访问权。
+
 适用于 11gR2、12.1、12.2、18c、19c、21c、23ai 和 26ai 的可选采集。仅在 Inventory 指定的数据库或容器中，按需由 DBA 直授专用监控账号。以下为变更审查用 SQL，Toolkit 不执行。保留已有的 `SYS.V_$SESSION` 查询权限，不授予角色、系统级字典权限或转授权，不扩大跨容器可见范围。
 
 | 采集项 | 必需的补充对象 | 可核对的事实 |
@@ -1122,6 +1148,10 @@ REVOKE USAGE ON SCHEMA "实际扩展模式" FROM dba_monitor;
 | 仅展示 | 各库 Slow 处置参考中的会话终止、取消与身份复核语句 | 仅供授权 DBA 人工复核，不属于诊断权限，也不会自动执行 |
 
 SQL Server 参考使用 `sys.dm_exec_requests` 和 `sys.dm_exec_query_plan`。Oracle 参考使用 `DBMS_XPLAN.DISPLAY_CURSOR`，人工执行前另核对包及 V$SQL_PLAN、V$SESSION、V$SQL 和 V$SQL_PLAN_STATISTICS_ALL。MySQL 和 PostgreSQL 的 EXPLAIN 估算参考需另核对原库对象、参数及函数，不附加 ANALYZE。不得据展示语句扩大监控账号权限。已有独立计划采集脚本在矩阵中单列。
+
+### PostgreSQL 14–18 Slow 条件采集 sync_rep
+
+复用已获批监控身份。检测到 IPC · SyncRep 时通过 Registry 只读访问 pg_settings 和 pg_stat_replication，调用 pg_is_in_recovery、pg_current_wal_lsn、pg_wal_lsn_diff。核实当前身份的 pg_monitor 有效性与上述对象可见性，在隔离主从环境对照发送端 PID、角色、位置和反馈。空结果或空字段不能证明权限完备。未新增授权或撤销操作，实机验证见 §243。
 
 ## 历史验收原文
 

@@ -91,6 +91,7 @@ class ActiveSQLResult:
     sql_texts: tuple[ActiveSQLText, ...]
     truncated: bool = False
     error_type: str | None = None
+    database_error: dict[str, Any] | None = None
 
     def __post_init__(self) -> None:
         if self.selected_sort not in SORT_METRICS:

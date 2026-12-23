@@ -1,0 +1,8 @@
+SELECT TO_NUMBER(SYS_CONTEXT('USERENV', 'INSTANCE')) AS inst_id,
+ TO_NUMBER(SYS_CONTEXT('USERENV', 'CON_ID')) AS current_con_id,
+ con_id, value AS session_limit
+FROM SYS.V_$PARAMETER
+WHERE name = 'sessions'
+ AND TO_NUMBER(SYS_CONTEXT('USERENV', 'CON_ID')) > 1
+ AND con_id IN (0, TO_NUMBER(SYS_CONTEXT('USERENV', 'CON_ID')))
+ AND ROWNUM <= 2

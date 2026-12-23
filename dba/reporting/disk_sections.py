@@ -115,6 +115,9 @@ def render_disk_console(model: ReportModel, *, verbose: bool) -> str:
             elif section.section_id == "collection-quality":
                 ordinary = {DISK_STATES[key] for key in ("AVAILABLE", "EMPTY", "NOT_APPLICABLE")}
                 limited = [row for row in table.rows if row[1] not in ordinary]
+                timeouts = [row for row in limited if row[1] == DISK_STATES["TIMEOUT"]]
+                lines.extend("  ".join((row[1], row[3])) for row in timeouts)
+                limited = [row for row in limited if row[1] != DISK_STATES["TIMEOUT"]]
                 lines.extend("  ".join(row[:2]) for row in limited[:4])
                 if len(limited) > 4:
                     lines.append(f"另有 {len(limited) - 4} 项采集限制。")

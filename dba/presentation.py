@@ -25,7 +25,11 @@ from dba.reporting.normalizers import (
     display_label,
     display_message,
     display_value,
+    execution_status,
+    execution_summary,
     oracle_capacity_fields,
+    oracle_pdb_fields,
+    oracle_pdb_summary,
     oracle_session_label,
     postgresql_client_source,
 )
@@ -400,7 +404,10 @@ def _render_human(command: str, value: Any) -> str:
 
 def render_human(command: str, value: Any) -> str:
     """Render common CLI results with Chinese interface labels and headings."""
-    return _localize_console_text(_render_human(command, value))
+    text = _localize_console_text(_render_human(command, value))
+    if isinstance(value, dict) and (summary := (value.get("account_security") or {}).get("summary")):
+        text += f"\n账号预检：{summary}"
+    return text
 
 
 def _localize_console_text(value: str) -> str:
@@ -594,7 +601,7 @@ def _line_value(value: Any) -> str:
     return "—" if safe in (None, "") else str(safe)
 
 
-def render_top_sql_human(data: Any) -> str:
+def render_top_sql_human(data: Any, *, include_timeout: bool = True) -> str:
     """Render only ranked native identities and contract status, never SQL text."""
     if hasattr(data, "to_dict"):
         data = data.to_dict()
@@ -613,7 +620,7 @@ def render_top_sql_human(data: Any) -> str:
         if isinstance(display_value, str):
             display_value = display_value[:256]
         lines.append(_line(label, display_value))
-    lines.extend(_line(label, value) for label, value in top_sql_error_fields(data))
+    lines.extend(_line(label, value) for label, value in top_sql_error_fields(data, include_timeout=include_timeout))
     items: list[Any] = data.get("items", [])
     if not isinstance(items, list):
         items = []
@@ -653,17 +660,29 @@ def render_top_sql_human(data: Any) -> str:
 
 
 def render_oracle_session_resources(details: dict[str, Any]) -> str:
-    fields = oracle_capacity_fields(details["session_capacity"])
-    lines = [f"{label}：{value}（{scope}）" for label, value, scope in fields]
+    capacity = details["session_capacity"]
+    fields = oracle_capacity_fields(capacity)
+    lines: list[str] = []
+    if "pdb_overview" in capacity:
+        lines.extend(f"{label}：{value}（{scope}）" for label, value, scope in oracle_pdb_fields(capacity))
+        lines.append("容量详情" + (f" · {summary}" if (summary := oracle_pdb_summary(capacity)) else ""))
+        fields = tuple(item for item in fields if item[0] != "已观测用户会话数")
+    lines.extend(f"{label}：{value}（{scope}）" for label, value, scope in fields)
     for sample in details.get("samples", []):
-        if sample.get("collector") not in {"session_capacity", "session_metrics"} or sample.get("success"):
+        if sample.get("collector") not in {"session_capacity", "session_metrics", "pdb_session_limit"} or sample.get("success"):
             continue
         error = sample.get("database_error") or {}
         status = {"PERMISSION_DENIED": "功能受限", "TIMEOUT": "采集超时", "CANCELLED_CONFIRMED": "查询已取消"}.get(
             str(error.get("error_category")), "采集失败")
+        if error.get("classification") == "MONITORING_OBJECT_UNAVAILABLE":
+            status = "监控视图不可见"
         message = redact(error.get("message") or sample.get("error_message") or sample.get("error_type") or "")
         code = str(error.get("vendor_code") or "")
-        label = "会话容量" if sample["collector"] == "session_capacity" else "会话资源"
+        label = {"session_capacity": "会话容量", "session_metrics": "会话资源",
+                 "pdb_session_limit": "PDB 上限"}[sample["collector"]]
+        if execution := execution_status(sample):
+            lines.append(f"{label}：{execution} · {execution_summary(sample, 'oracle', details)}")
+            continue
         if code and code not in message:
             message = f"{code} · {message}"
         lines.append(f"{label}：{status} · {message}".rstrip(" ·"))
@@ -681,6 +700,31 @@ def render_oracle_session_resources(details: dict[str, Any]) -> str:
                     ("mechanism", "取消机制"), ("cancellation_reason", "取消原因"),
                 ) if timeout.get(key) is not None
             ))
+    for lock in details.get("oracle_lock_resources", ()):
+        wait = lock.get("current_wait_us")
+        duration = f"{wait / 1000:,.3f} ms" if type(wait) is int else "未核验"
+        lines.append(f"锁等待 {lock['inst_id']}:{lock['blocked_sid']} → {lock['blocker_sid']} · {duration}")
+    resolved = dict.fromkeys(
+        (row["object_id"], row["object_schema"], row["object_name"])
+        for row in details.get("oracle_lock_resources", ())
+        if row.get("object_name") and row.get("object_schema") and row.get("object_id") is not None)
+    for oid, owner, table in resolved:
+        lines.append(f"字典对象 {owner}.{table} · 对象 ID {oid}")
+    candidates = dict.fromkeys(
+        (row["object_id"], row["candidate_schema"], row["candidate_table"])
+        for row in details.get("oracle_lock_resources", ()) if row.get("candidate_table"))
+    for oid, owner, table in candidates:
+        lines.append(f"等待 SQL 候选（未核验） {owner}.{table} · 对象 ID {oid}")
+    for row in details.get("active_requests", ()):
+        if "session_cpu_ms" not in row:
+            continue
+        counters = " · ".join(
+            f"{label} {row[key]:,} {unit}" if row[key] is not None else f"{label} NULL"
+            for key, label, unit in (("session_cpu_ms", "会话累计 CPU", "ms"),
+                                     ("session_pga_bytes", "会话 PGA", "B"),
+                                     ("session_physical_reads", "会话累计物理读", "块"),
+                                     ("session_logical_reads", "会话累计逻辑读", "块")))
+        lines.append(f"会话 {row['inst_id']}:{row['sid']}:{row['serial_number']} · {counters}")
     return "\n".join(lines)
 
 
@@ -1331,10 +1375,16 @@ def _render_error(data: dict[str, Any]) -> str:
         timeout = vendor.get("timeout")
         if isinstance(timeout, dict):
             lines.extend(["", "Execution and Cancellation"])
+            if "diagnostic_configuration" in data:
+                lines.append(_line("数据库", vendor.get("database_type")))
+                lines.append(_line("版本", data.get("version_profile", {}).get("detected_raw_version") or "未核验"))
+                if timeout.get("execution_phase") != "Connection":
+                    configured = data["diagnostic_configuration"].get("diagnostic_sql_timeout_seconds", {})
+                    lines.append(_line("全局配置 s", configured.get("value")))
             lines.extend(_line(label, timeout.get(key)) for key, label in (
                 ("execution_phase", "Phase"), ("script_path", "SQL Script"),
                 ("elapsed_ms", "Elapsed ms"), ("timeout_seconds", "Applied Timeout s"),
-                ("effective_timeout_seconds", "Effective Timeout s"),
+                ("script_timeout_seconds", "脚本上限 s"), ("effective_timeout_seconds", "Effective Timeout s"),
                 ("cancellation_status", "Cancellation Status"),
                 ("connection_status", "Connection Status"),
                 ("mechanism", "Mechanism"), ("cancellation_reason", "Cancellation Reason"),
@@ -1345,6 +1395,10 @@ def _render_error(data: dict[str, Any]) -> str:
         lines.extend(_line(label, effective.get(key)) for key, label in (
             ("host", "Host"), ("port", "Port"), ("database", "Database"),
             ("ssl", "SSL"), ("connect_timeout", "Connect Timeout")))
+        if "driver_sslmode" in effective:
+            lines.extend(_line(label, effective[key] if effective[key] is not None else "未确认")
+                         for key, label in (("configured_sslmode", "配置 sslmode"), ("sslmode_source", "来源"),
+                                            ("driver_sslmode", "驱动 sslmode"), ("ssl_in_use", "实际 SSL")))
     guidance = data.get("permission_guidance")
     if guidance:
         lines.extend(["", "Database Permission Guidance", f"  {guidance}"])

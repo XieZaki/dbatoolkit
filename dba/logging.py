@@ -112,6 +112,8 @@ class SafeFormatter(logging.Formatter):
                 "elapsed_ms",
                 "cancellation_status",
                 "connection_status",
+                "cursor_cleanup_status",
+                "connection_cleanup_status",
                 "script_path",
                 "mechanism",
                 "cancellation_reason",

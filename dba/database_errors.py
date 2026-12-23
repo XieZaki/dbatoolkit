@@ -144,7 +144,7 @@ def _cancellation_context(
         if detail.database_type == "mysql" and code == "3024":
             return "CANCELLED_CONFIRMED", "MYSQL_MAX_EXECUTION_TIME", "max_execution_time"
         if detail.database_type == "mysql" and code == "1205":
-            return "CANCELLED_CONFIRMED", "MYSQL_LOCK_WAIT_TIMEOUT", "innodb_lock_wait_timeout"
+            return "CANCELLED_CONFIRMED", "MYSQL_LOCK_WAIT_TIMEOUT", "lock_wait_timeout"
         if detail.database_type == "oracle" and code in {"DPY-4024", "DPI-1067"}:
             return "DRIVER_REPORTED", "ORACLE_CALL_TIMEOUT", "driver_reported_call_timeout"
         return "CANCEL_STATUS_UNKNOWN", "CLIENT_WAIT_TIMEOUT", "client_wait_stopped_database_stop_unconfirmed"
@@ -284,7 +284,62 @@ def normalize_sqlserver_error(
                                error_category=category)
 
 
-def normalize_postgresql_error(exc: Exception, secrets: tuple[str, ...] = ()) -> DatabaseErrorDetail:
+_PG_CONNECT_ERRORS = (
+    ("SSL_UNSUPPORTED", r"server does not support ssl|server refused ssl",
+     "服务端不支持 SSL。检查目标端点、服务端 ssl 与客户端 sslmode。生产要求加密时请完善服务端 SSL 和证书。"
+     "仅在安全规范明确允许时由 DBA 人工调整实例 sslmode。"),
+    ("SSL_ROOT_CERTIFICATE", r"root certificate file|could not (?:read|load).*root cert|sslrootcert",
+     "检查根证书路径、文件格式及当前账号的读取权限。"),
+    ("SSL_HOST_MISMATCH", r"does not match host|hostname mismatch|ip address mismatch|does not match server",
+     "核对连接主机名或 IP 与证书 SAN。"),
+    ("SSL_CERTIFICATE_INVALID", r"certificate verify failed|certificate verification failed|certificate has expired|self.signed certificate|unknown ca",
+     "核对证书信任链、有效期与根证书。"),
+    ("HBA_REJECTED", r"pg_hba[.]conf.*(?:reject|entry)|no pg_hba[.]conf entry",
+     "核对 pg_hba.conf 的来源、数据库、用户和加密规则。"),
+    ("AUTHENTICATION_FAILED", r"authentication failed|no password supplied", "检查监控凭据与认证方式。"),
+    ("DATABASE_NOT_FOUND", r'database .* does not exist', "核对目标数据库名称。"),
+    ("TIMEOUT", r"timeout expired|timed out|connection timeout", "检查网络路径、端口和连接超时。"),
+    ("CONNECTION_REFUSED", r"connection refused|actively refused", "核对监听地址、端口和网络策略。"),
+    ("TLS_HANDSHAKE_FAILED", r"(?:ssl|tls).*handshake|ssl error:|invalid response to ssl negotiation|wrong version number",
+     "检查 TLS 协议、密码套件及代理端点。"),
+)
+
+
+def _pg_connect_error(error: DatabaseErrorDetail, exc: Exception) -> DatabaseErrorDetail:
+    if error.sqlstate == "08006":
+        return error
+    if error.sqlstate == "28P01":
+        return replace(error, guidance="检查监控凭据与 PostgreSQL 认证规则。")
+    if error.sqlstate == "3D000":
+        return replace(error, guidance="核对目标数据库名称。", error_category="CONNECTION_FAILED")
+    if error.error_category in {"PERMISSION_DENIED", "CANCELLED_CONFIRMED"}:
+        return error
+    for code, pattern, advice in _PG_CONNECT_ERRORS:
+        if re.search(pattern, error.message, re.I) or (
+            code == "TIMEOUT" and isinstance(exc, TimeoutError)
+        ) or (code == "CONNECTION_REFUSED" and isinstance(exc, ConnectionRefusedError)):
+            category = code if code in {"TIMEOUT", "AUTHENTICATION_FAILED"} else "CONNECTION_FAILED"
+            return replace(error, classification=code, guidance=advice, error_category=category)
+    if error.sqlstate == "28000":
+        return replace(error, classification="AUTHENTICATION_FAILED", error_category="AUTHENTICATION_FAILED",
+                       guidance="核对 PostgreSQL 登录授权与认证规则。")
+    return replace(error, classification="CONNECTION_FAILED", error_category="CONNECTION_FAILED",
+                   guidance="核对 PostgreSQL 端点、网络与服务端连接日志。")
+
+
+def normalize_postgresql_error(exc: Exception, secrets: tuple[str, ...] = (), *,
+                               connecting: bool = False) -> DatabaseErrorDetail:
+    if connecting:
+        seen: set[int] = set()
+        cause = exc.__cause__ or exc.__context__
+        while isinstance(cause, Exception) and id(cause) not in seen:
+            if getattr(exc, "sqlstate", None) or getattr(getattr(exc, "diag", None), "sqlstate", None):
+                break
+            seen.add(id(cause))
+            if getattr(cause, "sqlstate", None) or getattr(getattr(cause, "diag", None), "sqlstate", None):
+                exc = cause
+                break
+            cause = cause.__cause__ or cause.__context__
     diag = getattr(exc, "diag", None)
     state = _sqlstate(getattr(exc, "sqlstate", None)) or _sqlstate(getattr(diag, "sqlstate", None))
     primary = getattr(diag, "message_primary", None)
@@ -321,9 +376,10 @@ def normalize_postgresql_error(exc: Exception, secrets: tuple[str, ...] = ()) ->
         category = "CANCELLED_CONFIRMED"
     else:
         category = "SQL_EXECUTION_ERROR"
-    return DatabaseErrorDetail("postgresql", "psycopg", None, state,
+    result = DatabaseErrorDetail("postgresql", "psycopg", None, state,
                                message, classification, guidance, detail, hint, context,
                                error_category=category)
+    return _pg_connect_error(result, exc) if connecting else result
 
 
 _ORACLE_IDENTIFIER = r'(?:"(?:[^"\r\n]|"")+"|[A-Za-z][A-Za-z0-9_$#]*)'
@@ -399,13 +455,17 @@ def normalize_oracle_error(exc: Exception, secrets: tuple[str, ...] = ()) -> Dat
             "V_$RECOVERY_FILE_DEST", "V_$RECOVERY_AREA_USAGE", "V_$ARCHIVED_LOG",
             "V_$LOG_HISTORY",
         }
-        if _oracle_missing_object(str(raw_message)) in known_monitoring_objects:
+        missing = _oracle_missing_object(str(raw_message))
+        if missing in known_monitoring_objects:
             classification = "MONITORING_OBJECT_UNAVAILABLE"
             category = "SQL_EXECUTION_ERROR"
             guidance = (
                 "请 DBA 核对当前 Oracle 版本和连接容器中该对象是否存在、名称解析及监控账号的有效查询权限。"
                 "对象不可见的原因尚未确定，详见 docs/DATABASE_PERMISSIONS.md。"
             )
+            if missing in {"V_$RESOURCE_LIMIT", "V_$SESSTAT", "V_$STATNAME", "V_$SESSION"}:
+                guidance += (f" 请以监控账号核验 SYS.{missing} 的只读访问，"
+                             "在目标容器运行 scripts/oracle_slow_grants.sql 生成补权建议。")
     if code is None and isinstance(exc, (TimeoutError, socket.timeout)):
         category = "TIMEOUT"
     return DatabaseErrorDetail("oracle", "python-oracledb", code, None, message,

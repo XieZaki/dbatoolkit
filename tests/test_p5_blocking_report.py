@@ -113,7 +113,7 @@ def test_recent_batch_is_context_and_native_values_are_retained():
     page = HtmlReportRenderer().render(build_report_model(value, build_incident_summary(value)))
     assert "最近批处理 SQL（上下文参考）" in page
     assert "sys.dm_exec_connections.most_recent_sql_handle" in page
-    assert "不等于获取锁的 SQL，不据此推断锁源头" in page
+    assert "仅作参考，不一定就是拿锁的 SQL" in page
     assert asdict(value) == original
 
 

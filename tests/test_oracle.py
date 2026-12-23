@@ -112,7 +112,7 @@ def fixture() -> tuple[DatabaseInstance, SqlScriptRegistry, MockCredentialProvid
                                 "example.invalid", 1521, "oracle-monitor", service_name="FREEPDB1")
     registry = SqlScriptRegistry(ROOT / "sql")
     names = (*OracleAdapter.REQUIRED, "version_detect", "top_sql_11g", "top_sql_modern",
-             "top_sql_container", "session_capacity", "session_metrics")
+             "top_sql_container", "session_capacity", "session_metrics", "pdb_session_limit")
     sql_names = {registry.get(name, DatabaseType.ORACLE).text: name for name in names}
     data: dict[str, list[dict[str, Any]]] = {
         "session_identity": [{"session_user": "MONITOR"}],

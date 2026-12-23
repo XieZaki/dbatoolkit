@@ -69,11 +69,11 @@ SELECT current_setting('server_version_num')::integer AS server_version_num,
         WHEN EXISTS (
             SELECT 1 FROM pg_catalog.pg_namespace n
             WHERE n.nspowner IN (SELECT oid FROM identities)
-               OR EXISTS (
+               OR (n.nspacl IS NOT NULL AND EXISTS (
                    SELECT 1 FROM pg_catalog.aclexplode(n.nspacl) a
                    WHERE a.grantee IN (SELECT oid FROM grantees)
                      AND (a.privilege_type <> 'USAGE' OR a.is_grantable)
-               )
+               ))
         ) THEN 'SCHEMA_RISK'
         WHEN EXISTS (
             SELECT 1 FROM pg_catalog.pg_class c
@@ -93,12 +93,10 @@ SELECT current_setting('server_version_num')::integer AS server_version_num,
         ) THEN 'RELATION_RISK'
         WHEN EXISTS (
             SELECT 1 FROM pg_catalog.pg_attribute t
+            CROSS JOIN LATERAL pg_catalog.aclexplode(t.attacl) a
+            JOIN grantees g ON g.oid = a.grantee
             WHERE t.attacl IS NOT NULL AND NOT t.attisdropped
-              AND EXISTS (
-                  SELECT 1 FROM pg_catalog.aclexplode(t.attacl) a
-                  WHERE a.grantee IN (SELECT oid FROM grantees)
-                    AND (a.privilege_type <> 'SELECT' OR a.is_grantable)
-              )
+              AND (a.privilege_type <> 'SELECT' OR a.is_grantable)
         ) THEN 'PARTIAL_WRITE_OR_DELEGATION'
         ELSE 'NONE'
     END AS unsafe_capability

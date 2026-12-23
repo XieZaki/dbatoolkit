@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
-from datetime import datetime, timezone
 from typing import Any
 
-from dba.collectors import CollectorResult
+from dba.collectors import Collector, CollectorResult, reconnect_once, record_collection_gaps
 from dba.core import DatabaseType
 from dba.errors import ToolkitError
 from dba.versioning import (
@@ -106,6 +106,7 @@ SLOW_SQL_PROFILES: dict[str, dict[str, str]] = {
         "recent_statements": "recent_statements",
     },
     "pg13_18_slow": {
+        "sync_rep": "sync_rep",
         "active_sessions": "active_sessions", "long_running": "long_running",
         "transactions": "transactions", "blocking": "blocking",
     },
@@ -118,18 +119,21 @@ SLOW_SQL_PROFILES: dict[str, dict[str, str]] = {
     "oracle12c_121_slow": {
         "active_sessions": "active_sessions", "active_requests": "active_requests",
         "session_capacity": "session_capacity", "session_metrics": "session_metrics",
+        "pdb_session_limit": "pdb_session_limit",
         "transactions": "transactions", "blocking": "blocking_basic",
         "previous_sql": "previous_sql", "blocking_locks": "blocking",
     },
     "oracle12c_122_slow": {
         "active_sessions": "active_sessions", "active_requests": "active_requests",
         "session_capacity": "session_capacity", "session_metrics": "session_metrics",
+        "pdb_session_limit": "pdb_session_limit",
         "transactions": "transactions", "blocking": "blocking_basic",
         "previous_sql": "previous_sql", "blocking_locks": "blocking",
     },
     "oracle_modern_slow": {
         "active_sessions": "active_sessions", "active_requests": "active_requests",
         "session_capacity": "session_capacity", "session_metrics": "session_metrics",
+        "pdb_session_limit": "pdb_session_limit",
         "transactions": "transactions", "blocking": "blocking_basic",
         "previous_sql": "previous_sql", "blocking_locks": "blocking",
     },
@@ -260,13 +264,55 @@ def profile_for_adapter(adapter: Any) -> ResolvedDiagnosticProfile | None:
     return profile if isinstance(profile, ResolvedDiagnosticProfile) and profile.feature == "slow" else None
 
 
-def slow_reconnect_failure(database_id: str, started_at: datetime, error: ToolkitError) -> CollectorResult:
-    finished_at = datetime.now(timezone.utc)
-    return CollectorResult(
-        database_id, "reconnect", started_at, finished_at,
-        (finished_at - started_at).total_seconds() * 1000, (), 0, False, False,
-        error.error_type, str(error), error.database_error_payload(),
-    )
+def collect_slow_slots(adapter: Any, names: tuple[str, ...], existing: tuple[CollectorResult, ...],
+                       slots: Mapping[str, Callable[[Any], Collector]], *,
+                       refresh: Callable[[], None] | None = None,
+                       streaming: bool = False) -> tuple[CollectorResult, ...]:
+    """Stop the first pass promptly. Resume only unattempted slots after preflight."""
+    results = list(existing)
+    have = {item.collector_name: item for item in existing}
+    if "reconnect" in have:
+        return existing
+    reconnect = bool(existing and (
+        not existing[-1].success or (streaming and existing[-1].truncated)
+        or (refresh is not None and not adapter._ready)
+    ))
+    for name in names:
+        if name in have or name not in slots:
+            continue
+        if name == "blocking_locks":
+            blocking = have.get("blocking")
+            if not blocking or not blocking.success or not blocking.rows:
+                continue
+        if reconnect:
+            if not reconnect_once(adapter.connect, adapter.instance.id, results):
+                break
+            if refresh:
+                refresh()
+        result = slots[name](adapter).collect(adapter.instance)
+        results.append(result)
+        have[name] = result
+        reconnect = not result.success or streaming and result.truncated
+        if not result.success and not existing:
+            break
+    return tuple(results)
+
+
+def record_slow_gaps(details: dict[str, Any], adapter: Any, emergency: bool) -> None:
+    core = emergency_collectors_for_adapter(adapter)
+    planned = core if emergency else core + optional_collectors_for_adapter(adapter)
+    dependencies = {"blocking_locks": "blocking"}
+    if adapter.instance.db_type == DatabaseType.POSTGRESQL:
+        planned += ("blocking_locks",)
+        if "sync_rep" in details and not emergency:
+            planned += ("sync_rep",)
+            dependencies["sync_rep"] = "active_sessions"
+    if "recent_statements" in planned:
+        for sample in details["samples"]:
+            if sample["collector"] in core and not sample["success"]:
+                dependencies["recent_statements"] = sample["collector"]
+                break
+    record_collection_gaps(details, planned, dependencies)
 
 
 def required_collectors_for_adapter(adapter: Any, fallback: tuple[str, ...]) -> tuple[str, ...]:

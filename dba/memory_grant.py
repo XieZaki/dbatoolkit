@@ -8,6 +8,7 @@ from dataclasses import dataclass, replace
 from datetime import date, datetime, timezone
 from typing import Any
 
+from dba.collectors import CollectorResult, reconnect_once
 from dba.core import DatabaseInstance, DatabaseType, DiagnosticReport
 from dba.errors import ToolkitError
 from dba.logging import redact
@@ -92,6 +93,7 @@ class MemoryGrantSample:
     error_type: str | None = None
     error_message: str | None = None
     elapsed_scope: str = "CLIENT_END_TO_END"
+    database_error: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -112,6 +114,7 @@ class MemoryGrantSample:
             "success": self.success,
             "error_type": self.error_type,
             "error_message": self.error_message,
+            **({"database_error": self.database_error} if self.database_error else {}),
         }
 
 
@@ -126,6 +129,7 @@ class MemoryGrantResult:
     granted: MemoryGrantSample
     identity_conflicts: int
     health_assessment: str = "NOT_ASSESSED"
+    reconnect_failure: CollectorResult | None = None
 
     @property
     def success(self) -> bool:
@@ -175,7 +179,15 @@ class SQLServerMemoryGrantCollector:
         if instance != self.adapter.instance or instance.db_type != DatabaseType.SQLSERVER:
             raise ToolkitError("InstanceMismatch", "Memory Grant collector and adapter must target the same SQL Server instance.")
         waiting = self._sample("memory_grant_waiting", "WAITING")
-        granted = self._sample("memory_grant_granted", "GRANTED")
+        failures: list[CollectorResult] = []
+        if waiting.success or reconnect_once(self.adapter.connect, instance.id, failures):
+            granted = self._sample("memory_grant_granted", "GRANTED")
+        else:
+            stopped = failures[0].finished_at.isoformat()
+            granted = MemoryGrantSample(
+                "GRANTED", stopped, stopped, None, (), 0, False, False,
+                "NotExecuted", "重连或预检失败，未执行 GRANTED 采集。", elapsed_scope="NOT_EXECUTED",
+            )
         conflicts = sum(row.request_context_status in {"IDENTITY_CONFLICT", "DUPLICATE_GRANT_IDENTITY"}
                         for sample in (waiting, granted) for row in sample.rows)
         any_success = waiting.success or granted.success
@@ -192,7 +204,7 @@ class SQLServerMemoryGrantCollector:
         return MemoryGrantResult(
             instance.id, self.profile.detected_raw_version or "UNKNOWN",
             self.profile.sql_profile_id or "UNKNOWN", collection_status, completeness,
-            waiting, granted, conflicts,
+            waiting, granted, conflicts, reconnect_failure=failures[0] if failures else None,
         )
 
     def _sample(self, script_name: str, sample_type: str) -> MemoryGrantSample:
@@ -214,7 +226,7 @@ class SQLServerMemoryGrantCollector:
             return MemoryGrantSample(
                 sample_type, started.isoformat(), finished.isoformat(),
                 elapsed_ms, (), 0, False, False,
-                exc.error_type, str(redact(str(exc))),
+                exc.error_type, str(redact(str(exc))), database_error=exc.database_error_payload(),
             )
         records: tuple[MemoryGrantRecord, ...] = ()
         truncated = bool(result.truncated or result.row_count >= FETCH_LIMIT)
@@ -232,6 +244,7 @@ class SQLServerMemoryGrantCollector:
             sample_type, started.isoformat(), finished.isoformat(), elapsed_ms,
             records, result.row_count, truncated, result.success, result.error_type,
             str(redact(result.error_message)) if result.error_message else None,
+            database_error=result.database_error,
         )
 
 

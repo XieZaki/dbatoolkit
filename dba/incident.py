@@ -262,6 +262,11 @@ def build_incident_summary(report: DiagnosticReport, report_path: str | None = N
                                and report.instance.db_type == DatabaseType.ORACLE)
     incomplete = bool(details.get("incomplete"))
     completeness, missing = _quality(details, report.scenario)
+    gaps = details.get("collection_skips", {})
+    if gaps:
+        missing = tuple(dict.fromkeys((*missing, *gaps)))
+        if completeness == "COMPLETE":
+            completeness = "PARTIAL"
     if (sqlserver_slow and completeness == "COMPLETE"
             and (details.get("data_visibility") == "UNKNOWN"
                  or details.get("full_profile_evidence_status") in {"INCOMPLETE", "UNKNOWN", "FAILED"})):

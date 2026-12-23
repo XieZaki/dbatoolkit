@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
 
+from dba import postgresql_sync
 from dba.blocking import (
     NativeEdge,
     asset_samples,
@@ -15,7 +16,7 @@ from dba.blocking import (
     shared_graph,
     shared_root_eligible,
 )
-from dba.collectors import CollectorResult
+from dba.collectors import CollectorResult, DerivedSample, derive_sample
 from dba.core import DatabaseInstance, DiagnosticReport, Finding, ReferenceCommand, Severity
 from dba.errors import ToolkitError
 from dba.inventory import ValidationError
@@ -37,13 +38,15 @@ from dba.postgresql_collectors import (
 )
 from dba.settings import PostgreSQLSettings
 from dba.slow_profiles import (
+    collect_slow_slots,
     collection_completeness,
     emergency_collectors_for_adapter,
+    normalize_slow_result,
     optional_collectors_for_adapter,
     profile_for_adapter,
+    record_slow_gaps,
     required_collectors_for_adapter,
     sampled_session_capacity,
-    slow_reconnect_failure,
 )
 from dba.sql_text_evidence import record_sql_text_evidence
 
@@ -131,6 +134,8 @@ def _manual_action(session: dict[str, Any] | None, root_pid: int,
         reason = "blocking graph contains invalid or cyclic edges"
     elif session_counts.get(root_pid, 0) != 1 or session is None:
         reason = "root PID does not map to exactly one session sample"
+    elif postgresql_sync.waiting(session):
+        reason = "同步复制确认期间主库可能已提交，请先核对业务结果，不要盲目取消或重试。"
     elif not all(_collector_complete(by_name, name) for name in ("active_sessions", "blocking", "transactions")):
         reason = "session, transaction, or blocking evidence is failed or truncated"
     elif not session.get("backend_start") or session.get("datid") is None or not session.get("usename"):
@@ -311,6 +316,9 @@ def build_slow_report(instance: DatabaseInstance, results: tuple[CollectorResult
     quality = [f"{r.collector_name}: {'failed' if not r.success else 'truncated' if r.truncated else 'ok'}"
                for r in results]
     incomplete, visibility = collection_completeness(results, required_collectors, optional_collectors)
+    sync = postgresql_sync.analyze(session_map, graph, children, by_name.get("sync_rep"), settings.long_running_seconds)
+    if sync and not sync["complete"]:
+        visibility = "PARTIAL"
     if blocking and (pg_evidence["status"] != "AVAILABLE" or identity_issues):
         incomplete = True
         visibility = "PARTIAL"
@@ -442,6 +450,7 @@ def build_slow_report(instance: DatabaseInstance, results: tuple[CollectorResult
                 "top_queries": top_queries, "long_running": long[:settings.slow_top_n],
                 "active_waits": active_waits,
                 "blocking_graph": graph, "shared_blocking_graph": shared, "roots": roots, "idle_transactions": idle_details,
+                **({"sync_rep": sync} if sync else {}),
                 "sessions": sessions,
                 "active_requests": [row for row in active if _pid(row.get("pid")) not in sleep_pids],
                 "transactions": transactions,
@@ -454,7 +463,39 @@ def build_slow_report(instance: DatabaseInstance, results: tuple[CollectorResult
                              "finished_at": r.finished_at, "row_count": r.row_count,
                              "truncated": r.truncated, "success": r.success,
                              "error_type": r.error_type, "error_message": r.error_message,
-                             "database_error": r.database_error} for r in results]}))
+                             "database_error": r.database_error,
+                             **({"derived_from": r.derived_from} if isinstance(r, DerivedSample) else {})}
+                            for r in results]}))
+
+
+_LONG_FIELDS = ("pid", "datname", "usename", "application_name", "client_addr", "client_hostname",
+                "client_port", "query_start", "state", "wait_event_type", "wait_event", "query",
+                "query_truncated", "duration_ms")
+
+
+def _long_from_sessions(adapter: PostgreSQLAdapter, source: CollectorResult) -> CollectorResult | None:
+    if (not source.success or source.truncated or source.database_id != adapter.instance.id
+            or source.row_count != len(source.rows) or not source.rows):
+        return None
+    selected = []
+    seen: set[int] = set()
+    for row in source.rows:
+        pid = _pid(row.get("pid"))
+        if pid is None or pid in seen or not row.get("state") or not row.get("backend_start"):
+            return None
+        seen.add(pid)
+        if row["state"] != "active":
+            continue
+        if (not all(key in row for key in _LONG_FIELDS) or not row["query_start"]
+                or type(row["duration_ms"]) is not int or not isinstance(row["query"], str)
+                or row["query_truncated"] is not False):
+            return None
+        if row["duration_ms"] >= adapter.settings.long_running_seconds * 1000:
+            selected.append({key: row[key] for key in _LONG_FIELDS})
+    selected.sort(key=lambda item: (-item["duration_ms"], item["pid"]))
+    sample = derive_sample(source, "long_running", tuple(selected))
+    profile = profile_for_adapter(adapter)
+    return normalize_slow_result(profile, sample) if profile else sample
 
 
 def diagnose_slow(adapter: PostgreSQLAdapter) -> PostgreSQLSlowReport:
@@ -467,7 +508,8 @@ def diagnose_slow(adapter: PostgreSQLAdapter) -> PostgreSQLSlowReport:
     fatal = required if routed else {"active_sessions", "blocking"}
     for collector in (ActiveSessionsCollector, LongRunningCollector,
                       TransactionsCollector, BlockingCollector):
-        result = collector(adapter).collect(adapter.instance)
+        reused = _long_from_sessions(adapter, results[0]) if collector is LongRunningCollector else None
+        result = reused or collector(adapter).collect(adapter.instance)
         results.append(result)
         if not result.success and result.collector_name in fatal:
             raise ToolkitError(result.error_type or "QueryFailed",
@@ -476,8 +518,11 @@ def diagnose_slow(adapter: PostgreSQLAdapter) -> PostgreSQLSlowReport:
         if not result.success:
             break
     _append_lock_evidence(adapter, results)
-    return build_slow_report(adapter.instance, tuple(results), adapter.settings,
-                             version, tuple(required), optional_collectors_for_adapter(adapter))
+    postgresql_sync.collect_sync(adapter, results)
+    report = build_slow_report(adapter.instance, tuple(results), adapter.settings,
+                               version, tuple(required), optional_collectors_for_adapter(adapter))
+    report.details["effective_connection"] = dict(adapter.ssl_evidence)
+    return report
 
 
 _STAGED_COLLECTORS = {
@@ -516,31 +561,18 @@ def _append_lock_evidence(adapter: PostgreSQLAdapter, results: list[CollectorRes
 
 def collect_slow_phase(adapter: PostgreSQLAdapter, names: tuple[str, ...],
                        existing: tuple[CollectorResult, ...] = ()) -> tuple[CollectorResult, ...]:
-    results = list(existing)
-    have = {item.collector_name for item in results}
-    supplemental = bool(existing)
-    reconnect_pending = False
-    for name in names:
-        if name in have or name not in _STAGED_COLLECTORS:
-            continue
-        if reconnect_pending:
-            started_at = datetime.now(timezone.utc)
-            try:
-                adapter.connect()
-            except ToolkitError as exc:
-                results.append(slow_reconnect_failure(adapter.instance.id, started_at, exc))
-                break
-            reconnect_pending = False
-        result = _STAGED_COLLECTORS[name](adapter).collect(adapter.instance)
-        results.append(result)
-        have.add(name)
-        if not result.success:
-            if supplemental and name != names[-1]:
-                reconnect_pending = True
-            else:
-                break
-    if "blocking" in names:
+    prior = {item.collector_name: item for item in existing}
+    if ("long_running" in names and "long_running" not in prior and "active_sessions" in prior
+            and all(item.success and not item.truncated for item in existing)):
+        reused = _long_from_sessions(adapter, prior["active_sessions"])
+        if reused:
+            existing = (*existing, reused)
+    collected = collect_slow_slots(adapter, names, existing, _STAGED_COLLECTORS)
+    results = list(collected)
+    if "blocking" in names and results and results[-1].success:
         _append_lock_evidence(adapter, results)
+    if existing:
+        postgresql_sync.collect_sync(adapter, results)
     return tuple(results)
 
 
@@ -560,6 +592,9 @@ def build_slow_phase_report(adapter: PostgreSQLAdapter, results: tuple[Collector
                         for name in required + optional)
     if "blocking_locks" in by_name:
         full_complete = full_complete and _collector_complete(by_name, "blocking_locks")
+    if "sync_rep" in report.details:
+        full_complete = full_complete and report.details["sync_rep"]["complete"]
+        optional += ("sync_rep",)
     report.details.update({"diagnostic_phase": "EMERGENCY" if emergency else "FINAL",
                            "emergency_evidence_complete": complete,
                            "emergency_evidence_status": "COMPLETE" if complete else "INCOMPLETE",
@@ -568,4 +603,5 @@ def build_slow_phase_report(adapter: PostgreSQLAdapter, results: tuple[Collector
                            "COMPLETE" if full_complete else "PARTIAL",
                            "supplemental_not_collected": tuple(
                                name for name in required + optional if name not in by_name) if emergency else ()})
+    record_slow_gaps(report.details, adapter, emergency)
     return report

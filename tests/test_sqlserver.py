@@ -367,13 +367,19 @@ def test_missing_feature_read_grants_do_not_block_connection_preflight(
         assert adapter.privilege_classification["classification"] == "MONITORING_ACCOUNT"
 
 
-def test_indeterminate_membership_is_unknown_not_privileged(adapter: SQLServerAdapter) -> None:
+@pytest.mark.parametrize("field", [
+    "is_sysadmin", "is_securityadmin", "is_serveradmin", "is_db_owner", "is_database_owner",
+])
+def test_indeterminate_membership_stops_admission(adapter: SQLServerAdapter, field: str) -> None:
     driver = adapter._driver
     assert isinstance(driver, FakeDriver)
-    driver.connection.results["monitor_capabilities"][0]["is_sysadmin"] = None
-    with adapter:
-        assert adapter.privilege_classification["classification"] == "UNKNOWN"
-        assert "sysadmin" in adapter.privilege_classification["unknown_membership_checks"]
+    driver.connection.results["monitor_capabilities"][0][field] = None
+    with pytest.raises(ToolkitError) as caught:
+        adapter.connect()
+    assert caught.value.error_type == "PrivilegeClassificationUnknown"
+    assert adapter.privilege_classification["classification"] == "UNKNOWN"
+    assert adapter.privilege_classification["unknown_membership_checks"]
+    assert driver.connection.closed and "server_info" not in driver.connection.executed
 
 
 @pytest.mark.parametrize(

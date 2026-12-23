@@ -8,8 +8,10 @@ import math
 import re
 import socket
 import sys
+import threading
 import time
 from collections.abc import Sequence
+from contextlib import nullcontext
 from dataclasses import replace
 from datetime import date, datetime, timezone
 from decimal import Decimal
@@ -25,7 +27,8 @@ from dba.errors import (
     ToolkitError,
     client_sql_deadline_error,
     database_error_log_fields,
-    set_database_error_connection_status,
+    deadline_interrupt_error,
+    record_query_cleanup,
 )
 from dba.inventory import ValidationError
 from dba.logging import SENSITIVE, configure_logging, redact
@@ -38,7 +41,7 @@ from dba.registry import (
     fetch_bounded_rows,
 )
 from dba.settings import MySQLSettings
-from dba.sql_timeout import SqlDeadline, SqlDeadlineExpired
+from dba.sql_timeout import DeadlineInterrupt, InterruptOutcome, SqlDeadline, SqlDeadlineExpired
 from dba.top_sql import TOP_LIMIT
 
 MYSQL_TOP_SQL_METRICS = frozenset({
@@ -73,12 +76,29 @@ class _DeadlineSocket:
 
     def __init__(self, sock: Any) -> None:
         self._sock = sock
+        self._lifecycle = threading.Lock()
+        self._closed = False
         self._deadline: SqlDeadline | None = None
         self._phase = "Execute"
 
     def set_deadline(self, deadline: SqlDeadline | None, phase: str = "Execute") -> None:
         self._deadline = deadline
         self._phase = phase
+
+    def close(self) -> None:
+        # PyMySQL can force-close from inside a packet read.
+        with self._lifecycle:
+            self._closed = True
+            self._sock.close()
+
+    def interrupt_show(self) -> InterruptOutcome:
+        with self._lifecycle:
+            if self._closed:
+                return InterruptOutcome("show_driver_already_closed")
+            # Interrupt only the owned transport. Do not mutate TLS state on the reader thread.
+            socket.socket.shutdown(self._sock, socket.SHUT_RDWR)
+            return InterruptOutcome("show_transport_interrupted_server_stop_unconfirmed",
+                                    "MYSQL_SHOW_SOCKET_SHUTDOWN")
 
     def settimeout(self, timeout: float | None) -> None:
         self._sock.settimeout(timeout)
@@ -612,6 +632,36 @@ class MySQLAdapter(Adapter):
             raise ToolkitError("InvalidParameters", "Top SQL limit or ranking metric is invalid.")
         return self._run(script, (metric, top_n), parameter_kind="top_sql")
 
+    def _show_interrupt(self, deadline: SqlDeadline, cursor: Cursor) -> DeadlineInterrupt:
+        identity = self._session_identity
+        transport = self._deadline_socket
+
+        def interrupt() -> InterruptOutcome:
+            # A numeric process ID alone cannot authorize a cross-session operation.
+            if (identity is None or identity is not self._session_identity
+                    or not isinstance(transport, _DeadlineSocket)):
+                return InterruptOutcome("show_target_identity_unavailable")
+            connection, recorded_id = identity
+            if transport._closed:
+                return InterruptOutcome("show_driver_already_closed")
+            if (connection is not self._connection or getattr(cursor, "connection", None) is not connection
+                    or transport is not self._deadline_socket or getattr(connection, "_sock", None) is not transport
+                    or transport._deadline is not deadline or type(recorded_id) is not int or recorded_id <= 0):
+                return InterruptOutcome("show_transport_identity_changed")
+            try:
+                thread_id = getattr(connection, "thread_id", None)
+                current_id = thread_id() if callable(thread_id) else None
+                if type(current_id) is not int or current_id != recorded_id:
+                    return InterruptOutcome("show_target_identity_unverified")
+                return transport.interrupt_show()
+            except OSError as exc:
+                return InterruptOutcome(f"show_transport_interrupt_failed_errno_{exc.errno}",
+                                        "MYSQL_SHOW_SOCKET_SHUTDOWN", failed=True)
+            except (AttributeError, TypeError, ValueError, IndexError):
+                return InterruptOutcome("show_target_identity_unverified")
+
+        return DeadlineInterrupt(deadline, interrupt)
+
     def _run(self, script: SqlScript, parameters: tuple[Any, ...] | None = None,
              *, parameter_kind: str | None = None) -> CollectorResult:
         started_at = datetime.now(timezone.utc)
@@ -625,7 +675,7 @@ class MySQLAdapter(Adapter):
         script_name = "unregistered"
         execution_phase = "Execute"
         deadline: SqlDeadline | None = None
-        statement_started = False
+        interrupt: DeadlineInterrupt | None = None
         server_limit_ms: int | None = None
         timeout_audit: dict[str, Any] = {}
         real_stream_types: tuple[type[Any], type[Any]] | None = None
@@ -742,25 +792,29 @@ class MySQLAdapter(Adapter):
             execution_text, execution_parameters = bind_sql_text_limit(
                 script.text, self.settings.max_sql_text_chars, "%s", parameters,
             )
-            statement_started = True
-            if execution_parameters is None:
-                cursor.execute(execution_text)
-            else:
-                cursor.execute(execution_text, execution_parameters)
-            deadline.require_remaining("Execute")
-            if cursor.description is None:
-                raise ToolkitError("InvalidResult", "Read-only script returned no rowset.")
-            columns = [str(column[0]) for column in cursor.description]
-            execution_phase = "Fetch"
+            if script_name in _SHOW_SCRIPTS:
+                interrupt = self._show_interrupt(deadline, cursor)
+            with interrupt if interrupt else nullcontext():
+                deadline.require_remaining("Execute")
+                if execution_parameters is None:
+                    cursor.execute(execution_text)
+                else:
+                    cursor.execute(execution_text, execution_parameters)
+                deadline.require_remaining("Execute")
+                if cursor.description is None:
+                    raise ToolkitError("InvalidResult", "Read-only script returned no rowset.")
+                columns = [str(column[0]) for column in cursor.description]
+                execution_phase = "Fetch"
 
-            def before_fetch(_remaining: float) -> None:
-                if self._deadline_socket is not None:
-                    self._deadline_socket.set_deadline(deadline, "Fetch")
+                def before_fetch(_remaining: float) -> None:
+                    if self._deadline_socket is not None:
+                        self._deadline_socket.set_deadline(deadline, "Fetch")
 
-            bounded = fetch_bounded_rows(
-                cursor, script.metadata.max_rows, script.metadata.max_result_bytes,
-                deadline=deadline, before_fetch=before_fetch,
-            )
+                bounded = fetch_bounded_rows(
+                    cursor, script.metadata.max_rows, script.metadata.max_result_bytes,
+                    deadline=deadline, before_fetch=before_fetch,
+                )
+            deadline.require_remaining("Fetch")
             # The recent-statement Registry SQL uses an explicit LIMIT 5.
             # Exactly five rows means the sample limit was reached, but does
             # not establish that a sixth row exists.
@@ -804,11 +858,10 @@ class MySQLAdapter(Adapter):
             error = ToolkitError("Interrupted", "Query was interrupted; connection will be closed.")
             raise
         finally:
-            identity = self._session_identity
-            identity_recorded = identity is not None and identity[0] is self._connection
+            if interrupt and interrupt.outcome and error:
+                error = deadline_interrupt_error(error, interrupt.outcome)
             streaming_cursor = (cursor is not None
                                 and script.metadata.name in self.STREAMING_SCRIPTS)
-            connection_closed_before_cursor = False
             connection_close_ok: bool | None = None
             connection_close_attempted = False
             if streaming_cursor and (error is not None or truncated):
@@ -819,41 +872,26 @@ class MySQLAdapter(Adapter):
                         error = error or ToolkitError("CleanupFailed", "Streaming result ownership could not be verified.")
                 connection_close_attempted = True
                 connection_close_ok = self._close()
-                connection_closed_before_cursor = connection_close_ok
-                if not connection_closed_before_cursor:
+                if not connection_close_ok:
                     error = error or ToolkitError(
                         "CleanupFailed", "Streaming result connection cleanup failed."
                     )
+            cursor_status = "FAILED" if streaming_cursor and cursor is None else "NOT_OPENED"
             if cursor is not None:
                 try:
                     cursor.close()
+                    cursor_status = "SUCCESS"
                 except Exception:
-                    if not connection_closed_before_cursor:
-                        error = error or ToolkitError("CleanupFailed", "Query cursor cleanup failed.")
+                    cursor_status = "FAILED"
+                    error = error or ToolkitError("CleanupFailed", "Query cursor cleanup failed.")
             if error is not None:
-                detail = error.database_error
-                if (statement_started and script_name in _SHOW_SCRIPTS
-                        and isinstance(detail, DatabaseErrorDetail) and detail.timeout is not None
-                        and detail.timeout.cancellation_status == "CANCEL_STATUS_UNKNOWN"):
-                    # MySQL KILL matches a numeric ID only. A separate lookup
-                    # cannot make identity verification atomic with that match.
-                    error.database_error = replace(
-                        detail, timeout=replace(detail.timeout, cancellation_reason=(
-                            "show_target_identity_not_atomic"
-                            if identity_recorded
-                            else "show_target_identity_unavailable"
-                        )),
-                    )
                 rows = ()
                 truncated = False
                 result_bytes = 0
                 if not connection_close_attempted:
                     connection_close_attempted = True
                     connection_close_ok = self._close()
-                set_database_error_connection_status(
-                    error, "DISCARDED" if connection_close_ok is True else "UNKNOWN")
-            elif truncated and streaming_cursor and not connection_close_attempted:
-                self._close()
+                record_query_cleanup(error, cursor_status, connection_close_ok is True)
             details: dict[str, Any] = {"row_count": len(rows), "truncated": truncated,
                                        "result_bytes": result_bytes}
             details.update(timeout_audit)

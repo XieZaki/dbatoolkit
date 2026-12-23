@@ -27,16 +27,16 @@
         }
         if (navigator.clipboard && window.isSecureContext) {
           navigator.clipboard.writeText(value).then(function () {
-            finish('文本已复制，仅供人工查看；未执行。', true);
+            finish('已复制，仅作参考，未执行。', true);
           }).catch(function () {
             var copied = false;
             try { copied = fallbackCopy(value); } catch (_error) { copied = false; }
-            finish(copied ? '文本已复制，未执行。' : '复制失败，请手动选中复制。', copied);
+            finish(copied ? '已复制，未执行。' : '复制失败，请手动选中复制。', copied);
           });
         } else {
           var copied = false;
           try { copied = fallbackCopy(value); } catch (_error) { copied = false; }
-          finish(copied ? '文本已复制，未执行。' : '复制失败，请手动选中复制。', copied);
+          finish(copied ? '已复制，未执行。' : '复制失败，请手动选中复制。', copied);
         }
       }
 

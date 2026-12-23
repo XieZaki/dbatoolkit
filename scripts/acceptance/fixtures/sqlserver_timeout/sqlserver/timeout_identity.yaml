@@ -1,0 +1,8 @@
+name: timeout_identity
+database_type: sqlserver
+risk: READ_ONLY
+timeout_seconds: 1
+max_rows: 2
+max_result_bytes: 4096
+reviewed: true
+description: Identify this test connection and current database.

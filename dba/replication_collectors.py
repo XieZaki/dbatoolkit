@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from dba.collectors import CollectorResult
+from dba.collectors import CollectorResult, reconnect_once
 from dba.core import DatabaseType
 from dba.errors import ToolkitError
 from dba.versioning import ResolvedDiagnosticProfile, SupportState, VersionStatus
@@ -171,6 +171,8 @@ def collect_replication_evidence(adapter: Any, profile: ResolvedDiagnosticProfil
         raise ToolkitError("ProfileRegistryInvalid", "Resolved replication SQL profile is not registered.")
     samples: list[CollectorResult] = []
     for name in script_names:
+        if samples and not samples[-1].success and not reconnect_once(adapter.connect, adapter.instance.id, samples):
+            break
         script = adapter.registry.get(name, database_type)
         adapter.registry.authorize(script, database_type)
         samples.append(adapter.execute_readonly(script))

@@ -30,13 +30,14 @@ from dba.mysql_collectors import (
 )
 from dba.settings import MySQLSettings
 from dba.slow_profiles import (
+    collect_slow_slots,
     collection_completeness,
     emergency_collectors_for_adapter,
     optional_collectors_for_adapter,
     profile_for_adapter,
+    record_slow_gaps,
     required_collectors_for_adapter,
     sampled_session_capacity,
-    slow_reconnect_failure,
 )
 from dba.sql_text_evidence import record_sql_text_evidence
 
@@ -308,7 +309,10 @@ def build_slow_report(instance: DatabaseInstance, results: tuple[CollectorResult
         # KILL targets PROCESSLIST_ID (the connection ID), never THREAD_ID or trx_id.
         # Wait-event / full-profile visibility is optional context and does not
         # invalidate an independently confirmed data_lock_waits root.
-        core_names = ("active_sessions", "transactions", "blocking")
+        core_names: tuple[str, ...] = ("active_sessions", "transactions", "blocking")
+        if ("active_requests" in required_collectors and "active_requests" in by_name
+                and not by_name["active_requests"].success):
+            core_names += ("active_requests",)
         core_evidence_complete = all(
             by_name.get(name) is not None and by_name[name].success and not by_name[name].truncated
             for name in core_names
@@ -698,30 +702,7 @@ _STAGED_COLLECTORS = {
 
 def collect_slow_phase(adapter: MySQLAdapter, names: tuple[str, ...],
                        existing: tuple[CollectorResult, ...] = ()) -> tuple[CollectorResult, ...]:
-    results = list(existing)
-    have = {item.collector_name for item in results}
-    supplemental = bool(existing)
-    reconnect_pending = False
-    for name in names:
-        if name in have or name not in _STAGED_COLLECTORS:
-            continue
-        if reconnect_pending:
-            started_at = datetime.now(timezone.utc)
-            try:
-                adapter.connect()
-            except ToolkitError as exc:
-                results.append(slow_reconnect_failure(adapter.instance.id, started_at, exc))
-                break
-            reconnect_pending = False
-        result = _STAGED_COLLECTORS[name](adapter).collect(adapter.instance)
-        results.append(result)
-        have.add(name)
-        if not result.success:
-            if supplemental and name != names[-1]:
-                reconnect_pending = True
-            else:
-                break
-    return tuple(results)
+    return collect_slow_slots(adapter, names, existing, _STAGED_COLLECTORS, streaming=True)
 
 
 def build_slow_phase_report(adapter: MySQLAdapter, results: tuple[CollectorResult, ...],
@@ -751,4 +732,5 @@ def build_slow_phase_report(adapter: MySQLAdapter, results: tuple[CollectorResul
     recent = by_name.get("recent_statements")
     if recent is not None:
         publish_mysql_recent_history(report, recent.rows, recent.elapsed_ms)
+    record_slow_gaps(report.details, adapter, emergency)
     return report

@@ -1,7 +1,7 @@
 # DBA Toolkit TODO
 ## 当前待办与行动入口
 
-> 更新日期：2026-12-16
+> 更新日期：2026-12-17
 >
 > **状态权威来源：** [V0.9.1 Backlog](roadmap/DBA_TOOLKIT_V0.9.1_BACKLOG.md)。本文件是面向日常工作的精简待办视图，不创建第二套任务状态。若本文件与 Backlog 不一致，以 Backlog 为准，并在下次维护时同步。
 >
@@ -14,7 +14,7 @@
 
 - [0.9.1 正式发行](https://github.com/XieZaki/dbatoolkit/releases/tag/dbatoolkit-0.9.1-permissions-dbd318cded65) 已完成远端下载核验。四库测试资产预检见 §§232–235，保留其他版本、生产和独立物理断网验收缺口，等待发布后独立验收。
 - 执行计划后续仅展示当前 TOP 5 SQL 的原生计划查询语句，支持实际运行统计时优先提供对应查询语句，交由 DBA 在原生客户端判断与执行。保持现有功能边界，无新增分析器、计划树、自动获取或解析计划。
-- 后续从 GitHub main 的干净副本开始，基线核对见 §237。先完成权限专项独立复审。大目录性能、跨库与特权例程、其他版本和 PostgreSQL 非 public 模式 Top SQL 仍待评估。
+- 继续使用已同步 main 的原开发目录，基线核对见 §237。本次复核 SQL-TIMEOUT-CANCEL-VERIFY-009 的 §242 离线证据。权限专项独立复审另行保留。大目录性能、跨库与特权例程、其他版本和 PostgreSQL 非 public 模式 Top SQL 仍待评估。
 - 四库 Disk-Growth、空间回收 P1/P2 和 Slow Workbench 已交付。后续优先核对缺失场景，不重跑已通过的专项。历史范围见 §§157、201、205–215、218、226。
 - Oracle 12c 内网复验、DBA_EXTENTS 可见性与尾部段正例分开记录。PostgreSQL 目录估算与原生精细检测均缺实机正例。MySQL 尚有 11 条表空间身份未核验。
 - 浏览器已覆盖部分采样、归档重放和合成报告。§218 的 Chrome 交互、剪贴板及打印仅适用于所列样本。正式交付环境的真实报告操作仍需独立核验。
@@ -198,10 +198,10 @@ P5 已关闭，以下任务等待另行安排。具体依赖、进入条件和�
 
 已验收的 CONFIG-002、CLASSIFY-003 和已接受的 DEADLINE-004 部分交付见 Acceptance §§84–87。已批准的 C-11～C-13 见 Backlog §6。
 - [ ] SQL-TIMEOUT-MYSQL-005：§§93–94 已确认 MySQL 8.4.11 SELECT 的原生 3024。SHOW 自动取消仍受目标身份竞态阻断。会话消失不证明服务端取消。
-- [ ] SQL-TIMEOUT-ISOLATION-006：先对照各采集链路已有实现和异常证据，确认依赖失败、独立采集与重连的剩余缺口。
-- [ ] SQL-TIMEOUT-REPORT-007：核对三端超时证据一致性，沿用已有错误、取消状态及采集限制。
-- [ ] SQL-TIMEOUT-TESTS-008：按设计矩阵 T-01～T-14 对照已有离线记录，只列缺失项。
-- [ ] SQL-TIMEOUT-CANCEL-VERIFY-009：四库超时证据与缺口见 Acceptance §112，任务状态见 Backlog。SQL Server 服务端停止未验证，MySQL SHOW 自动取消和 PostgreSQL 网络 Fetch 保留既有阻塞边界。Oracle 基础客户端超时与连接恢复已在指定实验环境验证，服务端停止仍为 NOT_CONFIRMED。
+- [x] SQL-TIMEOUT-ISOLATION-006 的 §238 离线证据已通过网页版独立复审，冻结 iso006-d0832484698f。
+- [x] SQL-TIMEOUT-REPORT-007 的 §239 离线证据已通过网页版独立复审，冻结 report007-ffaa19d09fbc。
+- [x] SQL-TIMEOUT-TESTS-008：§240 的离线增量已通过独立审核，冻结 tests008-dae46e441c2d。全量回归与实机停止观测另列。
+- [ ] SQL-TIMEOUT-CANCEL-VERIFY-009：四库历史证据见 §112。§241 已复审冻结。复审 §242 的 SQL Server 实验室 Execute 对照与离线证据。实机另审，真实网络 Fetch 暂缓，任务状态见 Backlog。SQL Server 服务端停止未验证，MySQL SHOW 自动取消和 PostgreSQL 网络 Fetch 保留既有阻塞边界。Oracle 基础客户端超时与连接恢复已在指定实验环境验证，服务端停止仍为 NOT_CONFIRMED。
 - [ ] Oracle Net 非阻塞研究：历史 DPY-4011 的驱动分支、A2.2 的后续 PING 错误归因与连接复用、A2.3 恢复再次超时。仅维护 acceptance 实验，不影响 V0.9.1 主线。
 
 ## 基础兼容、运行时与实验室
@@ -350,3 +350,8 @@ P5 已关闭，以下任务等待另行安排。具体依赖、进入条件和�
 - [x] §141 独立正常 WAITFOR 已实机验证，历史人工认可已补录。超阈值 WAITFOR 保留在当前请求中，无异常 WAITING_SQL、慢 SQL、锁阻塞或长事务 Finding。
 - [ ] §75 C / Scenario B 长 SQL 与正常 WAITFOR 完整混合场景 E2E_PENDING。§138 保留 NOT_OBSERVED，§139 保留 NOT_EXECUTED。§140 设计审阅已获认可，原 SQL 保留，停止将其用作执行候选。
 - §134 的移动端、打印和 PDF 视觉审阅已按用户确认撤销（OUT_OF_SCOPE），从 P5 活动待办排除。
+
+
+## V091-PG-SSL-SYNCREP-001 · 生产反馈验收
+
+用单一获准的 PostgreSQL 测试资产核对加密、拒绝、证书链、主机名与监控字段。独立实验室覆盖正常同步、断连、持锁、恢复及业务结果核验。按 §243 核对门禁缺口。

@@ -30,13 +30,14 @@ from dba.errors import ToolkitError
 from dba.logging import redact
 from dba.settings import SQLServerSettings
 from dba.slow_profiles import (
+    collect_slow_slots,
     collection_completeness,
     emergency_collectors_for_adapter,
     optional_collectors_for_adapter,
     profile_for_adapter,
+    record_slow_gaps,
     required_collectors_for_adapter,
     sampled_session_capacity,
-    slow_reconnect_failure,
 )
 from dba.sqlserver import SQLServerAdapter
 from dba.sqlserver_collectors import (
@@ -889,33 +890,7 @@ _STAGED_COLLECTORS = {
 def collect_slow_phase(adapter: SQLServerAdapter, names: tuple[str, ...],
                        existing: tuple[CollectorResult, ...] = ()) -> tuple[CollectorResult, ...]:
     """Collect only the requested reviewed SQL slots, preserving prior samples."""
-    results = list(existing)
-    have = {item.collector_name for item in results}
-    supplemental = bool(existing)
-    reconnect_pending = False
-    for name in names:
-        if name in have:
-            continue
-        if reconnect_pending:
-            started_at = datetime.now(timezone.utc)
-            try:
-                adapter.connect()
-            except ToolkitError as exc:
-                results.append(slow_reconnect_failure(adapter.instance.id, started_at, exc))
-                break
-            reconnect_pending = False
-        collector = _STAGED_COLLECTORS.get(name)
-        if collector is None:
-            continue
-        result = collector(adapter).collect(adapter.instance)
-        results.append(result)
-        have.add(name)
-        if not result.success:
-            if supplemental and name != names[-1]:
-                reconnect_pending = True
-            else:
-                break
-    return tuple(results)
+    return collect_slow_slots(adapter, names, existing, _STAGED_COLLECTORS)
 
 
 def build_slow_phase_report(adapter: SQLServerAdapter, results: tuple[CollectorResult, ...],
@@ -943,4 +918,5 @@ def build_slow_phase_report(adapter: SQLServerAdapter, results: tuple[CollectorR
         "supplemental_not_collected": tuple(
             name for name in required + optional if name not in by_name) if emergency else (),
     })
+    record_slow_gaps(report.details, adapter, emergency)
     return report

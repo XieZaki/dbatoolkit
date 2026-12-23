@@ -4,6 +4,7 @@ from dba.capabilities import ServerCapabilities
 from dba.errors import ToolkitError
 
 if TYPE_CHECKING:
+    from dba.collectors import CollectorResult
     from dba.sqlserver import SQLServerAdapter
 
 
@@ -14,8 +15,8 @@ class SQLServerMonitorPreflight:
     enforce a dedicated monitoring login across the instance.
     """
 
-    def check(self, adapter: "SQLServerAdapter") -> None:
-        def probe(name: str) -> tuple[dict[str, object], ...]:
+    def check(self, adapter: "SQLServerAdapter") -> "CollectorResult":
+        def probe(name: str) -> "CollectorResult":
             result = adapter._run(adapter.script_for(name))
             adapter.preflight_checks[name] = result.success
             if not result.success:
@@ -28,9 +29,9 @@ class SQLServerMonitorPreflight:
                 raise ToolkitError(
                     "PreflightIncomplete", "Account preflight results reached the row limit."
                 )
-            return result.rows
+            return result
 
-        capabilities = probe("monitor_capabilities")
+        capabilities = probe("monitor_capabilities").rows
         if len(capabilities) != 1:
             raise ToolkitError(
                 "PreflightIncomplete", "Account capability probe returned invalid data."
@@ -63,7 +64,7 @@ class SQLServerMonitorPreflight:
                     "PrivilegedAccount", f"High-risk membership detected: {role}.",
                     trigger_reason={"type": role_type, "name": role},
                 )
-        permissions = probe("monitor_permissions")
+        permissions = probe("monitor_permissions").rows
         if not permissions:
             raise ToolkitError("PreflightIncomplete", "SQL Server permission evidence is empty.")
         high_risk = {
@@ -158,6 +159,15 @@ class SQLServerMonitorPreflight:
                     f"{source_type.title()} high-risk permission detected: {display_name}.",
                     trigger_reason=trigger_reason,
                 )
+        if unknown_roles:
+            adapter.privilege_classification = {
+                "classification": "UNKNOWN", "unknown_membership_checks": unknown_roles,
+            }
+            raise ToolkitError(
+                "PrivilegeClassificationUnknown",
+                "SQL Server 关键角色或所有权未能核实，已停止准入。",
+                trigger_reason={"type": "membership_unknown", "name": ", ".join(unknown_roles)},
+            )
         explicit = sorted({str(row.get("permission_name")) for row in permissions
                            if row.get("source_type") == "EXPLICIT"})
         adapter.privilege_classification = {
@@ -167,8 +177,8 @@ class SQLServerMonitorPreflight:
             "database_ownership": [],
             "explicit_permissions": explicit,
             "unknown_membership_checks": unknown_roles,
-            "classification": "UNKNOWN" if unknown_roles else "MONITORING_ACCOUNT",
-            "warning": bool(unknown_roles or guest_rights),
+            "classification": "MONITORING_ACCOUNT",
+            "warning": bool(guest_rights),
         }
         if guest_rights:
             message = "已按例外允许 master 的共享 guest 身份访问空 [guest] 架构。"
@@ -181,7 +191,8 @@ class SQLServerMonitorPreflight:
         major = account.get("major_version")
         if not isinstance(major, int) or major < 10:
             raise ToolkitError("UnsupportedVersion", "SQL Server 2008 R2 or later is required.")
-        info = probe("server_info")
+        server_info = probe("server_info")
+        info = server_info.rows
         if not info or not isinstance(info[0].get("product_version"), str):
             raise ToolkitError("PreflightIncomplete", "Basic instance information is unavailable.")
         adapter._version = str(info[0]["product_version"])
@@ -195,3 +206,4 @@ class SQLServerMonitorPreflight:
             bool(account["sessions_database_id"]),
             bool(account["sessions_open_transaction_count"]),
         )
+        return server_info

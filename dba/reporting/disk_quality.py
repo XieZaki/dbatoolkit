@@ -6,6 +6,7 @@ from dba.core import DiagnosticReport
 from dba.reporters import _safe
 from dba.reporting.disk_sections import DISK_STATES
 from dba.reporting.model import ReportSection, ReportTable
+from dba.reporting.normalizers import execution_status, execution_summary
 
 
 def disk_sample_status(sample: dict[str, Any]) -> str:
@@ -35,10 +36,15 @@ def disk_collection_section(report: DiagnosticReport, completeness: str) -> Repo
             status = "PARTIAL" if status != "TRUNCATED" else status
         vendor_code = error.get("vendor_code")
         status_display = DISK_STATES[status]
+        if not sample["success"] and execution_status(sample):
+            rows.append((source, status_display, "—", execution_summary(sample, report.instance.db_type.value, details)))
+            continue
         if not sample["success"] and vendor_code:
             status_display += f" · {_safe(vendor_code)}"
         values = [kind, error.get("sqlstate"),
                   error.get("message") or sample["error_message"]]
+        if "derived_from" in sample:
+            values.append(f"复用快照 {sample['derived_from']}")
         timeout = error.get("timeout") or {}
         values.extend(f"{label}={timeout[key]}" for key, label in (
             ("execution_phase", "阶段"), ("elapsed_ms", "耗时(ms)"), ("effective_timeout_seconds", "超时(秒)"),
@@ -51,6 +57,9 @@ def disk_collection_section(report: DiagnosticReport, completeness: str) -> Repo
                      " · ".join(_safe(item) for item in values if item is not None and item != "") or "—"))
     tails = details.get("space_reclaim", {}).get("tail_segments", {})
     skipped_tail = tails.get("source") if tails.get("status") == "NOT_EXECUTED" else None
+    for source, gap in details.get("collection_skips", {}).items():
+        observed.add(source)
+        rows.append((source, "依赖失败" if gap["status"] == "DEPENDENCY_FAILED" else "未执行", "—", gap["reason"]))
     rows.extend((source, "未执行" if source == skipped_tail else DISK_STATES["NOT_COLLECTED"], "—", "—")
                 for source in dict.fromkeys(
         details["required_unavailable"] + details["optional_unavailable"] + list(details["supplemental_not_collected"]))

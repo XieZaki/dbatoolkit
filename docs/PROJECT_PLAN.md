@@ -22,7 +22,7 @@
 
 ## 正式发布后优先级
 
-当前等待四库权限专项发布后独立复审。先区分已验证的测试资产、未覆盖版本及大目录性能边界。独立 Windows 物理断网验收、Oracle 12c 内网与空间回收实机正例继续单列。尚未确定新开发任务或 1.0 发布门槛。
+故障隔离及超时报告候选 iso006-d0832484698f、report007-ffaa19d09fbc 已分别通过独立复审并冻结。SQL-TIMEOUT-TESTS-008 离线增量 tests008-dae46e441c2d 已通过独立复审并冻结。SQL-TIMEOUT-CANCEL-VERIFY-009 已冻结 SQL Server 观测入口 cancel009-sqlserver-36aea7d49a7b。固定短 WAITFOR 仅供独立实验室 ODBC Execute 机制对照。先复审离线证据，实机另行批准，真实网络 Fetch 暂缓。见 [Acceptance §§238–242](roadmap/DBA_TOOLKIT_V0.9.1_ACCEPTANCE.md)。权限专项发布后独立复审、未覆盖版本及大目录性能边界单独保留。独立 Windows 物理断网验收、Oracle 12c 内网与空间回收实机正例继续单列。后续任务及 1.0 发布门槛另行确认。
 
 ### 历史交付节点
 
@@ -981,3 +981,8 @@ DBA Toolkit 最终应成为一款 DBA 在遇到数据库性能问题、业务阻
 **工具负责采集、关联、分析和说明；DBA 负责判断、沟通和执行。**
 
 规划书结束。
+
+
+## 2026-12-18 PostgreSQL 生产反馈 · V091-PG-SSL-SYNCREP-001
+
+覆盖 14–18 的连接协商证据与 Slow 同步复制确认等待。保持默认 verify-full、单次诊断预算和现有工作台。实机 SSL、真实监控账号可见性及主从恢复分别取证。

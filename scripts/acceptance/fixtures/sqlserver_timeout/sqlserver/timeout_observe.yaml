@@ -1,0 +1,8 @@
+name: timeout_observe
+database_type: sqlserver
+risk: READ_ONLY
+timeout_seconds: 1
+max_rows: 2
+max_result_bytes: 4096
+reviewed: true
+description: Observe only the bound connection. Return hashes without SQL text.

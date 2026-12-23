@@ -1,4 +1,4 @@
-WITH ranked AS (
+WITH ranked AS MATERIALIZED (
  SELECT c.oid, n.nspname AS schema_name, c.relname AS relation_name,
         c.relkind AS relation_kind, pg_total_relation_size(c.oid) AS total_bytes
  FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace

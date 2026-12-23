@@ -349,7 +349,7 @@ def test_memory_grant_only_report_is_not_a_health_assessment() -> None:
     assert "RESOURCE_SEMAPHORE" in html
     assert "12.500 毫秒（客户端端到端）" in html
     assert "10.000 毫秒（客户端端到端）" in html
-    assert "不单独表示服务器端 SQL 执行耗时" in html
+    assert "不等同于数据库内部执行时间" in html
     assert "Overall database health: NOT ASSESSED" not in html  # only human CLI includes this banner
 
 

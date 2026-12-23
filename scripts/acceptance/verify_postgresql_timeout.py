@@ -338,18 +338,50 @@ def classify(result: CollectorResult, trace: list[dict[str, Any]]) -> str:
     return "UNEXPECTED_RESULT"
 
 
+def _timeout_html_matches(markup: str, fields: dict[str, Any]) -> bool:
+    """Check the generated Slow quality row, never unrelated rows or page source."""
+    tables = re.findall(r'<table id="collection-quality-table-1">(.*?)</table>', markup, re.S)
+    if len(tables) != 1 or not fields.get("script_path"):
+        return False
+    # Both acceptance registries use the script stem as the collector name.
+    module = Path(fields["script_path"]).stem
+    impacts = re.findall(
+        rf"<tr><td>{re.escape(html.escape(module))}</td><td>[^<]*</td><td>([^<]*)</td>", tables[0])
+    if len(impacts) != 1:
+        return False
+    impact = impacts[0]
+    # A vendor message can itself contain the separator or text resembling a field.
+    if message := fields.get("sanitized_message"):
+        token = " · 错误信息 " + html.escape(message) + " · "
+        if impact.count(token) != 1:
+            return False
+        impact = impact.replace(token, " · ")
+    parts = impact.split(" · ")
+    expected = {
+        "模块": module, "数据库": fields["database_type"], "SQL": fields["script_path"],
+        "数据库错误码": fields.get("vendor_code"), "SQLSTATE": fields.get("sqlstate"),
+        "错误分类": fields["error_category"], "阶段": fields["execution_phase"],
+        "耗时 ms": fields["elapsed_ms"], "应用上限 s": fields["timeout_seconds"],
+        "有效超时 s": fields["effective_timeout_seconds"], "取消状态": fields["cancellation_status"],
+        "连接状态": fields["connection_status"],
+    }
+    if expected["取消状态"] in {"DRIVER_REPORTED", "CANCEL_STATUS_UNKNOWN"}:
+        expected["取消状态"] += "（数据库端停止未确认）"
+    for label, value in expected.items():
+        if value is None and label in {"数据库错误码", "SQLSTATE"}:
+            continue
+        matches = [part for part in parts if part.startswith(label + " ")]
+        if value is None or matches != [f"{label} {html.escape(str(value))}"]:
+            return False
+    return True
+
+
 def visible_error_fields(markup: str, cli: str, fields: dict[str, Any]) -> dict[str, bool]:
     labels = {
-        "vendor_code": ("数据库错误码", "Code"),
-        "sqlstate": ("SQLSTATE", "SQLSTATE"),
-        "error_category": ("错误分类", "Error Category"),
-        "execution_phase": ("阶段", "Phase"),
-        "elapsed_ms": ("耗时ms", "Elapsed ms"),
-        "timeout_seconds": (None, "Applied Timeout s"),
-        "effective_timeout_seconds": ("生效超时s", "Effective Timeout s"),
-        "cancellation_status": ("取消状态", "Cancellation Status"),
-        "connection_status": ("连接状态", "Connection Status"),
-        "script_path": ("SQL脚本", "SQL Script"),
+        "vendor_code": "Code", "sqlstate": "SQLSTATE", "error_category": "Error Category",
+        "execution_phase": "Phase", "elapsed_ms": "Elapsed ms", "timeout_seconds": "Applied Timeout s",
+        "effective_timeout_seconds": "Effective Timeout s", "cancellation_status": "Cancellation Status",
+        "connection_status": "Connection Status", "script_path": "SQL Script",
     }
     cli_lines = [line.strip() for line in cli.splitlines()]
 
@@ -359,13 +391,11 @@ def visible_error_fields(markup: str, cli: str, fields: dict[str, Any]) -> dict[
                    and line[len(display_label(label)):].strip() == shown
                    for line in cli_lines)
 
-    checks = {"html": True, "cli": True}
-    for key, (html_label, cli_label) in labels.items():
+    checks = {"html": _timeout_html_matches(markup, fields), "cli": True}
+    for key, cli_label in labels.items():
         value = fields.get(key)
         if value is None:
             continue
-        if html_label is not None:
-            checks["html"] &= html.escape(f"{html_label}={value}") in markup
         if key == "error_category":
             shown = display_message(str(display_value(value)))
             checks["cli"] &= f"\n{display_label(cli_label)}\n  {shown}\n" in cli
@@ -373,9 +403,7 @@ def visible_error_fields(markup: str, cli: str, fields: dict[str, Any]) -> dict[
             checks["cli"] &= cli_field(cli_label, value)
     message = fields.get("sanitized_message")
     if message:
-        checks["html"] &= html.escape(message) in markup
         checks["cli"] &= message in cli
-    checks["html"] &= fields.get("timeout_seconds") == fields.get("effective_timeout_seconds")
     return checks
 
 

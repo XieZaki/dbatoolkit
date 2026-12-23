@@ -52,7 +52,7 @@ class SQLServerActiveSQLCollector:
                 instance.id, self.profile.detected_raw_version or "UNKNOWN", SQL_PROFILE_ID,
                 timestamp, sort, top_n,
                 "PERMISSION_DENIED" if permission_failure else "FAILED", "UNKNOWN", 0,
-                {key: () for key in SORT_METRICS}, (), error_type=error_type)
+                {key: () for key in SORT_METRICS}, (), error_type=error_type, database_error=result.database_error)
 
         rows: dict[tuple[int, int, str], dict[str, Any]] = {}
         for row in result.rows:

@@ -22,7 +22,7 @@ from dba.errors import (
     ToolkitError,
     client_sql_deadline_error,
     database_error_log_fields,
-    set_database_error_connection_status,
+    record_query_cleanup,
 )
 from dba.inventory import ValidationError
 from dba.logging import SENSITIVE, configure_logging, redact
@@ -216,6 +216,7 @@ class OracleAdapter(Adapter):
         self.instance_id: int | None = None
         self.rac_enabled = False
         self.preflight_checks: dict[str, bool] = {}
+        self.slow_missing_grants: dict[str, list[str]] = {}
         self.capabilities: dict[str, bool] = {}
         self.blocking_script = "blocking_basic"
 
@@ -339,11 +340,25 @@ class OracleAdapter(Adapter):
         if owned.rows[0].get("owned_objects") != 0:
             raise ToolkitError("PrivilegedAccount", "Oracle monitoring account owns database objects.")
         self.preflight_checks["least_privilege"] = True
+        # Direct grants are evidence only. Optional collectors still run under the current principal.
+        observed = {row.get("slow_view") for row in object_grants.rows}
+        self.slow_missing_grants = {
+            module: [f"SYS.{view}" for view in views if view not in observed]
+            for module, views in (
+                ("session_capacity", ("V_$RESOURCE_LIMIT",)),
+                ("session_metrics", ("V_$SESSION", "V_$SESSTAT", "V_$STATNAME")),
+            )
+        }
+        if int(match[1]) >= 12:
+            self.slow_missing_grants["pdb_session_limit"] = (
+                [] if "V_$PARAMETER" in observed else ["SYS.V_$PARAMETER"])
         self.capabilities = {"single_instance": not self.rac_enabled,
                              "rac_global_snapshot": False,
                              # This is a routed source, not a permission assertion.
                              # A denied blocking read is reported by the actual query.
                              "lock_evidence": True}
+        if "pdb_session_limit" in self.slow_missing_grants:
+            self.capabilities["pdb_parameter_direct"] = not self.slow_missing_grants["pdb_session_limit"]
 
     @property
     def current_user(self) -> str | None:
@@ -366,6 +381,7 @@ class OracleAdapter(Adapter):
         self.preflight_checks["session_identity"] = True
 
     def _close(self) -> bool:
+        self.capabilities.pop("pdb_parameter_direct", None)
         connection, self._connection = self._connection, None
         self._ready = False
         self._password = ""
@@ -588,23 +604,27 @@ class OracleAdapter(Adapter):
             self._close()
             raise
         finally:
+            cursor_status = "NOT_OPENED"
             if cursor is not None:
                 try:
                     cursor.close()
+                    cursor_status = "SUCCESS"
                 except Exception:
+                    cursor_status = "FAILED"
                     error = error or ToolkitError("CleanupFailed", "Query cursor cleanup failed.")
             if error is not None:
                 rows = ()
                 truncated = False
                 result_bytes = 0
                 close_ok = self._close()
-                set_database_error_connection_status(error, "DISCARDED" if close_ok else "UNKNOWN")
+                record_query_cleanup(error, cursor_status, close_ok)
             details: dict[str, Any] = {"row_count": len(rows), "truncated": truncated,
                                        "result_bytes": result_bytes}
             if authorized:
+                details["script_timeout_seconds"] = script.metadata.timeout_seconds
+                details["effective_timeout_seconds"] = self.settings.effective_sql_timeout(script.metadata.timeout_seconds)
                 details.update({"sql_sha256": hashlib.sha256(script.text.encode()).hexdigest(),
-                                "timeout_seconds": self.settings.effective_sql_timeout(
-                                    script.metadata.timeout_seconds),
+                                "timeout_seconds": details["effective_timeout_seconds"],
                                 "max_rows": script.metadata.max_rows})
                 details["max_result_bytes"] = script.metadata.max_result_bytes
             self._audit(script_name, started, error, details)

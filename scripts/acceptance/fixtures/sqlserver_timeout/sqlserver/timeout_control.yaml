@@ -1,0 +1,8 @@
+name: timeout_control
+database_type: sqlserver
+risk: READ_ONLY
+timeout_seconds: 2
+max_rows: 3
+max_result_bytes: 4096
+reviewed: true
+description: Two synthetic rows. No delay or guaranteed timeout.

@@ -101,12 +101,12 @@ def test_active_sql_source_and_toolkit_extent_in_all_outputs(engine, byte_count,
         "source_limit_bytes": 1024, "source_text_bytes": byte_count, "source_encoding": row.get("source_text_encoding"),
         "source_status": expected, "toolkit_status": "TRUNCATED" if clipped else "NOT_TRUNCATED",
     }
-    source_label = ("达到数据库源端限制，可能截断" if expected == "LIMIT_REACHED" else "数据库源端文本完整性无法确认")
-    toolkit_label = "Toolkit 采集时二次裁剪" if clipped else "Toolkit 采集时未二次裁剪"
+    source_label = ("已达到数据库返回长度上限，可能截断" if expected == "LIMIT_REACHED" else "无法确认数据库返回时是否截断")
+    toolkit_label = "工具采集时已截断" if clipped else "工具采集时未再截断"
     for output in (page, terminal):
         assert source_label in output and toolkit_label in output
         assert f"源端返回 {byte_count} 字节" in output
-        assert "数据库源端已截断" not in output
+        assert "数据库返回时已截断" not in output
     if engine == DatabaseType.MYSQL:
         reason = data["wait_detail_reason"]
         assert "events_waits_current consumer is disabled" in reason
@@ -129,7 +129,7 @@ def test_confirmed_source_truncation_is_independent_of_html_display_limit():
     assert all("RC6_TAIL" not in value for value in visible.text)
     assert any("SQL 文本因人工报告长度上限而省略" in value for value in visible.text)
     assert f'data-copy="{text}"' in page
-    assert all("数据库源端已截断；Toolkit 采集时未二次裁剪" in output for output in (page, terminal))
+    assert all("数据库返回时已截断；工具采集时未再截断" in output for output in (page, terminal))
 
 
 def test_mysql_processlist_has_no_performance_schema_statement_text_limit():
@@ -221,7 +221,7 @@ def test_postgresql_active_wait_retains_sql_evidence_in_json_html_and_cli():
     }
     assert wait["plan_reference_skip_reason"] == persisted["plan_reference_skip_reason"] == PLAN_REFERENCE_SKIP_REASON
     for output in (page, terminal):
-        assert "数据库源端文本完整性无法确认；Toolkit 采集时未二次裁剪" in output
+        assert "无法确认数据库返回时是否截断；工具采集时未再截断" in output
         assert "来源 pg_stat_activity.query；track_activity_query_size=1024 字节；源端返回 18 字节" in output
         assert PLAN_REFERENCE_SKIP_REASON in output and "EXPLAIN " not in output
     assert f"会话 86 {PLAN_REFERENCE_SKIP_REASON}" in terminal
@@ -237,7 +237,7 @@ def test_legacy_postgresql_active_wait_renders_without_inferred_completeness():
     data, page, terminal = outputs(report)
     assert "sql_text_evidence" not in data["active_waits"][0]
     assert "SELECT pg_sleep(1)" in page and PLAN_REFERENCE_SKIP_REASON in page and PLAN_REFERENCE_SKIP_REASON in terminal
-    assert "EXPLAIN " not in page and "数据库源端确认未截断" not in page
+    assert "EXPLAIN " not in page and "数据库返回时未截断" not in page
 
 
 def _postgresql_cli_report(rows):
@@ -253,7 +253,7 @@ def test_postgresql_cli_active_wait_keeps_evidence_after_five_regular_requests()
     assert re.findall(r"(?m)^会话 (\d+) SQL 文本完整性：", summary) == ["11", "12", "13", "14", "15"]
     assert "另有 1 条 SQL 文本完整性记录" not in terminal
     assert "PID 86；" in active_waits and "SQL：SELECT pg_sleep(1)" in active_waits
-    assert "会话 86 SQL 文本完整性：数据库源端文本完整性无法确认" in active_waits
+    assert "会话 86 SQL 文本完整性：无法确认数据库返回时是否截断" in active_waits
     assert f"会话 86 {PLAN_REFERENCE_SKIP_REASON}" in active_waits
     assert "EXPLAIN " not in terminal
 
@@ -275,9 +275,9 @@ def test_postgresql_cli_each_active_wait_uses_its_own_evidence_and_skip_reason_o
     terminal = render_emergency_triage(report, capture_started_at="sample")
     blocks = dict(re.findall(r"(?ms)^PID (\d+)；(.*?)(?=^PID \d+；|^【|\Z)", terminal))
     expected = {
-        "86": ("SELECT pg_sleep(1)", "达到数据库源端限制，可能截断", 1023, True),
-        "87": ("SELECT pg_sleep(200)", "数据库源端已截断", 20, True),
-        "88": ("SELECT pg_sleep(3000)", "数据库源端确认未截断", 21, False),
+        "86": ("SELECT pg_sleep(1)", "已达到数据库返回长度上限，可能截断", 1023, True),
+        "87": ("SELECT pg_sleep(200)", "数据库返回时已截断", 20, True),
+        "88": ("SELECT pg_sleep(3000)", "数据库返回时未截断", 21, False),
     }
     assert set(blocks) == set(expected)
     for pid, (sql, state, byte_count, skipped) in expected.items():
@@ -300,7 +300,7 @@ def test_postgresql_cli_legacy_active_wait_shows_unknown_in_its_own_section():
     assert "PID 86；" in active_waits and "SQL：SELECT pg_sleep(1)" in active_waits
     assert "会话 86 SQL 文本完整性：未知" in active_waits
     assert f"会话 86 {PLAN_REFERENCE_SKIP_REASON}" in active_waits
-    assert "数据库源端确认未截断" not in terminal and "EXPLAIN " not in terminal
+    assert "数据库返回时未截断" not in terminal and "EXPLAIN " not in terminal
 
 
 def test_postgresql_cli_regular_integrity_summary_keeps_first_five_in_input_order():
@@ -309,7 +309,7 @@ def test_postgresql_cli_regular_integrity_summary_keeps_first_five_in_input_orde
     terminal = render_emergency_triage(_postgresql_cli_report(rows), capture_started_at="sample")
 
     summary = re.findall(r"(?m)^会话 (\d+) SQL 文本完整性：(.+)$", terminal)
-    assert summary == [(str(pid), "数据库源端文本完整性无法确认；Toolkit 采集时未二次裁剪") for pid in pids[:5]]
+    assert summary == [(str(pid), "无法确认数据库返回时是否截断；工具采集时未再截断") for pid in pids[:5]]
     assert terminal.count(PLAN_REFERENCE_SKIP_REASON) == 5
     assert terminal.count("另有 1 条 SQL 文本完整性记录，详见报告。") == 1
     assert "【主动等待语句】" not in terminal
