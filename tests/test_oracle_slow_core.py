@@ -10,6 +10,7 @@ from test_sql_timeout_recovery import make_driver
 from test_sql_timeout_report import capture
 
 from dba.oracle_slow import _waiting_target
+from dba.reporting.normalizers import oracle_lock_resolution_summary
 
 ROOT = Path(__file__).resolve().parents[1]
 VIEWS = ("V_$RESOURCE_LIMIT", "V_$SESSION", "V_$SESSTAT", "V_$STATNAME")
@@ -117,11 +118,20 @@ def test_slow_surfaces(tmp_path, capsys, case):
         assert row["object_name"] is None and row["object_resolution"] == "SQL_CANDIDATE_UNVERIFIED"
         for text in (page, console):
             assert "等待 SQL 候选（未核验）" in text and "DBA_TOOLKIT_BLOCKING_FIXTURE" in text
+            assert "1 条原生锁资源中，等待 SQL 候选（未核验） 1 条。" in text and "请 DBA 按对象 ID 核对" in text
+            assert "缺少可靠表名" not in text and "对象不可见或未匹配" not in text
+        assert row["object_schema"] is None
+        assert "SH.DBA_TOOLKIT_BLOCKING_FIXTURE（候选）</span>" in page and "SH（候选）." not in page
+        assert "SH（候选）" in page and "DBA_TOOLKIT_BLOCKING_FIXTURE（候选）" in page
     else:
         assert "candidate_table" not in row and "等待 SQL 候选（未核验）" not in page + console
         if case == "dictionary":
             assert row["object_name"] == "BASE_TABLE" and row["object_resolution"] == "RESOLVED"
             assert "REAL_OWNER.BASE_TABLE" in console and "BASE_TABLE" in page
+            assert "字典已解析" in page and "（候选）" not in page and "条原生锁资源中" not in page + console
+        else:
+            for text in (page, console):
+                assert "1 条原生锁资源中，对象不可见或未匹配 1 条。未解析项保留原生锁标识。" in text
     if case in {"reused_sid", "duplicate_metric"}:
         assert "session_cpu_ms" not in details["active_requests"][0]
     else:
@@ -143,3 +153,12 @@ def test_real_failure_shape(tmp_path, capsys, view):
     for text in (page, console, str(error)):
         assert "ORA-00942" in text and view in text and "oracle_slow_grants.sql" in text
     assert "监控视图不可见" in page and "监控视图不可见" in console
+
+
+def test_lock_resolution_summary_keeps_states_apart():
+    states = ["RESOLVED"] * 2 + ["SQL_CANDIDATE_UNVERIFIED"] * 3 + ["NOT_VISIBLE_OR_UNRESOLVED", "NO_RELIABLE_TABLE_ID"]
+    locks = [{"object_resolution": state} for state in states]
+    assert oracle_lock_resolution_summary(locks) == (
+        "7 条原生锁资源中，字典已解析 2 条，等待 SQL 候选（未核验） 3 条，对象不可见或未匹配 1 条，无可靠对象 ID 1 条。"
+        "候选取自等待 SQL，可能是同义词或视图，请 DBA 按对象 ID 核对。未解析项保留原生锁标识。")
+    assert oracle_lock_resolution_summary(locks[:2]) == "" == oracle_lock_resolution_summary([])

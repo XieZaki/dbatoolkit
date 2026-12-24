@@ -1429,3 +1429,25 @@ def _postgresql_version_num_label(value: int) -> str:
     major, remainder = divmod(value, 10000)
     minor, patch = divmod(remainder, 100)
     return f"{major}.{minor}.{patch}"
+
+
+ORACLE_LOCK_RESOLUTIONS = {
+    "RESOLVED": "字典已解析",
+    "SQL_CANDIDATE_UNVERIFIED": "等待 SQL 候选（未核验）",
+    "NOT_VISIBLE_OR_UNRESOLVED": "对象不可见或未匹配",
+    "NO_RELIABLE_TABLE_ID": "无可靠对象 ID",
+}
+
+
+def oracle_lock_resolution_summary(locks: list[dict[str, Any]]) -> str:
+    """Count dictionary matches, SQL candidates and gaps separately. Empty when every lock is resolved."""
+    counts = {state: sum(lock["object_resolution"] == state for lock in locks) for state in ORACLE_LOCK_RESOLUTIONS}
+    if counts["RESOLVED"] == len(locks):
+        return ""
+    parts = [f"{label} {counts[state]} 条" for state, label in ORACLE_LOCK_RESOLUTIONS.items() if counts[state]]
+    text = f"{len(locks)} 条原生锁资源中，" + "，".join(parts) + "。"
+    if counts["SQL_CANDIDATE_UNVERIFIED"]:
+        text += "候选取自等待 SQL，可能是同义词或视图，请 DBA 按对象 ID 核对。"
+    if counts["NOT_VISIBLE_OR_UNRESOLVED"] or counts["NO_RELIABLE_TABLE_ID"]:
+        text += "未解析项保留原生锁标识。"
+    return text

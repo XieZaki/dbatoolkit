@@ -28,6 +28,7 @@ from dba.reporting.normalizers import (
     execution_status,
     execution_summary,
     oracle_capacity_fields,
+    oracle_lock_resolution_summary,
     oracle_pdb_fields,
     oracle_pdb_summary,
     oracle_session_label,
@@ -704,6 +705,8 @@ def render_oracle_session_resources(details: dict[str, Any]) -> str:
         wait = lock.get("current_wait_us")
         duration = f"{wait / 1000:,.3f} ms" if type(wait) is int else "未核验"
         lines.append(f"锁等待 {lock['inst_id']}:{lock['blocked_sid']} → {lock['blocker_sid']} · {duration}")
+    if resolution := oracle_lock_resolution_summary(details.get("oracle_lock_resources", [])):
+        lines.append(f"表名解析：{resolution}")
     resolved = dict.fromkeys(
         (row["object_id"], row["object_schema"], row["object_name"])
         for row in details.get("oracle_lock_resources", ())

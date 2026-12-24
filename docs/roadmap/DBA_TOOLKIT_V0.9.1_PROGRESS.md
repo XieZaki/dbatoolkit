@@ -12,8 +12,8 @@ CURRENT_TASK_STATUS_SOURCE: docs/roadmap/DBA_TOOLKIT_V0.9.1_BACKLOG.md
 LAST_VERIFIED_BUG: RC6-P0-06-FIX2 / P2-1 and P2-2 — scoped acceptance recorded in §179.
 CURRENT_VERSION: 0.9.1
 BASE_HEAD_FOR_CURRENT_CHECKPOINT: 5888ca3ae16173a3ffe7dea5329e7bb4883f9e56（2026-12-24 快进合入 main）
-CURRENT_TASK_DELIVERY: O04 已获批准，开发中。O 系列与本次发行见 §251。
-NEXT_READY_TASK: O04 送审后，由用户决定构建及 Oracle 实库验证。V091-PG-SSL-SYNCREP-001 等待前置条件，见 Backlog。
+CURRENT_TASK_DELIVERY: O04 三端展示与统计已完成离线验证并送审，见 §252。O 系列与本次发行见 §251。
+NEXT_READY_TASK: 等待审核 reports/oracle-o04-20261224-01/review.md。构建及 Oracle 实库验证由用户另行决定。V091-PG-SSL-SYNCREP-001 等待前置条件，见 Backlog。
 PREVIOUS_TASK_DELIVERY: V091-PG-SSL-SYNCREP-001 离线门禁见 §§244–247。所有权移交中断，单文件恢复待批，冻结基线须重建。
 LAST_COMPLETED_TASK: V091-P5-WORKBENCH-001 — §157 按限定范围关闭。后续发行见 §§208、226、236、251。
 PREVIOUS_CURRENT_SUBTASK_DELIVERY: SQL Server 2022 实验室固定短 WAITFOR 的 ODBC Execute 机制对照，36 项定向离线用例。

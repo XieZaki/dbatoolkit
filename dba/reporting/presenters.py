@@ -58,6 +58,7 @@ from dba.reporting.normalizers import (
     execution_status,
     execution_summary,
     oracle_capacity_fields,
+    oracle_lock_resolution_summary,
     oracle_pdb_fields,
     oracle_pdb_summary,
     oracle_session_label,
@@ -3131,10 +3132,8 @@ def _slow_workbench_sections(report: DiagnosticReport, details: dict[str, Any],
         if details.get("oracle_lock_evidence_reason") or _oracle_lock_failure(details):
             notes.append(("锁明细采集", _oracle_lock_failure(details)
                           or _human(details["oracle_lock_evidence_reason"])))
-        unresolved_resources = sum(row.get("object_resolution") != "RESOLVED"
-                                   for row in _dict_rows(details.get("oracle_lock_resources")))
-        if unresolved_resources:
-            notes.append(("表名解析", f"{unresolved_resources} 条原生锁资源缺少可靠表名，保留锁标识。"))
+        if resolution := oracle_lock_resolution_summary(_dict_rows(details.get("oracle_lock_resources"))):
+            notes.append(("表名解析", resolution))
         if any(not (root.get("current_sql") or root.get("previous_sql")) for root in root_rows.values()):
             notes.append(("根会话 SQL", "部分会话未取得可绑定的 SQL 文本。各会话的原因见诊断 JSON。"))
         if notes:

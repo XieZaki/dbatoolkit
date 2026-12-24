@@ -490,10 +490,11 @@ REVOKE SELECT ON SYS.V_$SQL_PLAN FROM dba_monitor;
 
 - 11gR2、12.1、12.2 和现代 Slow Profile 的 `BlockingCollector` 均以 `blocking_basic.sql` 读 `V$SESSION`。11gR2 到此为止。
 - 12c 起基础边查询成功且非空时，`BlockingLocksCollector` 才以 `blocking.sql` 补查 `V$SESSION`、`V$LOCK` 和 `ALL_OBJECTS`。锁查询失败时保留基础边和脱敏错误，锁模式与资源明细受限。预检里的 `lock_evidence` 仅表示来源路由，不能证明授权。
-- [ALL_OBJECTS](https://docs.oracle.com/en/database/oracle/oracle-database/19/refrn/ALL_OBJECTS.html) 只列出当前账号可见对象。左连接只匹配 `TABLE`。名称为空也可能来自类型过滤或采样期间对象变化。保留已采集的对象 ID 和来源，不据此排除阻塞，不默认授予 DBA_OBJECTS 或业务表 SELECT。
+- [ALL_OBJECTS](https://docs.oracle.com/en/database/oracle/oracle-database/19/refrn/ALL_OBJECTS.html) 只列出当前账号可见对象。左连接匹配 `TABLE`、`TABLE PARTITION` 和 `TABLE SUBPARTITION`。名称为空可能来自对象不可见、类型不在上述范围或采样期间对象变化。保留已采集的对象 ID 和来源，不据此排除阻塞，不默认授予 DBA_OBJECTS 或业务表 SELECT。
 
 ```sql
-SELECT object_id, object_name FROM all_objects WHERE object_type = 'TABLE' AND ROWNUM <= 1;
+SELECT object_id, object_name FROM all_objects
+ WHERE object_type IN ('TABLE', 'TABLE PARTITION', 'TABLE SUBPARTITION') AND ROWNUM <= 1;
 ```
 
 监控账号最小读探针
@@ -542,7 +543,7 @@ SELECT con_id, value FROM SYS.V_$PARAMETER WHERE name = 'sessions' AND ROWNUM <=
 **Oracle Slow 缺项核对**
 连接预检复用最多 500 行的对象授权清单。达到上限仍拒绝准入。可选模块按当前容器记录未观察到直授的视图，见 `account_security.slow_unobserved_direct_grants`。未观察到直授不等同于查询失败，最终以实际查询为准。ORA-00942 可能涉及对象不存在、名称解析或容器可见性。确认当前服务和会话身份后，以专用监控账号逐条运行 [只读核对及授权建议脚本](../scripts/oracle_slow_grants.sql)。脚本仅生成待审文本并分别试读四个视图。仅为普通大写账号生成建议，引号账号或无输出时需人工核查。由 DBA 在同一目标容器只执行经确认缺少且已批准的语句。留存变更前清单，只撤销本次新增的授权。重新连接后检查 Slow 的两项实际采样及容器范围。
 
-阻塞对象按当前容器的 ALL_OBJECTS.OBJECT_ID 匹配表、表分区或子分区，单列 DATA_OBJECT_ID，不按该值反向猜测。字典未命中时，仅对可关联的 TX 行锁等待，从完整的单表限定名 SQL 提取候选。候选可能指向同义词或视图，不作为已核验锁对象。可由 DBA 在同一容器按单个对象 ID 核对，例如 `SELECT owner, object_name, subobject_name, object_type, data_object_id FROM dba_objects WHERE object_id = :object_id`。无需给监控账号增加业务表或 DBA_OBJECTS 访问权。
+阻塞对象按当前容器的 ALL_OBJECTS.OBJECT_ID 匹配表、表分区或子分区，单列 DATA_OBJECT_ID，不按该值反向猜测。字典未命中时，仅对可关联的 TX 行锁等待，从完整的单表限定名 SQL 提取候选。候选可能指向同义词或视图，不作为已核验锁对象。报告分别统计字典已解析、等待 SQL 候选（未核验）、对象不可见或未匹配、无可靠对象 ID，JSON 的 `object_schema` 和 `object_name` 只保存字典原值。可由 DBA 在同一容器按单个对象 ID 核对，例如 `SELECT owner, object_name, subobject_name, object_type, data_object_id FROM dba_objects WHERE object_id = :object_id`。无需给监控账号增加业务表或 DBA_OBJECTS 访问权。
 
 适用于 11gR2、12.1、12.2、18c、19c、21c、23ai 和 26ai 的可选采集。仅在 Inventory 指定的数据库或容器中，按需由 DBA 直授专用监控账号。以下为变更审查用 SQL，Toolkit 不执行。保留已有的 `SYS.V_$SESSION` 查询权限，不授予角色、系统级字典权限或转授权，不扩大跨容器可见范围。
 

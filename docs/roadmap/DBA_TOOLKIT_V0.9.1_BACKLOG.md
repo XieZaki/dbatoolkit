@@ -16,7 +16,7 @@
 
 ## V091-ORACLE-LOCK-OBJECT-001 — Oracle 锁对象解析展示（O04）
 
-`IN_PROGRESS` · updated_at 2026-12-24。用户批准开发。区分字典已解析、等待 SQL 候选未核验和仍无法解析，保留字典原值，更正权限文档。只改展示、统计口径和文档，不改采集 SQL，不新增数据库权限。构建、发布及实库验证未授权。
+`CODE_COMPLETE` · updated_at 2026-12-24。用户批准开发。区分字典已解析、等待 SQL 候选未核验和仍无法解析，保留字典原值，更正权限文档。未改采集 SQL，未新增数据库权限。离线证据见 Acceptance §252，等待人工审核。构建、发布及实库验证未授权。
 
 ## 1. Authority and update rule
 

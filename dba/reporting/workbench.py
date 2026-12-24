@@ -8,6 +8,7 @@ from typing import Any
 from dba.blocking import sqlserver_request_identity
 from dba.core import DiagnosticReport
 from dba.reporting.model import ReportSection, ReportTable
+from dba.reporting.normalizers import ORACLE_LOCK_RESOLUTIONS
 
 _LOCK_RESOURCE_PREFIXES = (
     "KEY:", "PAGE:", "RID:", "OBJECT:", "HOBT:", "FILE:", "EXTENT:",
@@ -328,9 +329,7 @@ def _oracle_locks(details: dict[str, Any]) -> list[tuple[str, ...]]:
         candidate = lock.get("object_resolution") == "SQL_CANDIDATE_UNVERIFIED"
         schema = lock.get("candidate_schema") if candidate else lock.get("object_schema")
         table = lock.get("candidate_table") if candidate else lock.get("object_name")
-        resolution = "等待 SQL 候选（未核验）" if candidate else (
-            "对象不可见或未匹配" if lock.get("object_resolution") == "NOT_VISIBLE_OR_UNRESOLVED"
-            else _cell(lock.get("object_resolution")))
+        resolution = ORACLE_LOCK_RESOLUTIONS[lock["object_resolution"]]
         native = f"{lock.get('lock_type')} ({lock.get('lock_id1')}, {lock.get('lock_id2')})"
         if lock.get("object_id_source"):
             native += f" · {lock['object_id_source']}={lock['object_id']}"
@@ -341,7 +340,8 @@ def _oracle_locks(details: dict[str, Any]) -> list[tuple[str, ...]]:
                            if lock.get(field) is not None)
         rows.append((
             f"{inst}:{blocker}", f"{inst}:{blocked}",
-            _cell(lock.get("database_name")), _cell(schema) or "未解析",
+            _cell(lock.get("database_name")),
+            f"{schema}（候选）" if candidate else _cell(schema) or "未解析",
             f"{table}（候选）" if candidate else _cell(table) or "未解析",
             _cell(lock.get("held_mode")), _cell(lock.get("request_mode")), _cell(lock.get("lock_type")),
             f"{lock['current_wait_us'] / 1000:,.3f} ms" if type(lock.get("current_wait_us")) is int else "未核验", native,

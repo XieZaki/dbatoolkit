@@ -718,7 +718,7 @@ class HtmlReportRenderer:
         if lock_table:
             for row in lock_table.rows:
                 lock = dict(zip(lock_table.headers, row, strict=True))
-                object_label = (".".join(filter(None, (lock["数据库"], lock["Schema"], lock["表名"])))
+                object_label = (".".join(filter(None, (lock["数据库"], lock["Schema"].removesuffix("（候选）"), lock["表名"])))
                                 if lock["表名"] else lock["锁信息"])
                 for native_id in lock["阻塞者"].split("、"):
                     sid = ":".join(native_id.split(":")[:2]) if database_type == "oracle" else native_id
@@ -735,10 +735,10 @@ class HtmlReportRenderer:
             if not wait_object and database_type != "postgresql":
                 wait_object = _resource_not_on_board(fields.get("锁等待资源（原始值）", ""), board_native)
             context = f"直接 {direct} · 总影响 {total} · 事务 {tx}"
-            if _evidence_value(wait_object):
-                context += f" · 锁信息 {wait_object}"
             if age := fields.get("未结束事务年龄"):
                 context += f" · 已核验 · 已持续 {age}"
+            if _evidence_value(wait_object):
+                context += f" · 锁信息 {wait_object}"
             if sid not in unverified_ids:
                 root_copy.append(f"{role} {display_sid} · {context}")
             name = f'{_escape("根阻塞会话" if role == "根阻塞" else role)} {_escape(display_sid)}'

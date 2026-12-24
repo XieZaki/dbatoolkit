@@ -6509,3 +6509,11 @@ Stage 2 保持 **PARTIAL**，P0-06 保持 **CODE_COMPLETE**，P0-07 为 **NOT_ST
 
 - V091-PG-SSL-SYNCREP-001 台账更正。§243 门禁缺口已由 §§244–247 补齐。§250 之后的所有权移交中断及单文件恢复方案见 reports/pg-owner-a-20261220/review.md、reports/pg-owner-single-20261220/review.md 和 reports/pg-owner-restore-plan-20261220/review.md，恢复未见执行记录。
 - NOT_EXECUTED。已发布构建的实库验证、实际目录升级、独立物理断网。上述 O 系列及发行原件仅在工作区 reports/，尚未复制到受控归档。
+
+## 252. V091-ORACLE-LOCK-OBJECT-001 Oracle 锁对象解析展示（2026-12-24）
+
+- 用户批准 O04 开发。基线 main da168b0ea5d7815e94ccfdc679579b3de8770923。修改 dba/presentation.py、dba/reporting 下 normalizers.py、presenters.py、workbench.py，以及 tests/test_oracle_slow_core.py 和 docs/DATABASE_PERMISSIONS.md。采集 SQL、候选解析、JSON 字段和数据库权限未变。
+- ISOLATED_OFFLINE_TEST。HTML 与控制台按字典已解析、等待 SQL 候选（未核验）、对象不可见或未匹配、无可靠对象 ID 分别计数。回放 oraclefree_slow_20261223_231259，99 条均为候选未核验，字典名称保持为空，等待时长不变。人工改造的混合样本为字典 2、候选 96、未匹配 1。
+- Windows .venv，2026-12-24T21:25:40+08:00 至 21:29:22+08:00，完整离线回归 3848 通过、0 失败、2 跳过、1 项 system 排除。较 §251 末批新增 1 项，缺少 11 项便携包更新的 PowerShell 7 参数用例，原因是本次终端没有 pwsh，对应 Windows PowerShell 5.1 用例通过。Ruff、严格 MyPy 103 文件、Registry 155 条、敏感扫描通过。
+- 原件 reports/oracle-o04-20261224-01/，见 review.md、changes.diff、replay.log、full.xml。evidence-sha256.json 的 SHA-256 为 a8403f0c811fe04346ced11a4ad8bdbeabaa0c5d0c35d2b570c3f10059bd3331。尚未复制到受控归档。
+- NOT_EXECUTED。实库采集、对象 ID 字典核对、浏览器检查、构建及发布。候选名称仍未经字典证实。
