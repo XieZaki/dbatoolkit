@@ -6483,3 +6483,29 @@ Stage 2 保持 **PARTIAL**，P0-06 保持 **CODE_COMPLETE**，P0-07 为 **NOT_ST
 - ISOLATED_OFFLINE_TEST。送审根 C:/ProgramData/DBAToolKit-PG1611-20261218-84b9f76c。2016 文件逐项核对，430 项冻结摘要 83942a4df3b71f4837a56b4590707ac93d99adb5431a2dc081536915dd09bbd0。受限 .venv 本地导入、plan、HTML/JSON 探针通过。首根 5e63d17a 因 JSON 临时文件重命名权限不足保留失败原件，不用于执行。最终根仅给新建报告子文件的创建者文件删除权限，按单批次管理。
 - 2157 个对象 ACL 分类、13 个代表路径实际句柄检查和 7 个对象 Windows Authz 计算，详见 verify-b.json、authz.json。原 reports、仓库及执行根父目录 ACL 摘要未变。当前创建者无改权能力，但令牌未提升，管理员所有权接管未完成。第二恢复人未具名，未作真实账号接管验证。Docker 仍有 4 个运行容器，可信校时未通过。NOT_EXECUTED。未启动测试容器、连接数据库、故障演练、提交、构建或发布。
 - 原件 reports/pg-isolation-20261218/，见 review.md、files-b.json、verification.json、recheck.json。2026-12-18T21:55:07.9899449+08:00 同卷受限归档 V0.9.1/SLOW-WORKBENCH/V091-PG-SSL-SYNCREP-001/20261218-isolation-31260a37deb4-01/manifest.json，16 对证据大小与 SHA-256 核验通过。清单 SHA-256 为 7DF0879724BDFCF81810DE5490CDEDBFEECB277AE5AE9BE0EBC625F21C344206。
+
+## 251. V0.9.1 Oracle O 系列与 local-oracle-7b68bbc0ae17 发行补登记（2026-12-24）
+
+- 任务 V091-ORACLE-SLOW-PDB-001。本节依据既有原件补录，登记时未重跑测试。发行提交 5888ca3ae16173a3ffe7dea5329e7bb4883f9e56，父提交 02c2abf9f3bb438a54ae0f1996ab09c0364221ad，2026-12-24 快进合入 main。
+- ISOLATED_OFFLINE_TEST。O 系列各批完整离线回归均为 0 失败、2 跳过、1 项 system 排除。各批为递进基线，数量不累加。
+
+| 批次 | 范围 | 通过 | 原件 | evidence-sha256.json 的 SHA-256 |
+|---|---|---|---|---|
+| 2026-12-22 | Oracle Slow 核心诊断、SQL 候选解析 | 3797 | reports/oracle-slow-core-192006-01/ | 24f24cf22991d2474debb8571d3db717a49ded8283489f5cae145716ad3013b3 |
+| 2026-12-23 | O01、O02、O03、O05、O06 | 3829 | reports/oracle-pdb-192701-01/ | 90f1e5b43f74fb37c698a7a2aa4f8344501e34c5afe3614fe02f4a6075ed531d |
+| 2026-12-23 | O01、O05 参数预检与补采说明 | 3848 | reports/oracle-pdb-210638-01/ | e24f09efd5d36154edbaf0da35057c61091d5f4df218ebd55d271f45c6c3deb9 |
+| 2026-12-23 | O07、O08、O09 | 3858 | reports/oracle-pdb-231259-01/ | bd0ece7600a1391edf0e5bcc02435069fe4a6528c6d2e503df337c5824ef0c24 |
+
+- 用户运行上一构建 local-oracle-2c7e4faab526 产生报告 oraclefree_slow_20261223_231259。JSON 记录用户会话 101、PDB 上限 322、99 条锁等待时长 5491.382 至 5768.341 毫秒，原生总会话数仍不可见。99 条锁的字典名称均为空，均有候选 SH.DBA_TOOLKIT_BLOCKING_FIXTURE。未核对该次运行的主机前置条件，不登记为 WINDOWS_LOCAL_REAL_E2E 通过。该构建不含 O07–O09。
+- 同次发行包含未单独登记的两组整改，所属任务状态不变。超时整改三批（SQL-TIMEOUT-001）见 reports/timeout-all-091-1221-01/review.md，3650 通过。权限预检两批（V091-PERMISSION-COVERAGE-001）见 reports/permission-review-20261222-01/review.md 与 reports/permission-batch-2-20261222-01/review.md，末次 3770 通过，首轮 1 项竞态失败的触发原因未确认。
+- 构建见 reports/build-091-1223-04/review.md。两个归档离线校验通过，155 条 SQL、0 实例。2026-12-23T23:37:56+08:00 公开 [发行](https://github.com/XieZaki/dbatoolkit/releases/tag/dbatoolkit-0.9.1-oracle-7b68bbc0ae17)，设为 Latest，历史发行保留。四项资产重新下载核验一致。
+
+| 资产 | 字节 | SHA-256 |
+|---|---|---|
+| DBAToolkit-0.9.1-Windows-x64-Full.zip | 89643867 | eecc3260c9b7468dec2f09eb92cdd0603929ba1c105808dcd66d231d458fd216 |
+| DBAToolkit-0.9.1-Windows-x64-Update.zip | 40467404 | eea17ec9bad8c9598755d710266e91a50dab351a6c309eca0cc70929bda7dd14 |
+| DBAToolkit-0.9.1-User-Guide.md | 6182 | a9f9107dd65306a0b6a0f323156592ead831e9cc7e21a53e6df32fc7eeba1655 |
+| DBAToolkit-0.9.1-SHA256SUMS.txt | 310 | e088e99b8e9037d007facc5903e6877a88fa5dc25af17fa03cae5f185eb48af1 |
+
+- V091-PG-SSL-SYNCREP-001 台账更正。§243 门禁缺口已由 §§244–247 补齐。§250 之后的所有权移交中断及单文件恢复方案见 reports/pg-owner-a-20261220/review.md、reports/pg-owner-single-20261220/review.md 和 reports/pg-owner-restore-plan-20261220/review.md，恢复未见执行记录。
+- NOT_EXECUTED。已发布构建的实库验证、实际目录升级、独立物理断网。上述 O 系列及发行原件仅在工作区 reports/，尚未复制到受控归档。

@@ -5,23 +5,27 @@
 ## Current position
 
 ```text
-CURRENT_PHASE: V0.9.1 PostgreSQL SSL 与同步复制等待生产反馈
-CURRENT_TASK: V091-PG-SSL-SYNCREP-001
-PREVIOUS_TASK: SQL-TIMEOUT-CANCEL-VERIFY-009
+CURRENT_PHASE: V0.9.1 发行后 Oracle Slow 整改
+CURRENT_TASK: V091-ORACLE-LOCK-OBJECT-001
+PREVIOUS_TASK: V091-PG-SSL-SYNCREP-001
 CURRENT_TASK_STATUS_SOURCE: docs/roadmap/DBA_TOOLKIT_V0.9.1_BACKLOG.md
 LAST_VERIFIED_BUG: RC6-P0-06-FIX2 / P2-1 and P2-2 — scoped acceptance recorded in §179.
 CURRENT_VERSION: 0.9.1
-BASE_HEAD_FOR_CURRENT_CHECKPOINT: 02c2abf9f3bb438a54ae0f1996ab09c0364221ad（2026-12-16 文档同步后的 main）
-CURRENT_TASK_DELIVERY: §250 单批次受限执行根 84b9f76c 已部署，430 项、权限与离线报告探针通过，首个失败探针根仅留证。
-NEXT_READY_TASK: 等待审核 reports/pg-isolation-20261218/review.md。管理员所有权接管、具名双人值守、独占与可信校时待落实，实库未授权。
-PREVIOUS_TASK_DELIVERY: cancel009-waitfor-840bd427a511 基于已独立审核冻结的 cancel009-sqlserver-36aea7d49a7b。见 §242。
-LAST_COMPLETED_TASK: V091-P5-WORKBENCH-001 — §157 按限定范围关闭。后续发行见 §§208、226、236。
+BASE_HEAD_FOR_CURRENT_CHECKPOINT: 5888ca3ae16173a3ffe7dea5329e7bb4883f9e56（2026-12-24 快进合入 main）
+CURRENT_TASK_DELIVERY: O04 已获批准，开发中。O 系列与本次发行见 §251。
+NEXT_READY_TASK: O04 送审后，由用户决定构建及 Oracle 实库验证。V091-PG-SSL-SYNCREP-001 等待前置条件，见 Backlog。
+PREVIOUS_TASK_DELIVERY: V091-PG-SSL-SYNCREP-001 离线门禁见 §§244–247。所有权移交中断，单文件恢复待批，冻结基线须重建。
+LAST_COMPLETED_TASK: V091-P5-WORKBENCH-001 — §157 按限定范围关闭。后续发行见 §§208、226、236、251。
 PREVIOUS_CURRENT_SUBTASK_DELIVERY: SQL Server 2022 实验室固定短 WAITFOR 的 ODBC Execute 机制对照，36 项定向离线用例。
 PREVIOUS_NEXT_READY_TASK: 等待网页版独立复审。真实 SQL Server 实验另行审批，真实网络 Fetch 暂缓。
 PREVIOUS_WAITING_FOR_USER_REVIEW: 核对 §242 的独立实验室边界、执行与清理时序、身份限制及错误归因。权限专项独立保留。
 PREVIOUS_WAITING_FOR_USER_ACTION: 保留独立权限证据、未覆盖版本与大目录开销缺口，以及 Oracle 生产证据、PostgreSQL 正例、独立物理断网等历史限制。
 FOLLOWING_ORDER: Keep Backlog as the status authority. SQL-TIMEOUT-CANCEL-VERIFY-009 remains E2E_PENDING. Phase 5 closed within the scope recorded in §157. Oracle Net recovery remains optional research. OFFLINE-RUNTIME-001 and PORTABLE-UPDATE-001 retain their separate acceptance gaps.
 ```
+
+## 2026-12-24 台账更正与 Oracle O04 交接
+
+补登记 Oracle O 系列及 `7b68bbc0ae17` 发行，更正 PostgreSQL 专项的阻塞原因。同次发行还包含 2026-12-20 至 12-22 的超时整改三批和权限预检两批，证据索引见 §251，所属任务状态未变。发行代码 `5888ca3` 已快进合入 main。
 
 ## 2026-12-17 SQL Server 固定短等待对照交接
 
