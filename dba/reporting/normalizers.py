@@ -262,7 +262,7 @@ DISPLAY_LABELS = {
     "Reason": "原因",
     "Application": "应用",
     "Runtime seconds": "运行秒数",
-    "Transaction age seconds": "事务时长秒",
+    "Transaction age seconds": "事务持续时间（秒）",
     "SQL identity": "SQL 原生身份",
     "Transaction identity": "事务标识",
     "Login time": "登录时间",
@@ -841,8 +841,8 @@ DISPLAY_LABELS = {
     "No complete section was omitted.": "未省略完整报告区块。",
     "See --json for structured diagnostic data.": "结构化诊断数据请使用 --json 查看。",
     "Use --json for structured diagnostic data.": "结构化诊断数据请使用 --json 查看。",
-    "Report evidence was reduced to stay within the human report size budget.": "报告内容已按人工报告大小上限收敛。",
-    "Report evidence was reduced because the human report size limit was reached.": "报告达到大小上限，已收敛部分证据内容。",
+    "Report evidence was reduced to stay within the human report size budget.": "报告内容已按大小上限精简。",
+    "Report evidence was reduced because the human report size limit was reached.": "报告达到大小上限，已精简部分内容。",
     "identity unavailable": "身份不可用",
     "Top SQL was not collected.": "未采集 Top SQL。",
     "Collection status=": "采集状态=",
@@ -931,7 +931,8 @@ _STATUS_FIELDS = {
     "sql text association", "text status", "request status", "health assessment",
     "overall", "transport", "apply / replay", "plan status", "plan availability",
     "evidence status", "connection status", "version status", "root blocker status",
-    "采集状态", "状态", "严重程度", "证据完整性", "数据可见性", "身份状态",
+    "root status", "impact scope", "manual action", "blocking evidence completeness",
+    "采集状态", "状态", "严重程度", "证据完整性", "阻塞证据完整性", "数据可见性", "身份状态",
     "身份可信度", "SQL 身份关联", "文本状态", "请求状态", "健康评估",
     "总体状态", "传输状态", "应用状态", "执行计划状态", "证据状态", "连接状态",
     "版本状态", "根阻塞状态",
@@ -1064,11 +1065,34 @@ _SLOW_HTML_LABELS = {
     "best_effort": "顺序采样，非原子快照", "incomplete": "不完整", "failed": "采集失败",
     "not_confirmed": "未确认", "unverified": "尚未核验", "yes": "是", "no": "否",
     "lock": "锁等待", "io": "I/O 等待", "memory": "内存等待", "cpu_parallelism": "并行执行等待",
-    "slow": "慢 SQL 诊断", "no evidence reference": "没有可用的证据引用",
+    "slow": "慢 SQL 诊断", "no evidence reference": "无关联证据",
     "snapshot": "快照", "session id": "会话 ID", "request id": "请求 ID",
     "independent_slow_sql": "独立慢 SQL", "blocking_victim": "被阻塞会话",
     "root_blocker": "根阻塞会话", "intermediate_blocker": "中间阻塞会话",
     "long_running_transaction": "长时间未结束事务",
+    "direct blocked sessions": "直接阻塞会话数", "indirect blocked sessions": "间接阻塞会话数",
+    "root status": "根阻塞状态", "observed_root": "已确认根阻塞", "root_candidate": "根阻塞候选",
+    "impact scope": "影响范围", "observed_subgraph": "本次采样阻塞范围",
+    "transaction": "事务状态", "start_time raw": "START_TIME 原始值",
+    "available": "可用", "suppressed": "未生成",
+    "observed but identity unverified": "已观测，归属未核验", "unconfirmed": "未确认",
+    "root blocker with confirmed downstream blocked sessions and verified open transaction":
+        "根阻塞会话，已确认影响下游会话且未结束事务已核验",
+    "root blocker with confirmed downstream blocked sessions": "根阻塞会话，已确认影响下游会话",
+    "blocking evidence has partial data visibility; independence cannot be confirmed.":
+        "阻塞采样不完整，暂无法确认请求是否相互独立。",
+    "blocking evidence visibility is unknown; independence cannot be confirmed.":
+        "阻塞采样状态未知，暂无法确认请求是否相互独立。",
+    "full-profile diagnostic evidence is partial; independence cannot be confirmed.":
+        "部分常规诊断项未采全，暂无法确认请求是否相互独立。",
+    "full-profile diagnostic evidence is incomplete; independence cannot be confirmed.":
+        "常规诊断项不完整，暂无法确认请求是否相互独立。",
+    "full-profile diagnostic evidence is unknown; independence cannot be confirmed.":
+        "常规诊断项状态未知，暂无法确认请求是否相互独立。",
+    "sql text not obtained; session inactive, identity unverified or cursor unavailable":
+        "未获取到 SQL 文本（会话非活跃、身份未核验或游标不可见）",
+    "sql text not obtained; cursor unavailable or permission-limited, cause unconfirmed":
+        "未获取到 SQL 文本（游标不可见或权限受限）",
     "transaction start time": "事务开始时间", "transaction start time source": "事务开始时间来源",
     "root cause status": "根因确认状态", "lock acquiring statement": "取得锁的语句",
     "review the owning transaction.": "请复核事务归属。",
@@ -1087,13 +1111,15 @@ _SLOW_HTML_LABELS = {
     "required evidence was not collected.": "未取得必需证据。",
     "optional context was not collected.": "未采集可选上下文。",
     "current/last batch is contextual evidence, not proof of the statement that acquired a lock.":
-        "当前或上一批语句仅用于现场参考，无法据此确认取得锁的语句。",
+        "当前或上一批语句仅供参考，不能确定就是取得锁的语句。",
     "sequential dmv samples are not an atomic snapshot; counts are observed values.":
         "各项 DMV 指标依次采集，非同一时刻快照；计数以各自采样时刻为准。",
 }
 
 _SLOW_COLLECTOR_LABELS = {
-    "lock_resources": "锁资源",
+    "lock_resources": "锁资源", "blocking_locks": "锁明细",
+    "session_capacity": "会话容量", "session_metrics": "会话资源指标",
+    "pdb_session_limit": "PDB 会话上限", "sync_rep": "同步复制",
     "active_requests": "活动请求", "active_sessions": "活动会话", "transactions": "事务",
     "connections": "连接来源", "blocking": "阻塞关系", "long_running": "长运行请求",
     "current_wait_detail": "当前等待详情", "previous_sql": "上一条 SQL", "recent_statements": "近期语句",

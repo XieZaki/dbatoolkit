@@ -401,7 +401,7 @@ def test_slow_report_colors_sessions_from_blocking_evidence_not_runtime_guessing
     assert 'data-diagnostic-state="blocked"' in page
     assert 'data-diagnostic-state="clear"' in page
     assert "已确认参与阻塞" in page
-    assert "完整采样确认未参与阻塞" in page
+    assert "未参与阻塞" in page
     assert 'data-session-search="true"' in page
     assert "MySQL PROCESSLIST_ID" not in page
 
@@ -413,7 +413,7 @@ def test_slow_report_colors_sessions_from_blocking_evidence_not_runtime_guessing
     partial_page = HtmlReportRenderer().render(build_report_model(
         partial, build_incident_summary(partial, "reports/report.html")))
     assert 'data-diagnostic-state="partial"' in partial_page
-    assert "阻塞状态未能确认" in partial_page
+    assert "无法确认是否阻塞" in partial_page
 
 
 def test_slow_template_is_self_contained_responsive_and_keyboard_operable() -> None:
@@ -792,7 +792,7 @@ def test_hard_report_size_fallback_keeps_incident_and_recovery() -> None:
     assert "人工处置参考" in page
     assert "根因候选" in page
     assert "证据完整性" in page
-    assert "报告达到大小上限，已收敛部分证据内容" in page
+    assert "报告达到大小上限，已精简部分内容" in page
     assert len(page.encode("utf-8")) <= policy.hard_report_bytes
     parser = _HTMLReferences()
     parser.feed(page)

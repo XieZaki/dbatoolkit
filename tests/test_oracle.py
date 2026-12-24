@@ -884,7 +884,7 @@ def test_oracle_previous_sql_context_is_explicit_and_duration_matches_html() -> 
     assert '"transaction_start_time_source": "V$TRANSACTION.START_DATE"' in payload
     assert "时间来源：V$TRANSACTION.START_DATE" in cli
     current_sql_index = context.tables[0].headers.index("Current SQL / Availability")
-    assert "inactive" in context.tables[0].rows[0][current_sql_index]
+    assert "会话非活跃" in context.tables[0].rows[0][current_sql_index]
 
 
 def test_oracle_suppressed_root_keeps_sample_identity_separate_from_action_status() -> None:

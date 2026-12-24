@@ -138,7 +138,7 @@ def test_mysql_verified_sleep_history_is_visible_on_the_root_card():
     assert HISTORY not in repr(sections["wb-sql-list"])
     assert HISTORY in cli and "不是当前执行语句" in cli and "当前 SQL：" + HISTORY not in cli
     assert sections["wb-sessions"].tables[0].rows[0][1] == "Sleep"
-    assert HISTORY in html and "不是当前执行语句" in html and "事务归属未证实" in html
+    assert HISTORY in html and "不是当前执行语句" in html and "不能确定是否属于当前事务或持有当前锁" in html
 
 
 def test_mysql_other_thread_sql_is_not_the_root_history():

@@ -203,7 +203,7 @@ def test_mysql_sleep_root_shows_history_without_calling_it_the_lock_sql():
     html = page(report)
     assert "shared-blocking-tree" in html
     assert "上一条 SQL（历史记录，不是当前执行语句" in html
-    assert "事务归属未证实，不能据此认定其取得了当前锁" in html
+    assert "上一条 SQL 仅供参考，不能确定是否属于当前事务或持有当前锁" in html
     assert "持锁 SQL" not in html
     node = tree_node(html, "1")
     assert 'data-impact-direct="1"' in node

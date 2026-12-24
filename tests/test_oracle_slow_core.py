@@ -123,6 +123,12 @@ def test_slow_surfaces(tmp_path, capsys, case):
         assert row["object_schema"] is None
         assert "SH.DBA_TOOLKIT_BLOCKING_FIXTURE（候选）</span>" in page and "SH（候选）." not in page
         assert "SH（候选）" in page and "DBA_TOOLKIT_BLOCKING_FIXTURE（候选）" in page
+        assert all(token not in page for token in (
+            "未取得可展示证据", "Root blocker with confirmed", "SQL text not obtained",
+            "Direct Blocked Sessions", "OBSERVED_ROOT", "OBSERVED_SUBGRAPH", "START_TIME Raw",
+            "事务时长秒", "independence cannot be confirmed",
+        ))
+        assert "锁明细（blocking_locks）" in page and "会话容量（session_capacity）" in page
     else:
         assert "candidate_table" not in row and "等待 SQL 候选（未核验）" not in page + console
         if case == "dictionary":

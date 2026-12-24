@@ -870,8 +870,8 @@ class HtmlReportRenderer:
                    "直接等待者": ("blocked", "tag-amber"), "下游等待者": ("blocked", "tag-amber"),
                    "中间阻塞": ("blocked", "tag-amber"),
                    "预备事务阻塞提示": ("blocked", "tag-amber")}
-        state_labels = {"blocked": "已确认参与阻塞", "observed-blocking": "已观测阻塞，阻塞图不完整",
-                        "clear": "完整采样确认未参与阻塞", "partial": "阻塞状态未能确认"}
+        state_labels = {"blocked": "已确认参与阻塞", "observed-blocking": "有阻塞，关系可能不全",
+                        "clear": "未参与阻塞", "partial": "无法确认是否阻塞"}
         session_rows = []
         session_details = []
         native_states: set[str] = set()
@@ -1096,7 +1096,7 @@ def _session_evidence(values: dict[str, str], link: str, state: str,
     history_text = values.get("上一条 SQL", "")
     sql = []
     if source != "当前 SQL":
-        sql.append('<p class="note">当前 SQL：未取得可展示证据</p>')
+        sql.append('<p class="note">当前 SQL：无可见文本</p>')
     if history_source in ("上一条 SQL", "最近批处理 SQL（上下文参考）") and history_text in ("", "未采集"):
         history_source = history_text = ""
     for caption, content, target, copy in ((source, text, link, values.get("SQL 复制文本", "")),
@@ -1121,7 +1121,7 @@ def _session_evidence(values: dict[str, str], link: str, state: str,
             caption == "最近批处理 SQL（上下文参考）" and _evidence_value(content)
             for caption, content in ((source, text), (history_source, history_text))
         ) else None
-        history_note = batch_source or "历史 SQL 的事务归属未证实，不能据此认定其取得了当前锁。"
+        history_note = batch_source or "上一条 SQL 仅供参考，不能确定是否属于当前事务或持有当前锁。"
         sql.append(f'<p class="note">{_escape(history_note)}</p>')
     if root_section and not any(_evidence_value(value) and value not in _STATES for value in (text, history_text)):
         if root_section.summary_link:

@@ -414,7 +414,7 @@ def _current_request_sections(
             detail_fields.append(("原生请求归属（待核验）", str(request_identity)))
         db = field(request, session, sid, "数据库", ("database_name", "datname", "processlist_db"),
                    required=True,
-                   reason="请求数据库名称不可见；未使用 database_id 代替数据库名称",
+                   reason="请求所属数据库名称不可见",
                    request_only=database_type == "sqlserver")
         if db is not None:
             fields.append(db)
@@ -3736,7 +3736,7 @@ def _slow_sections(report: DiagnosticReport, incident: IncidentSummary,
         table = _table(victim_rows, tuple(victim_columns),
                        tuple("blocked" for _ in victim_rows))
         sections.append(ReportSection("blocked-victims", "Blocked Victims",
-                                      summary="按已采样阻塞关系单独列出受害会话，不生成终止建议。",
+                                      summary="按本次采样阻塞关系单独列出被阻塞会话，不生成终止建议。",
                                       tables=(table,) if table else ()))
     recent_section = _mysql_recent_statements_section(report, details)
     if recent_section:
@@ -3792,7 +3792,7 @@ def _slow_sections(report: DiagnosticReport, incident: IncidentSummary,
                     root_candidate["status"] = active[0].get("status")
             root_candidate["root_cause_status"] = "NOT_ESTABLISHED"
             root_candidate["lock_acquiring_statement"] = "UNKNOWN"
-        fields = tuple((_label(str(key)), display_slow_value(key, _human(value)) if sqlserver else _human(value))
+        fields = tuple((_label(str(key)), display_slow_value(key, _human(value)))
                        for key, value in root_candidate.items())
         sections.append(ReportSection("root-cause", "Root Cause Candidate",
                                       severity=incident.severity, fields=fields))
@@ -3800,24 +3800,30 @@ def _slow_sections(report: DiagnosticReport, incident: IncidentSummary,
     if report.instance.db_type.value == "oracle" and roots:
         context_rows = []
         for root in roots[:5]:
+            current_sql_reason = root.get("current_sql_reason")
+            previous_sql_reason = root.get("previous_sql_reason")
+            action_status = (root.get("manual_action", {}).get("status")
+                             if isinstance(root.get("manual_action"), dict) else None)
+            action_reason = (root.get("manual_action", {}).get("reason")
+                             if isinstance(root.get("manual_action"), dict) else None)
             context_rows.append({
                 "session": root.get("session_key"),
                 "current_sql_id": root.get("current_sql_id"),
-                "current_sql": root.get("current_sql") or root.get("current_sql_reason"),
+                "current_sql": (root.get("current_sql") or
+                                (display_slow_label(str(current_sql_reason)) if current_sql_reason else None)),
                 "previous_sql_id": root.get("prev_sql_id"),
-                "previous_sql": root.get("previous_sql") or root.get("previous_sql_reason"),
-                "transaction": ("verified" if root.get("transaction_identity_verified") is True else
-                                "observed but identity unverified" if
-                                root.get("transaction_observed") is True else "unconfirmed"),
+                "previous_sql": (root.get("previous_sql") or
+                                 (display_slow_label(str(previous_sql_reason)) if previous_sql_reason else None)),
+                "transaction": ("已核验" if root.get("transaction_identity_verified") is True else
+                                "已观测，归属未核验" if
+                                root.get("transaction_observed") is True else "未确认"),
                 "transaction_id": root.get("transaction_id"),
-                "transaction_started": root.get("transaction_start_time") or "unknown",
+                "transaction_started": root.get("transaction_start_time") or "未知",
                 "transaction_start_source": root.get("transaction_start_time_source"),
                 "transaction_start_time_text": root.get("transaction_start_time_text"),
                 "transaction_age_seconds": root.get("transaction_age_seconds"),
-                "action_status": (root.get("manual_action", {}).get("status")
-                                  if isinstance(root.get("manual_action"), dict) else None),
-                "action_reason": (root.get("manual_action", {}).get("reason")
-                                  if isinstance(root.get("manual_action"), dict) else None),
+                "action_status": display_slow_label(str(action_status)) if action_status else None,
+                "action_reason": display_slow_label(str(action_reason)) if action_reason else None,
                 "sql_note": root.get("previous_sql_cause_note"),
             })
         table = _table(context_rows, (
@@ -3835,7 +3841,7 @@ def _slow_sections(report: DiagnosticReport, incident: IncidentSummary,
         ), tuple("blocked" for _ in context_rows))
         sections.append(ReportSection(
             "oracle-root-sql-context", "Oracle Root Blocker SQL Context",
-            summary="上一条 SQL 仅为会话上下文，不能证明其取得了当前锁。",
+            summary="上一条 SQL 仅供参考，不能确定是否持有当前锁。",
             tables=(table,) if table else ()))
     session_sections, _ = _session_and_request_sections(report, details, policy)
     sections.extend(session_sections)
@@ -4474,7 +4480,7 @@ def render_bounded(model: ReportModel, render: Callable[[ReportModel], str],
     hard_dropped = {section.section_id for section in compact.sections
                     if section.section_id not in critical_ids}
     hard_notice = ReportSection("report-budget", "Report Evidence Limit",
-                                summary="报告达到大小上限，已收敛部分证据内容。"
+                                summary="报告达到大小上限，已精简部分内容。"
                                         + _dropped_evidence(compact.sections, hard_dropped)
                                         + " 原始证据见同名 JSON。")
     hard = replace(compact, scenario="bounded-slow" if model.scenario == "slow" else model.scenario,
