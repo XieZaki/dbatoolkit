@@ -6535,3 +6535,19 @@ Stage 2 保持 **PARTIAL**，P0-06 保持 **CODE_COMPLETE**，P0-07 为 **NOT_ST
 | DBAToolkit-0.9.1-SHA256SUMS.txt | 310 | 6905492567d5c486a279dbac0d71dde0cf7df2dab551b984f51ee98d9d70d824 |
 
 - NOT_EXECUTED。新构建实库验证、浏览器检查、实际目录升级、推送及发布。
+
+## 254. HTML 报告文案整理与 V0.9.1 新发行（local-oracle-a40ba25d0a6b，2026-12-24）
+
+- 用户要求发布前排查 HTML 报告中的生硬/翻译腔文案，修复后推送 main 并发布 GitHub Release。修改 `dba/reporting/` 下 `html_renderer.py`、`normalizers.py`、`presenters.py` 及对应测试，提交 `f987c8b57386a3f9f7bcd170b76fe30a4b0dab51`。未改采集 SQL、JSON 契约或数据库权限。
+- ISOLATED_OFFLINE_TEST。2026-12-24T22:56:18+08:00 至 23:00:09+08:00，Windows `.venv`（含 PowerShell 7）完整离线回归 3859 通过、0 失败、2 跳过、1 项 system 排除（包含全部 11 项 PowerShell 7 便携更新用例）。Ruff、严格 MyPy 103 文件、Registry 155 条、敏感扫描、差异检查通过。
+- 构建 `local-oracle-a40ba25d0a6b`，两个归档离线校验及解压便携启动检查通过（155 条 SQL、0 实例）。已推送 `main`，并公开 [发行](https://github.com/XieZaki/dbatoolkit/releases/tag/dbatoolkit-0.9.1-oracle-a40ba25d0a6b)（Latest，发布时间 2026-12-24T15:05:22Z，历史发行保留）。四项资产重新下载核验大小与 SHA-256 与本地一致。
+- 原件 `reports/html-copy-20261224-01/` 与 `reports/build-091-1224-02/`，`evidence-sha256.json` 的 SHA-256 依次为 `9148bf622e0c4957ddab9a7eda999f45841adb7271809b6897f2b7d110114b26`、`b4c3b6295dcd9d616455c8dcb2dab8949051a53d086d3f35c4bd990a2a62e033`。尚未复制到受控归档。
+
+| 资产 | 字节 | SHA-256 |
+|---|---|---|
+| DBAToolkit-0.9.1-Windows-x64-Full.zip | 89644962 | 0b9db5e686ad22275e82266f285cacc8701e3705f55ad2595852271e4f2f31c8 |
+| DBAToolkit-0.9.1-Windows-x64-Update.zip | 40468519 | 5522ae4b8ca5f1703e173c2bb19a7c5755736622e3e3718ac7a2e811cdd196ad |
+| DBAToolkit-0.9.1-User-Guide.md | 6182 | a9f9107dd65306a0b6a0f323156592ead831e9cc7e21a53e6df32fc7eeba1655 |
+| DBAToolkit-0.9.1-SHA256SUMS.txt | 310 | 7bca96524a79b0610afe1b9fe5d2e6e1763aea2073be97dbbba00b9e0e5e3d09 |
+
+- NOT_EXECUTED。已发布构建的真实数据库现场验证、浏览器实看、实际目录升级、独立物理断网。
