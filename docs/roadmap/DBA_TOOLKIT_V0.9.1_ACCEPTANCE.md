@@ -6517,3 +6517,21 @@ Stage 2 保持 **PARTIAL**，P0-06 保持 **CODE_COMPLETE**，P0-07 为 **NOT_ST
 - Windows .venv，2026-12-24T21:25:40+08:00 至 21:29:22+08:00，完整离线回归 3848 通过、0 失败、2 跳过、1 项 system 排除。较 §251 末批新增 1 项，缺少 11 项便携包更新的 PowerShell 7 参数用例，原因是本次终端没有 pwsh，对应 Windows PowerShell 5.1 用例通过。Ruff、严格 MyPy 103 文件、Registry 155 条、敏感扫描通过。
 - 原件 reports/oracle-o04-20261224-01/，见 review.md、changes.diff、replay.log、full.xml。evidence-sha256.json 的 SHA-256 为 a8403f0c811fe04346ced11a4ad8bdbeabaa0c5d0c35d2b570c3f10059bd3331。尚未复制到受控归档。
 - NOT_EXECUTED。实库采集、对象 ID 字典核对、浏览器检查、构建及发布。候选名称仍未经字典证实。
+
+## 253. V091-ORACLE-LOCK-OBJECT-001 现场报告审核与本地构建（2026-12-24）
+
+- 用户从源码运行生成 oraclefree_slow_20261224_221117 与 221026，构建编号为空。锁、阻塞关系、等待时长与会话统计的 HTML、JSON 一致。未核对主机前置条件，不登记为 WINDOWS_LOCAL_REAL_E2E 通过。
+- 经用户批准，以测试配置中的 SYS 只读核对字典，未接入工具。对象 79485 为 SH.DBA_TOOLKIT_BLOCKING_FIXTURE，TABLE，VALID，与候选一致。查询为内联执行，未留存原始输出。监控账号仍不可见该对象。
+- 审核发现根阻塞行重复标注候选，且“已核验”紧随表名，易误读。已修改 dba/reporting/html_renderer.py 并补回归断言。
+- ISOLATED_OFFLINE_TEST。2026-12-24T22:16:34+08:00 至 22:20:17+08:00，完整离线回归 3848 通过、0 失败、2 跳过、1 项 system 排除。§252 缺少的 11 项 PowerShell 7 用例在构建批次补跑通过。回放 221117 通过，地址占位说明见 review.md。
+- 代码提交 a932bdfc0c3f9340cadcc05e2c64eed4e9c9775e。本地构建 local-oracle-26cdbf304f89，归档校验与便携运行检查通过，155 条 SQL、0 实例。
+- 原件 reports/oracle-o04-20261224-02/ 与 reports/build-091-1224-01/，evidence-sha256.json 的 SHA-256 依次为 6bfd5dcef49e428afcf233dafb72c70cb09e82d720493ae38d1bcb147a2742f6、e9aaa36641d251420c525b3abeca01cc641278757fa4eccf0c41605322684845。尚未复制到受控归档。
+
+| 资产 | 字节 | SHA-256 |
+|---|---|---|
+| DBAToolkit-0.9.1-Windows-x64-Full.zip | 89644405 | 60bc7bd24b1f062e1f014aa9f21135f698cc9bd983370a59bc50075314af5b48 |
+| DBAToolkit-0.9.1-Windows-x64-Update.zip | 40467998 | ca70e97a183344d6ca528ae8a915ea7b53fe61668e9b0b3c6cd7cf4af8aaaf86 |
+| DBAToolkit-0.9.1-User-Guide.md | 6182 | a9f9107dd65306a0b6a0f323156592ead831e9cc7e21a53e6df32fc7eeba1655 |
+| DBAToolkit-0.9.1-SHA256SUMS.txt | 310 | 6905492567d5c486a279dbac0d71dde0cf7df2dab551b984f51ee98d9d70d824 |
+
+- NOT_EXECUTED。新构建实库验证、浏览器检查、实际目录升级、推送及发布。

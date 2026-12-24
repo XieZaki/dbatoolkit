@@ -12,7 +12,7 @@
 
 # 1. 当前优先事项
 
-- [0.9.1 当前发行](https://github.com/XieZaki/dbatoolkit/releases/tag/dbatoolkit-0.9.1-oracle-7b68bbc0ae17) 已完成远端下载核验，见 §251。Oracle PDB 总览待用已发布构建现场验证。O04 锁对象解析展示已送审，未包含在该发行中，见 §252。四库测试资产预检见 §§232–235，保留其他版本、生产和独立物理断网验收缺口。
+- [0.9.1 当前发行](https://github.com/XieZaki/dbatoolkit/releases/tag/dbatoolkit-0.9.1-oracle-7b68bbc0ae17) 已完成远端下载核验，见 §251。Oracle PDB 总览待用已发布构建现场验证。O04 锁对象解析展示未包含在该发行中，已进入本地构建 local-oracle-26cdbf304f89，待现场验证，见 §§252–253。四库测试资产预检见 §§232–235，保留其他版本、生产和独立物理断网验收缺口。
 - 执行计划后续仅展示当前 TOP 5 SQL 的原生计划查询语句，支持实际运行统计时优先提供对应查询语句，交由 DBA 在原生客户端判断与执行。保持现有功能边界，无新增分析器、计划树、自动获取或解析计划。
 - 继续使用已同步 main 的原开发目录，基线核对见 §237。本次复核 SQL-TIMEOUT-CANCEL-VERIFY-009 的 §242 离线证据。权限专项独立复审另行保留。大目录性能、跨库与特权例程、其他版本和 PostgreSQL 非 public 模式 Top SQL 仍待评估。
 - 四库 Disk-Growth、空间回收 P1/P2 和 Slow Workbench 已交付。后续优先核对缺失场景，不重跑已通过的专项。历史范围见 §§157、201、205–215、218、226。

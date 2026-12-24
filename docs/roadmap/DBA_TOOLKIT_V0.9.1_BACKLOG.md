@@ -12,11 +12,11 @@
 
 ## V091-ORACLE-SLOW-PDB-001 — Oracle Slow 会话容量与 PDB 总览（O01–O03、O05–O09）
 
-`E2E_PENDING` · updated_at 2026-12-24。O01、O05 PDB 容量与参数补采，O02 用户会话数，O03 锁等待时长，O06 构建编号，O07–O09 PDB 总览与容量详情均已实现并随 §251 发行，离线门禁通过。已发布构建 `local-oracle-7b68bbc0ae17` 的现场效果待验证。
+`E2E_PENDING` · updated_at 2026-12-24。O01、O05 PDB 容量与参数补采，O02 用户会话数，O03 锁等待时长，O06 构建编号，O07–O09 PDB 总览与容量详情均已实现并随 §251 发行，离线门禁通过。用户从源码运行的报告中 PDB 总览与容量显示正常，见 §253。便携包现场效果待用本地构建 `local-oracle-26cdbf304f89` 验证。
 
 ## V091-ORACLE-LOCK-OBJECT-001 — Oracle 锁对象解析展示（O04）
 
-`CODE_COMPLETE` · updated_at 2026-12-24。用户批准开发。区分字典已解析、等待 SQL 候选未核验和仍无法解析，保留字典原值，更正权限文档。未改采集 SQL，未新增数据库权限。离线证据见 Acceptance §252，等待人工审核。构建、发布及实库验证未授权。
+`E2E_PENDING` · updated_at 2026-12-24。用户批准开发。区分字典已解析、等待 SQL 候选未核验和仍无法解析，保留字典原值，更正权限文档。未改采集 SQL，未新增数据库权限。离线证据见 Acceptance §252，现场报告审核、根阻塞行修正与本地构建 `local-oracle-26cdbf304f89` 见 §253。待用该构建现场验证。发布未授权。
 
 ## 1. Authority and update rule
 
